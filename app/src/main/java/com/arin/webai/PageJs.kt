@@ -89,6 +89,7 @@ object PageJs {
      */
     const val DOWNLOAD_HOOK = """
         (function(){ if (window.__arinHook) return; window.__arinHook = true; window.__arinNames = {};
+          window.__arinErrors = []; window.addEventListener('error', function(e){ if (window.__arinErrors.length < 10) window.__arinErrors.push(String(e.message||e.type)); }, true);
           var rv = URL.revokeObjectURL.bind(URL);
           URL.revokeObjectURL = function(u){ setTimeout(function(){ rv(u); }, 120000); };
           document.addEventListener('click', function(e){

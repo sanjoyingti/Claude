@@ -4,6 +4,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -53,6 +54,14 @@ class WebAiSiteTest {
         val info = runBlocking { withContext(Dispatchers.Main) { PageJs.unescape(PageJs.eval(w,
             "location.href + ' | title=' + document.title + ' | text=' + document.body.innerText.length + ' | boxes=' + " +
             "document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"]').length")) } }
+        val more = runBlocking { withContext(Dispatchers.Main) { PageJs.unescape(PageJs.eval(w, """
+            (function(){ var c = document.elementFromPoint(innerWidth/2, innerHeight/2);
+              return 'view=' + innerWidth + 'x' + innerHeight + ' dpr=' + devicePixelRatio + ' scrollH=' + document.documentElement.scrollHeight +
+                ' center=' + (c ? c.tagName + '.' + String(c.className).slice(0,60) : 'none') +
+                ' bodyOpacity=' + getComputedStyle(document.body).opacity + ' errors=' + JSON.stringify(window.__arinErrors||[]).slice(0,600) +
+                ' ua=' + navigator.userAgent + '\nTEXT: ' + document.body.innerText.slice(0, 400).replace(/\s+/g,' '); })()
+        """.trimIndent())) } }
+        report.append("view size: ${w.width}x${w.height}, scale ${w.scale}\n$more\n")
         var count = 0
         rule.runOnUiThread { count = webViews(rule.activity.window.decorView).size }
         val typed = runBlocking { withContext(Dispatchers.Main) { PageJs.insertText(w, "ARIN-TYPING-CHECK") } }
@@ -66,4 +75,21 @@ class WebAiSiteTest {
         assertEquals("something covered the site (a pop-up window)", 1, count)
         assertTrue("the site didn't load: $ready / $info", ready.startsWith("complete") || info.startsWith("http"))
     }
+
+    /** The same site in a bare WebView (no Arin settings) for comparison: a screenshot only. */
+    @Test fun venicePlainWebViewForComparison() {
+        var w: WebView? = null
+        rule.setContent {
+            androidx.compose.ui.viewinterop.AndroidView(modifier = androidx.compose.ui.Modifier.fillMaxSize(), factory = { c ->
+                WebView(c).apply { settings.javaScriptEnabled = true; settings.domStorageEnabled = true; loadUrl("https://venice.ai/chat"); w = this } })
+        }
+        Thread.sleep(25_000)
+        val info = runBlocking { withContext(Dispatchers.Main) { PageJs.unescape(PageJs.eval(w!!, "document.readyState + ' text=' + document.body.innerText.length")) } }
+        runCatching {
+            val shot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+            java.io.File(ctx.filesDir, "webai-plain.png").outputStream().use { shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
+        }
+        java.io.File(ctx.filesDir, "webai-plain.txt").writeText("PLAIN WEBVIEW: $info\n")
+    }
 }
+

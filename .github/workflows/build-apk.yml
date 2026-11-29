@@ -303,6 +303,7 @@ jobs:
             arin-test-report.txt
             arin-test-screen.png
             arin-webai-screen.png
+            arin-webai-plain.png
           fail_on_unmatched_files: false
       # ARIN-PROTECTED: release-gating — verified (and newest) only if the emulator test passed.
       - name: Mark the release verified only if Arin passed the test
