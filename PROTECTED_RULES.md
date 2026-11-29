@@ -372,3 +372,6 @@ told they are there.
 ## 1.32.1
 - web-ai (kept): sites open only inside Arin — links that try to open Chrome, and pop-up/sign-in windows, load in Arin; Desktop/Mobile view per site. 📎 takes one or several files of any type: each is given to the site as a file (its own upload if that takes the type, else pasted/dropped into the chat box) and Arin checks it shows in the chat box; if the site can't take it, the file's text goes in instead. Downloads from the site (files, pictures it made, blob/data links with their real names) and long-press "Save picture" go to Download/Arin on the phone.
 - web-ask: the main model may ask one of the owner's Web AI sites (<ask_web site="…">…</ask_web>, at most twice per task). A sheet opens with the request typed in; the OWNER taps the site's send button and the OWNER taps "Use this answer" — Arin never sends on a site and reads the page only at that tap. Closing, swiping or Stop brings no answer back. Never used to get around a refusal or safety restriction. Each chat's request is its own.
+
+## 1.32.3
+- no-callback-crash (kept): the reply loop's command and tool steps run in their own functions (code unchanged), so the loop stays small enough for Android to run safely. A "too many requests / no credits" reply ends with a readable error and the app keeps running (tested on the emulator).

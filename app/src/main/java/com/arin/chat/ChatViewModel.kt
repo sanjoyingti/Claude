@@ -3195,6 +3195,138 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         reply()
     }
 
+    /**
+     * One install / read / write / edit or terminal command the model asked for (kept out of the reply loop so that loop
+     * stays small enough for Android to run safely). Returns the new count of failures in a row.
+     */
+    private suspend fun commandStep(
+        run: Run, app: Application, action: Prompt.AgentAction?, cmd: String?, full: String, bossView: String?, team: Boolean,
+        bossName: String, sources: MutableList<Source>, failStreakIn: Int, ran: MutableList<com.arin.data.CommandRun>, turns: MutableList<Turn>,
+    ): Int {
+        var failStreak = failStreakIn
+        run.liveText = ""
+        val label = when (action) {
+            is Prompt.AgentAction.Install -> "install " + action.spec
+            is Prompt.AgentAction.Read -> "read " + action.path + if (action.from > 1) " (from line ${action.from})" else ""
+            is Prompt.AgentAction.Write -> "write " + action.path + " (${action.content.lines().size} lines)"
+            is Prompt.AgentAction.Edit -> "edit " + action.path
+            null -> cmd!!
+        }
+        var allowed = true
+        if (!terminalOn) {
+            allowed = askToRun("Let Arin use the terminal for this task?\n\n$label", tool = false, force = true, fromChat = run.chat)
+            if (allowed) toggleTerminal(true)
+        } else if (action !is Prompt.AgentAction.Read) {
+            allowed = askToRun(if (action is Prompt.AgentAction.Write) label + "\n\n" + action.content.take(1_500) else
+                if (action is Prompt.AgentAction.Edit) "$label\n\n− ${action.old.take(600)}\n+ ${action.new.take(600)}" else label, tool = false, fromChat = run.chat)
+        }
+        val shellProblem = (if (allowed) com.arin.terminal.AgentTools.ensureShell(app) { run.status = it } else null)
+            // ARIN-PROTECTED: apk-toolkit in every tab — build/APK tools are installed before a command needs them.
+            ?: (if (allowed && cmd != null) com.arin.terminal.Linux.ensureToolsFor(app, cmd) { run.status = it.take(120) } else null)
+        // ARIN-PROTECTED: per-run-workdir — commands, reads and writes of this chat's task run in this chat's own
+        // working folder (where its previous command ended), never in another chat's.
+        val wd = workDirOf(run.chat)
+        // ARIN-PROTECTED: bounded-retry — the same failed command isn't repeated without a change in between.
+        val blocked = if (allowed && shellProblem == null && cmd != null && action == null) run.retries.check(cmd, wd) else null
+        val step0 = if (!allowed) {
+            com.arin.data.CommandRun(label, "The person chose not to allow this.", null, ran = false)
+        } else if (shellProblem != null) {
+            com.arin.data.CommandRun(label, shellProblem, 1)
+        } else if (blocked != null) {
+            com.arin.data.CommandRun(label, blocked, 1)
+        } else {
+            run.status = when (action) {
+                is Prompt.AgentAction.Install -> "Installing " + action.spec.take(60)
+                is Prompt.AgentAction.Read -> "Reading " + action.path.take(60)
+                is Prompt.AgentAction.Write -> "Writing " + action.path.take(60)
+                is Prompt.AgentAction.Edit -> "Editing " + action.path.take(60)
+                null -> "Running: " + cmd!!.lineSequence().first().take(80)
+            }
+            val r = when (action) {
+                is Prompt.AgentAction.Install -> com.arin.terminal.AgentTools.install(app, action.spec)
+                is Prompt.AgentAction.Read -> com.arin.terminal.AgentTools.read(app, action.path, action.from, workDir = wd)
+                is Prompt.AgentAction.Write -> com.arin.terminal.AgentTools.write(app, action.path, action.content, workDir = wd)
+                is Prompt.AgentAction.Edit -> com.arin.terminal.AgentTools.edit(app, action.path, action.old, action.new, workDir = wd)
+                null -> com.arin.terminal.Shell.run(app, cmd!!, workDir = wd)
+            }
+            run.status = null
+            // Where this chat's task now is (a `cd` holds for its next command); a change lets retries run again.
+            val moved = if (action == null) r.cwd?.takeIf { it != wd }?.also { setWorkDir(run.chat, it) } else null
+            if (action != null && action !is Prompt.AgentAction.Read && r.exitCode == 0) run.retries.changed()
+            if (action == null) run.retries.record(cmd!!, wd, r.exitCode == 0, r.combined().takeLast(300))
+            com.arin.data.CommandRun(label, r.forModel() + (moved?.let { "\n(working folder is now $it)" } ?: ""), r.exitCode)
+        }
+        // A search that just found nothing (grep/find exit 1, a closed pipe) is not an error: no red ✗, no research.
+        val step = if (step0.ran && com.arin.selffix.TeamWork.nothingFound(step0.exitCode, step0.output))
+            step0.copy(exitCode = 0, output = "(nothing found — exit code ${step0.exitCode}, which is not an error here)\n" + step0.output)
+        else step0
+        ran += step
+        run.liveCommands += step
+        turns += Turn(false, bossView ?: full)
+        val failed = step.ran && step.exitCode != 0
+        failStreak = if (failed) failStreak + 1 else 0
+        // ARIN-PROTECTED: team-work in every tab — Arin (no AI) shrinks the result before the boss reads it.
+        val forBoss = if (team) com.arin.selffix.TeamWork.shrink(step.output, if (action is Prompt.AgentAction.Read) 8_000 else 3_500) else step.output
+        val shownLabel = if (action is Prompt.AgentAction.Write && bossView != null) "write ${action.path}" else label
+        turns += Turn(
+            true,
+            when {
+                !step.ran -> "I chose not to allow that. Continue without it, or suggest another way."
+                !failed -> "Done: $shownLabel (exit code ${step.exitCode ?: "unknown"}). Output:\n```\n$forBoss\n```\n" +
+                    (if (team) "Continue: give the worker the next direction if needed, or answer when you're done."
+                    else "Continue the task: run the next command if needed, or answer when you're done.")
+                else -> "Command FAILED (exit code ${step.exitCode ?: "unknown"}). Output:\n```\n$forBoss\n```\n" +
+                    fixAdvice(failStreak, Prompt.errorQuery(step.output, label), sources, if (team) bossName else null)
+            },
+        )
+        return failStreak
+    }
+
+    /** One tool call to a connected tool server (kept out of the reply loop, like [commandStep]). Returns the failures in a row. */
+    private suspend fun toolStep(
+        run: Run, app: Application, call: Pair<String, String>, activeNames: Set<String>, full: String, team: Boolean,
+        bossName: String, sources: MutableList<Source>, failStreakIn: Int, ran: MutableList<com.arin.data.CommandRun>, turns: MutableList<Turn>,
+    ): Int {
+        var failStreak = failStreakIn
+        run.liveText = ""
+        val (name, body) = call
+        val step = if (name == "find_tools") {
+            com.arin.data.CommandRun("find_tools: $body", com.arin.mcp.Mcp.find(body, allowed = activeNames), 0, kind = "tool")
+        } else {
+            val args = runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(body.ifBlank { "{}" }) as kotlinx.serialization.json.JsonObject
+            }.getOrNull()
+            val label = "$name ${body.take(400)}"
+            when {
+                args == null -> com.arin.data.CommandRun(label, "The arguments weren't one valid JSON object. Send them as {\"name\": value}.", 1, kind = "tool")
+                !askToRun(label, tool = true, fromChat = run.chat) -> com.arin.data.CommandRun(label, "The person chose not to allow this tool call.", null, ran = false, kind = "tool")
+                else -> {
+                    run.status = "Using $name"
+                    val r = com.arin.mcp.Mcp.call(app, name, args, activeNames)
+                    run.status = null
+                    com.arin.data.CommandRun(label, shorten(r.text), if (r.isError) 1 else 0, kind = "tool")
+                }
+            }
+        }
+        ran += step
+        run.liveCommands += step
+        turns += Turn(false, full)
+        turns += Turn(
+            true,
+            if (!step.ran) "I didn't allow that tool call. Continue without it, or suggest another way."
+            else if (step.exitCode != 0) {
+                failStreak++
+                "Result of $name (FAILED):\n```\n${if (team) com.arin.selffix.TeamWork.shrink(step.output) else step.output}\n```\n" +
+                    fixAdvice(failStreak, Prompt.errorQuery(step.output, name), sources, if (team) bossName else null)
+            } else {
+                failStreak = 0
+                "Result of $name:\n```\n${if (team) com.arin.selffix.TeamWork.shrink(step.output, 6_000) else step.output}\n```\n" +
+                    "Continue the task: call the next tool or command if needed, or answer when you're done."
+            },
+        )
+        return failStreak
+    }
+
     /** web-ask (kept out of the reply loop so that loop stays small): the owner sends the request and brings the answer back. */
     private suspend fun webAskStep(run: Run, webAsk: com.arin.webai.WebAsk.Ask, bossName: String): Pair<String, com.arin.data.CommandRun?> {
         val site = com.arin.webai.WebAsk.site(getApplication<Application>(), webAsk.site)
@@ -3683,121 +3815,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val action = if (underLimit) Prompt.agentAction(full) else null
                     val cmd = if (underLimit && action == null) Prompt.command(full) else null
                     if (action != null || cmd != null) {
-                        run.liveText = ""
-                        val label = when (action) {
-                            is Prompt.AgentAction.Install -> "install " + action.spec
-                            is Prompt.AgentAction.Read -> "read " + action.path + if (action.from > 1) " (from line ${action.from})" else ""
-                            is Prompt.AgentAction.Write -> "write " + action.path + " (${action.content.lines().size} lines)"
-                            is Prompt.AgentAction.Edit -> "edit " + action.path
-                            null -> cmd!!
-                        }
-                        var allowed = true
-                        if (!terminalOn) {
-                            allowed = askToRun("Let Arin use the terminal for this task?\n\n$label", tool = false, force = true, fromChat = run.chat)
-                            if (allowed) toggleTerminal(true)
-                        } else if (action !is Prompt.AgentAction.Read) {
-                            allowed = askToRun(if (action is Prompt.AgentAction.Write) label + "\n\n" + action.content.take(1_500) else
-                                if (action is Prompt.AgentAction.Edit) "$label\n\n− ${action.old.take(600)}\n+ ${action.new.take(600)}" else label, tool = false, fromChat = run.chat)
-                        }
-                        val shellProblem = (if (allowed) com.arin.terminal.AgentTools.ensureShell(app) { run.status = it } else null)
-                            // ARIN-PROTECTED: apk-toolkit in every tab — build/APK tools are installed before a command needs them.
-                            ?: (if (allowed && cmd != null) com.arin.terminal.Linux.ensureToolsFor(app, cmd) { run.status = it.take(120) } else null)
-                        // ARIN-PROTECTED: per-run-workdir — commands, reads and writes of this chat's task run in this chat's own
-                        // working folder (where its previous command ended), never in another chat's.
-                        val wd = workDirOf(run.chat)
-                        // ARIN-PROTECTED: bounded-retry — the same failed command isn't repeated without a change in between.
-                        val blocked = if (allowed && shellProblem == null && cmd != null && action == null) run.retries.check(cmd, wd) else null
-                        val step0 = if (!allowed) {
-                            com.arin.data.CommandRun(label, "The person chose not to allow this.", null, ran = false)
-                        } else if (shellProblem != null) {
-                            com.arin.data.CommandRun(label, shellProblem, 1)
-                        } else if (blocked != null) {
-                            com.arin.data.CommandRun(label, blocked, 1)
-                        } else {
-                            run.status = when (action) {
-                                is Prompt.AgentAction.Install -> "Installing " + action.spec.take(60)
-                                is Prompt.AgentAction.Read -> "Reading " + action.path.take(60)
-                                is Prompt.AgentAction.Write -> "Writing " + action.path.take(60)
-                                is Prompt.AgentAction.Edit -> "Editing " + action.path.take(60)
-                                null -> "Running: " + cmd!!.lineSequence().first().take(80)
-                            }
-                            val r = when (action) {
-                                is Prompt.AgentAction.Install -> com.arin.terminal.AgentTools.install(app, action.spec)
-                                is Prompt.AgentAction.Read -> com.arin.terminal.AgentTools.read(app, action.path, action.from, workDir = wd)
-                                is Prompt.AgentAction.Write -> com.arin.terminal.AgentTools.write(app, action.path, action.content, workDir = wd)
-                                is Prompt.AgentAction.Edit -> com.arin.terminal.AgentTools.edit(app, action.path, action.old, action.new, workDir = wd)
-                                null -> com.arin.terminal.Shell.run(app, cmd!!, workDir = wd)
-                            }
-                            run.status = null
-                            // Where this chat's task now is (a `cd` holds for its next command); a change lets retries run again.
-                            val moved = if (action == null) r.cwd?.takeIf { it != wd }?.also { setWorkDir(run.chat, it) } else null
-                            if (action != null && action !is Prompt.AgentAction.Read && r.exitCode == 0) run.retries.changed()
-                            if (action == null) run.retries.record(cmd!!, wd, r.exitCode == 0, r.combined().takeLast(300))
-                            com.arin.data.CommandRun(label, r.forModel() + (moved?.let { "\n(working folder is now $it)" } ?: ""), r.exitCode)
-                        }
-                        // A search that just found nothing (grep/find exit 1, a closed pipe) is not an error: no red ✗, no research.
-                        val step = if (step0.ran && com.arin.selffix.TeamWork.nothingFound(step0.exitCode, step0.output))
-                            step0.copy(exitCode = 0, output = "(nothing found — exit code ${step0.exitCode}, which is not an error here)\n" + step0.output)
-                        else step0
-                        ran += step
-                        run.liveCommands += step
-                        turns += Turn(false, bossView ?: full)
-                        val failed = step.ran && step.exitCode != 0
-                        failStreak = if (failed) failStreak + 1 else 0
-                        // ARIN-PROTECTED: team-work in every tab — Arin (no AI) shrinks the result before the boss reads it.
-                        val forBoss = if (team) com.arin.selffix.TeamWork.shrink(step.output, if (action is Prompt.AgentAction.Read) 8_000 else 3_500) else step.output
-                        val shownLabel = if (action is Prompt.AgentAction.Write && bossView != null) "write ${action.path}" else label
-                        turns += Turn(
-                            true,
-                            when {
-                                !step.ran -> "I chose not to allow that. Continue without it, or suggest another way."
-                                !failed -> "Done: $shownLabel (exit code ${step.exitCode ?: "unknown"}). Output:\n```\n$forBoss\n```\n" +
-                                    (if (team) "Continue: give the worker the next direction if needed, or answer when you're done."
-                                    else "Continue the task: run the next command if needed, or answer when you're done.")
-                                else -> "Command FAILED (exit code ${step.exitCode ?: "unknown"}). Output:\n```\n$forBoss\n```\n" +
-                                    fixAdvice(failStreak, Prompt.errorQuery(step.output, label), sources, if (team) bossName else null)
-                            },
-                        )
+                        failStreak = commandStep(run, app, action, cmd, full, bossView, team, bossName, sources, failStreak, ran, turns)
                         continue
                     }
                     val call = if (ran.count { it.kind != "steer" } < Prompt.MAX_COMMANDS && com.arin.mcp.Mcp.connected(activeNames).isNotEmpty()) Prompt.toolCall(full) else null
                     if (call != null) {
-                        run.liveText = ""
-                        val (name, body) = call
-                        val step = if (name == "find_tools") {
-                            com.arin.data.CommandRun("find_tools: $body", com.arin.mcp.Mcp.find(body, allowed = activeNames), 0, kind = "tool")
-                        } else {
-                            val args = runCatching {
-                                kotlinx.serialization.json.Json.parseToJsonElement(body.ifBlank { "{}" }) as kotlinx.serialization.json.JsonObject
-                            }.getOrNull()
-                            val label = "$name ${body.take(400)}"
-                            when {
-                                args == null -> com.arin.data.CommandRun(label, "The arguments weren't one valid JSON object. Send them as {\"name\": value}.", 1, kind = "tool")
-                                !askToRun(label, tool = true, fromChat = run.chat) -> com.arin.data.CommandRun(label, "The person chose not to allow this tool call.", null, ran = false, kind = "tool")
-                                else -> {
-                                    run.status = "Using $name"
-                                    val r = com.arin.mcp.Mcp.call(app, name, args, activeNames)
-                                    run.status = null
-                                    com.arin.data.CommandRun(label, shorten(r.text), if (r.isError) 1 else 0, kind = "tool")
-                                }
-                            }
-                        }
-                        ran += step
-                        run.liveCommands += step
-                        turns += Turn(false, full)
-                        turns += Turn(
-                            true,
-                            if (!step.ran) "I didn't allow that tool call. Continue without it, or suggest another way."
-                            else if (step.exitCode != 0) {
-                                failStreak++
-                                "Result of $name (FAILED):\n```\n${if (team) com.arin.selffix.TeamWork.shrink(step.output) else step.output}\n```\n" +
-                                    fixAdvice(failStreak, Prompt.errorQuery(step.output, name), sources, if (team) bossName else null)
-                            } else {
-                                failStreak = 0
-                                "Result of $name:\n```\n${if (team) com.arin.selffix.TeamWork.shrink(step.output, 6_000) else step.output}\n```\n" +
-                                    "Continue the task: call the next tool or command if needed, or answer when you're done."
-                            },
-                        )
+                        failStreak = toolStep(run, app, call, activeNames, full, team, bossName, sources, failStreak, ran, turns)
                         continue
                     }
                     // web-ask: the main model asked one of the owner's Web AI sites. The owner sends it there and brings the
