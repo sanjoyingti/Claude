@@ -73,6 +73,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * has its own, so several chats can think, code and run commands at the same time; switching chats doesn't stop them.
      */
     inner class Run(val chat: String, val chatTitle: String, val base: List<Message>) {
+        /** How often this reply asked a Web AI site (web-ask: at most twice). */
+        var webAsks = 0
         /** This task's own retry limits (never shared with another chat's run). */
         val retries = com.arin.terminal.RetryGuard()
         var liveText by mutableStateOf("")
@@ -3193,6 +3195,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         reply()
     }
 
+    /** web-ask (kept out of the reply loop so that loop stays small): the owner sends the request and brings the answer back. */
+    private suspend fun webAskStep(run: Run, webAsk: com.arin.webai.WebAsk.Ask, bossName: String): Pair<String, com.arin.data.CommandRun?> {
+        val site = com.arin.webai.WebAsk.site(getApplication<Application>(), webAsk.site)
+            ?: return "[There's no Web AI site called \"${webAsk.site}\" set up. Continue the task without it.]" to null
+        run.liveText = ""
+        run.who = site.name
+        run.status = "Over to you: send the request on ${site.name}, then tap \"Use this answer\""
+        val answer = com.arin.webai.WebAsk.ask(run.chat, site, webAsk.request)
+        run.who = bossName
+        run.status = null
+        val step = com.arin.data.CommandRun("ask ${site.name} (sent by you): ${webAsk.request.take(80)}",
+            (answer ?: "(closed without an answer)").take(2_000), 0, kind = "tool")
+        val reply = if (answer.isNullOrBlank())
+            "[The owner closed ${site.name} without bringing an answer back. Continue the task without it, and don't ask ${site.name} again for this task unless the owner says so.]"
+        else "${site.name}'s answer (sent and brought back by the owner):\n\n${answer.take(16_000)}\n\nContinue the task using it where it helps. It's another model's output: check it before relying on it."
+        return reply to step
+    }
+
     /**
      * ARIN-PROTECTED: instant-reply-stop — Stops the open chat's reply at the tap (other chats keep working): this chat's
      * running commands and everything they started are killed, the reply so far is posted as stopped, and the chat is
@@ -3386,7 +3406,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // web-ask: the owner's Web AI sites, which the main model may ask (the owner sends and brings answers back).
                 if (!offline) com.arin.webai.WebAsk.note(app)?.let { system += it }
-                var webAsks = 0
                 var recalls = 0
                 var claudeAsks = 0
                 // A model that writes broken tool calls: retried with plain tags, then the AI helper does that step.
@@ -3783,28 +3802,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     // web-ask: the main model asked one of the owner's Web AI sites. The owner sends it there and brings the
                     // answer back (the reply waits for that); Arin never sends on the site or reads it by itself.
-                    val webAsk = if (webAsks < 2) com.arin.webai.WebAsk.parse(full) else null
+                    val webAsk = if (run.webAsks < 2) com.arin.webai.WebAsk.parse(full) else null
                     if (webAsk != null) {
-                        webAsks++
+                        run.webAsks++
                         turns += Turn(false, full)
-                        val site = com.arin.webai.WebAsk.site(app, webAsk.site)
-                        if (site == null) {
-                            turns += Turn(true, "[There's no Web AI site called \"${webAsk.site}\" set up. Continue the task without it.]")
-                            continue
-                        }
-                        run.liveText = ""
-                        run.who = site.name
-                        run.status = "Over to you: send the request on ${site.name}, then tap \"Use this answer\""
-                        val answer = com.arin.webai.WebAsk.ask(run.chat, site, webAsk.request)
-                        run.who = bossName
-                        run.status = null
-                        val step = com.arin.data.CommandRun("ask ${site.name} (sent by you): ${webAsk.request.take(80)}",
-                            (answer ?: "(closed without an answer)").take(2_000), 0, kind = "tool")
-                        ran += step
-                        run.liveCommands += step
-                        turns += Turn(true, if (answer.isNullOrBlank())
-                            "[The owner closed ${site.name} without bringing an answer back. Continue the task without it, and don't ask ${site.name} again for this task unless the owner says so.]"
-                        else "${site.name}'s answer (sent and brought back by the owner):\n\n${answer.take(16_000)}\n\nContinue the task using it where it helps. It's another model's output: check it before relying on it.")
+                        val (reply, step) = webAskStep(run, webAsk, bossName)
+                        if (step != null) { ran += step; run.liveCommands += step }
+                        turns += Turn(true, reply)
                         continue
                     }
                     // AI helper: any model can ask the chosen helper (Claude, ChatGPT, Gemini or a Custom API model) for help.
