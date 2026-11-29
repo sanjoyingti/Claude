@@ -611,7 +611,7 @@ object Prompt {
     /** An unfinished tag at the end of a reply: on its own line, or with attributes, so prose mentions stay. */
     private fun openTail(tag: String) = Regex("""(?:(?m:^)[ \t]*<$tag\b|<$tag\s+\w+=)[\s\S]*$""")
 
-    fun clean(reply: String): String = withCodeMasked(reply, { cleanTags(com.arin.selffix.TeamWork.clean(com.arin.selffix.ClaudeHelper.clean(it))) }) { r, unmask -> unmask(r) }
+    fun clean(reply: String): String = withCodeMasked(reply, { cleanTags(com.arin.webai.WebAsk.clean(com.arin.selffix.TeamWork.clean(com.arin.selffix.ClaudeHelper.clean(it)))) }) { r, unmask -> unmask(r) }
 
     private fun cleanTags(reply: String): String =
         reply.replace(rememberTag, "").replace(Regex("""<remember>[^<]*$"""), "")

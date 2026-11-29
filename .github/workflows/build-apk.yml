@@ -139,6 +139,8 @@ jobs:
           grep -q "ARIN-PROTECTED: tab-process-stop" $D/terminal/Linux.kt
           grep -q "ARIN-PROTECTED: safe-service-stop" $D/app/ReplyService.kt
           grep -q "ARIN-PROTECTED: web-ai" $D/webai/WebAiScreen.kt
+          grep -q "ARIN-PROTECTED: web-ask" $D/webai/WebAsk.kt
+          grep -q "ARIN-PROTECTED: web-ask" $D/webai/WebAskSheet.kt
           grep -q 'applicationId = "com.arin.app"' app/build.gradle.kts
           grep -q 'arin-debug.keystore' app/build.gradle.kts
           echo "Protected rules OK"

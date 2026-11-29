@@ -176,7 +176,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Replies running now, by chat id (a temporary chat uses [TEMP_CHAT]). */
     val runs = androidx.compose.runtime.mutableStateMapOf<String, Run>()
 
-    private fun chatKey(): String = chatId ?: TEMP_CHAT
+    fun chatKey(): String = chatId ?: TEMP_CHAT
 
     // ---- Each chat's own working folder (survives restarts; one chat's `cd` never moves another chat) ----
     private val workDirs = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -3202,6 +3202,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val r = runFor() ?: return
         if (r.shownStopped) return
         r.shownStopped = true
+        com.arin.webai.WebAsk.answer(r.chat, null)
         com.arin.terminal.Linux.stopTab("chat:" + r.chat)
         r.checkpointJob?.cancel()
         r.job?.cancel()
@@ -3383,6 +3384,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     system += com.arin.selffix.LinuxGitHub.note(gh)
                     if (useTerminal) system += com.arin.terminal.Linux.TOOLS_NOTE // ARIN-PROTECTED: apk-toolkit in every tab
                 }
+                // web-ask: the owner's Web AI sites, which the main model may ask (the owner sends and brings answers back).
+                if (!offline) com.arin.webai.WebAsk.note(app)?.let { system += it }
+                var webAsks = 0
                 var recalls = 0
                 var claudeAsks = 0
                 // A model that writes broken tool calls: retried with plain tags, then the AI helper does that step.
@@ -3775,6 +3779,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                     "Continue the task: call the next tool or command if needed, or answer when you're done."
                             },
                         )
+                        continue
+                    }
+                    // web-ask: the main model asked one of the owner's Web AI sites. The owner sends it there and brings the
+                    // answer back (the reply waits for that); Arin never sends on the site or reads it by itself.
+                    val webAsk = if (webAsks < 2) com.arin.webai.WebAsk.parse(full) else null
+                    if (webAsk != null) {
+                        webAsks++
+                        turns += Turn(false, full)
+                        val site = com.arin.webai.WebAsk.site(app, webAsk.site)
+                        if (site == null) {
+                            turns += Turn(true, "[There's no Web AI site called \"${webAsk.site}\" set up. Continue the task without it.]")
+                            continue
+                        }
+                        run.liveText = ""
+                        run.who = site.name
+                        run.status = "Over to you: send the request on ${site.name}, then tap \"Use this answer\""
+                        val answer = com.arin.webai.WebAsk.ask(run.chat, site, webAsk.request)
+                        run.who = bossName
+                        run.status = null
+                        val step = com.arin.data.CommandRun("ask ${site.name} (sent by you): ${webAsk.request.take(80)}",
+                            (answer ?: "(closed without an answer)").take(2_000), 0, kind = "tool")
+                        ran += step
+                        run.liveCommands += step
+                        turns += Turn(true, if (answer.isNullOrBlank())
+                            "[The owner closed ${site.name} without bringing an answer back. Continue the task without it, and don't ask ${site.name} again for this task unless the owner says so.]"
+                        else "${site.name}'s answer (sent and brought back by the owner):\n\n${answer.take(16_000)}\n\nContinue the task using it where it helps. It's another model's output: check it before relying on it.")
                         continue
                     }
                     // AI helper: any model can ask the chosen helper (Claude, ChatGPT, Gemini or a Custom API model) for help.

@@ -39,6 +39,10 @@ object WebAiStore {
         return null
     }
 
+    /** Whether [site] shows its desktop version (remembered per site). */
+    fun desktop(c: Context, site: WebAiSite) = prefs(c).getBoolean("desktop-${site.id}", false)
+    fun setDesktop(c: Context, site: WebAiSite, on: Boolean) = prefs(c).edit().putBoolean("desktop-${site.id}", on).apply()
+
     /** Removes a site and (where supported) its sign-in storage. */
     fun delete(c: Context, site: WebAiSite) {
         save(c, all(c).filter { it.id != site.id })

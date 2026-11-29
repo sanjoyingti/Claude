@@ -175,10 +175,15 @@ private fun SitePage(site: WebAiSite, onClose: () -> Unit) {
     var chooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var micAsk by remember { mutableStateOf<PermissionRequest?>(null) }
     var attachAsk by remember { mutableStateOf<Uri?>(null) }
+    var saveImage by remember { mutableStateOf<String?>(null) }
+    var toAttach by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var parts by remember { mutableStateOf<PendingParts?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
+    var desktop by remember { mutableStateOf(WebAiStore.desktop(ctx, site)) }
+    var popup by remember { mutableStateOf<WebView?>(null) }
+    var popupTitle by remember { mutableStateOf("") }
     fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_LONG).show()
-
+    fun closePopup() { popup?.let { runCatching { it.stopLoading(); it.destroy() } }; popup = null; popupTitle = "" }
     // The site's own upload button: the phone's file picker.
     val siteChooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val data = r.data
@@ -188,13 +193,41 @@ private fun SitePage(site: WebAiSite, onClose: () -> Unit) {
         }
         chooser?.onReceiveValue(uris); chooser = null
     }
-    // Arin's 📎: any file.
-    val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) attachAsk = uri }
+    val hooks = remember {
+        SiteHooks(
+            progress = { progress = it },
+            title = { if (popup == null) title = it else popupTitle = it },
+            chooser = { cb, params ->
+                chooser?.onReceiveValue(null); chooser = cb
+                runCatching {
+                    val i = params.createIntent().apply { if (params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }
+                    siteChooser.launch(i); true
+                }.getOrElse { chooser = null; false }
+            },
+            mic = { micAsk = it },
+            download = { w, url, ua, disp, mime, cookies -> scope.launch { download(ctx, w, url, ua, disp, mime, cookies) } },
+            openWindow = { pw -> closePopup(); popup = pw },
+            closeWindow = { closePopup() },
+            imageLongPress = { saveImage = it },
+        )
+    }
+
+    // Arin's 📎: any file, one or several; each goes into the chat box by itself (as a file, else as its text).
+    val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) toAttach = uris
+    }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         micAsk?.let { if (ok) it.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else it.deny() }; micAsk = null
     }
 
-    BackHandler { val w = web; if (w != null && w.canGoBack()) w.goBack() else onClose() }
+    BackHandler {
+        val p = popup; val w = web
+        when {
+            p != null -> if (p.canGoBack()) p.goBack() else closePopup()
+            w != null && w.canGoBack() -> w.goBack()
+            else -> onClose()
+        }
+    }
 
     suspend fun insertParts(p: PendingParts, index: Int) {
         val w = web ?: return
@@ -233,13 +266,27 @@ private fun SitePage(site: WebAiSite, onClose: () -> Unit) {
         val bytes = withContext(Dispatchers.IO) { runCatching { cr.openInputStream(uri)?.use { s ->
             val b = s.readBytes(); if (b.size > 30 * 1024 * 1024) null else b } }.getOrNull() }
         if (bytes == null) { busy = null; toast("That file is too big to hand to a web page (over 30 MB). Trying it as text instead."); asText(uri); return }
+        val before = PageJs.previewCount(w)
         val r = PageJs.giveFile(w, bytes, name, mime)
-        busy = null
-        when (r) {
-            "input" -> toast("Handed \"$name\" to the site's own upload. If it doesn't appear in the chat box, the site may not take this file type — tap 📎 → As text.")
-            "pasted", "dropped" -> toast("\"$name\" was put into the chat box — check it and tap the site's send button.")
-            else -> { toast("This site doesn't take files here, so it's going in as text instead."); asText(uri) }
+        if (r == "input" || r == "pasted" || r == "dropped") {
+            // Check it really shows in the chat box (the file's name or a preview), for up to 4 s.
+            busy = "Checking the chat box…"
+            var shown = false
+            repeat(8) { if (!shown) { kotlinx.coroutines.delay(500); shown = PageJs.fileShown(w, name.take(14), before) } }
+            busy = null
+            if (shown) toast("\"$name\" is in the chat box — check it and tap the site's send button.")
+            else attachAsk = uri   // didn't see it: ask whether to put its text in instead
+        } else {
+            busy = null
+            toast(if (r == "mismatch") "${site.name} doesn't take this file type, so its text goes in instead." else "${site.name} has no file upload here, so the file's text goes in instead.")
+            asText(uri)
         }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(toAttach) {
+        val list = toAttach; if (list.isEmpty()) return@LaunchedEffect
+        for (u in list) { asFile(u); while (attachAsk != null) kotlinx.coroutines.delay(200) }
+        toAttach = emptyList()
     }
 
     Scaffold(topBar = {
@@ -250,7 +297,11 @@ private fun SitePage(site: WebAiSite, onClose: () -> Unit) {
                 actions = {
                     IconButton(onClick = { attachPicker.launch(arrayOf("*/*")) }) { Text("📎") }
                     IconButton(onClick = { web?.reload() }) { Icon(Icons.Filled.Refresh, contentDescription = "Reload") }
-                    TextButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web?.url ?: site.url))) } }) { Text("Chrome") }
+                    // Desktop or mobile version of the site (remembered for this site).
+                    TextButton(onClick = {
+                        desktop = !desktop; WebAiStore.setDesktop(ctx, site, desktop)
+                        web?.let { applyView(it, desktop); it.reload() }
+                    }) { Text(if (desktop) "Mobile" else "Desktop") }
                 },
             )
             if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
@@ -264,72 +315,34 @@ private fun SitePage(site: WebAiSite, onClose: () -> Unit) {
             busy?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
         }
     }) { pad ->
-        AndroidView(
-            modifier = Modifier.padding(pad).fillMaxSize().imePadding(),
-            factory = { c ->
-                WebView(c).apply {
-                    // Each site's own sign-in storage (on Android versions that support it); set before anything loads.
-                    val separate = runCatching {
-                        androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE).also { ok ->
-                            if (ok) {
-                                androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(site.profile)
-                                androidx.webkit.WebViewCompat.setProfile(this, site.profile)
-                            }
-                        }
-                    }.getOrDefault(false)
-                    val cookies = if (separate) runCatching { androidx.webkit.WebViewCompat.getProfile(this).cookieManager }.getOrNull() ?: CookieManager.getInstance()
-                                  else CookieManager.getInstance()
-                    cookies.setAcceptCookie(true)
-                    cookies.setAcceptThirdPartyCookies(this, true)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.loadWithOverviewMode = true
-                    settings.useWideViewPort = true
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                    settings.setSupportMultipleWindows(false)
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                            val u = request.url
-                            if (u.scheme == "http" || u.scheme == "https") return false
-                            // Email, phone, Play Store and app links open in their own apps.
-                            runCatching {
-                                val i = if (u.scheme == "intent") Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, u)
-                                i.addCategory(Intent.CATEGORY_BROWSABLE); i.component = null; i.selector = null
-                                c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }
-                            return true
-                        }
-                        override fun onPageFinished(view: WebView, url: String) { cookies.flush() }
+        androidx.compose.foundation.layout.Box(Modifier.padding(pad).fillMaxSize().imePadding()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { c ->
+                    WebView(c).apply {
+                        setUpSite(this, site, desktop, hooks)
+                        loadUrl(site.url)
+                        web = this
                     }
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
-                        override fun onReceivedTitle(view: WebView, t: String?) { if (!t.isNullOrBlank()) title = t }
-                        override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                            chooser?.onReceiveValue(null)
-                            chooser = cb
-                            return runCatching {
-                                val i = params.createIntent().apply { if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }
-                                siteChooser.launch(i); true
-                            }.getOrElse { chooser = null; false }
-                        }
-                        override fun onPermissionRequest(request: PermissionRequest) {
-                            // Only the microphone, and only after the owner says yes. Nothing else.
-                            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources) micAsk = request else request.deny()
+                },
+            )
+            // A window the site opened (sign-in pop-up, "open in new window"): shown here inside Arin, not in Chrome.
+            popup?.let { pw ->
+                Column(Modifier.fillMaxSize()) {
+                    androidx.compose.material3.Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { closePopup() }) { Text("✕") }
+                            Text(popupTitle.ifBlank { "Window opened by ${site.name}" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                         }
                     }
-                    setDownloadListener { url, ua, disposition, mimeType, _ -> scope.launch { download(c, this@apply, url, ua, disposition, mimeType, cookies) } }
-                    loadUrl(site.url)
-                    web = this
+                    AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { pw }, update = { })
                 }
-            },
-        )
+            }
+        }
     }
 
-    DisposableEffect(site.id) { onDispose { web?.let { runCatching { it.stopLoading(); it.destroy() } }; web = null } }
+    DisposableEffect(site.id) { onDispose { closePopup(); web?.let { runCatching { it.stopLoading(); it.destroy() } }; web = null } }
 
     micAsk?.let { req ->
         AlertDialog(
@@ -348,18 +361,152 @@ private fun SitePage(site: WebAiSite, onClose: () -> Unit) {
     attachAsk?.let { uri ->
         AlertDialog(
             onDismissRequest = { attachAsk = null },
-            title = { Text("Add to the chat box") },
-            text = { Text("As a file: given to the site the way its own upload would (if the site takes files).\n\nAs text: Arin reads the file on your phone and puts its text in the chat box — for sites that only take text.\n\nNothing is sent until you tap the site's send button.") },
-            confirmButton = { TextButton(onClick = { attachAsk = null; scope.launch { asFile(uri) } }) { Text("As a file") } },
-            dismissButton = { TextButton(onClick = { attachAsk = null; scope.launch { asText(uri) } }) { Text("As text") } },
+            title = { Text("Is the file in the chat box?") },
+            text = { Text("Arin gave the file to ${site.name}, but couldn't see it appear in the chat box.\n\nIf you see it there, tap \"It's there\". If not, Arin can put the file's text into the chat box instead.\n\nNothing is sent until you tap the site's send button.") },
+            confirmButton = { TextButton(onClick = { attachAsk = null; scope.launch { asText(uri) } }) { Text("Put its text in") } },
+            dismissButton = { TextButton(onClick = { attachAsk = null }) { Text("It's there") } },
+        )
+    }
+
+    saveImage?.let { url ->
+        AlertDialog(
+            onDismissRequest = { saveImage = null },
+            title = { Text("Save this picture?") },
+            text = { Text("Saves it to your phone's Download/Arin folder.") },
+            confirmButton = { TextButton(onClick = {
+                saveImage = null
+                web?.let { w -> scope.launch { download(ctx, w, url, w.settings.userAgentString, null, null, siteCookies(w)) } }
+            }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { saveImage = null }) { Text("Cancel") } },
         )
     }
 }
 
+/** What a site page reports back to its screen. */
+internal class SiteHooks(
+    val progress: (Int) -> Unit,
+    val title: (String) -> Unit,
+    val chooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean,
+    val mic: (PermissionRequest) -> Unit,
+    val download: (WebView, String, String?, String?, String?, CookieManager) -> Unit,
+    val openWindow: (WebView) -> Unit,
+    val closeWindow: () -> Unit,
+    val imageLongPress: (String) -> Unit = {},
+)
+
+/** The cookie store this page uses (its site's own when Android supports separate sign-ins). */
+internal fun siteCookies(w: WebView): CookieManager = runCatching {
+    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) androidx.webkit.WebViewCompat.getProfile(w).cookieManager else null
+}.getOrNull() ?: CookieManager.getInstance()
+
+/** A desktop browser's identity with this phone's own Chrome version (for "Desktop" view). */
+private fun desktopAgent(w: WebView): String {
+    val ver = Regex("""Chrome/([\d.]+)""").find(android.webkit.WebSettings.getDefaultUserAgent(w.context))?.groupValues?.get(1) ?: "130.0.0.0"
+    return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$ver Safari/537.36"
+}
+
+/** Desktop or mobile version of the site. */
+private fun applyView(w: WebView, desktop: Boolean) {
+    w.settings.userAgentString = if (desktop) desktopAgent(w) else null
+    w.settings.useWideViewPort = true
+    w.settings.loadWithOverviewMode = true
+}
+
+/**
+ * Sets up a site's page (or a window it opened): its own sign-in storage, everything web stays inside Arin — links
+ * that try to open "in the browser" load here — and only non-web things (email, phone, app stores) go to their apps.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+internal fun setUpSite(w: WebView, site: WebAiSite, desktop: Boolean, hooks: SiteHooks, isPopup: Boolean = false) {
+    val c = w.context
+    // Each site's own sign-in storage (on Android versions that support it); set before anything loads.
+    val separate = runCatching {
+        androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE).also { ok ->
+            if (ok) {
+                androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(site.profile)
+                androidx.webkit.WebViewCompat.setProfile(w, site.profile)
+            }
+        }
+    }.getOrDefault(false)
+    val cookies = if (separate) runCatching { androidx.webkit.WebViewCompat.getProfile(w).cookieManager }.getOrNull() ?: CookieManager.getInstance()
+                  else CookieManager.getInstance()
+    cookies.setAcceptCookie(true)
+    cookies.setAcceptThirdPartyCookies(w, true)
+    w.settings.javaScriptEnabled = true
+    w.settings.domStorageEnabled = true
+    w.settings.builtInZoomControls = true
+    w.settings.displayZoomControls = false
+    w.settings.setSupportMultipleWindows(true)
+    w.settings.javaScriptCanOpenWindowsAutomatically = true
+    w.settings.allowFileAccess = false
+    w.settings.allowContentAccess = false
+    w.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+    applyView(w, desktop)
+    w.webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            val u = request.url
+            // Google's sign-in always sees Arin's real in-app browser identity (Desktop view isn't a way around Google's rules).
+            if (u.host?.endsWith("accounts.google.com") == true && view.settings.userAgentString != android.webkit.WebSettings.getDefaultUserAgent(c)) {
+                view.settings.userAgentString = null; view.loadUrl(u.toString()); return true
+            }
+            if (u.scheme == "http" || u.scheme == "https") return false
+            if (u.scheme == "intent") {
+                // "Open in the browser" links: the web address inside them loads here, in Arin.
+                val i = runCatching { Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME) }.getOrNull()
+                val web = i?.data?.takeIf { it.scheme == "http" || it.scheme == "https" }?.toString()
+                    ?: i?.getStringExtra("browser_fallback_url")?.takeIf { it.startsWith("http") }
+                if (web != null) { view.loadUrl(web); return true }
+            }
+            // Not a web page (email, phone, app store…): its own app.
+            runCatching {
+                val i = if (u.scheme == "intent") Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, u)
+                i.addCategory(Intent.CATEGORY_BROWSABLE); i.component = null; i.selector = null
+                c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            return true
+        }
+        override fun onPageFinished(view: WebView, url: String) { cookies.flush(); view.evaluateJavascript(PageJs.DOWNLOAD_HOOK, null) }
+    }
+    w.webChromeClient = object : WebChromeClient() {
+        override fun onProgressChanged(view: WebView, newProgress: Int) { hooks.progress(newProgress) }
+        override fun onReceivedTitle(view: WebView, t: String?) { if (!t.isNullOrBlank()) hooks.title(t) }
+        override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams) = hooks.chooser(cb, params)
+        override fun onPermissionRequest(request: PermissionRequest) {
+            // Only the microphone, and only after the owner says yes. Nothing else.
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources) hooks.mic(request) else request.deny()
+        }
+        // A pop-up or new window (sign-in, "open in new window"): a window inside Arin with the same sign-in storage.
+        override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+            val pw = WebView(view.context)
+            setUpSite(pw, site, desktop, hooks, isPopup = true)
+            (resultMsg.obj as? WebView.WebViewTransport)?.webView = pw
+            resultMsg.sendToTarget()
+            hooks.openWindow(pw)
+            return true
+        }
+        override fun onCloseWindow(window: WebView) { if (isPopup) hooks.closeWindow() }
+    }
+    w.setDownloadListener { url, ua, disposition, mimeType, _ -> hooks.download(w, url, ua, disposition, mimeType, cookies) }
+    // Download links the site makes on the page stay saveable (also before the page has finished loading).
+    runCatching {
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
+            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, PageJs.DOWNLOAD_HOOK, setOf("*"))
+    }
+    // Long-press a picture on the page (one the AI made, say) to save it to the phone.
+    w.setOnLongClickListener {
+        val h = w.hitTestResult
+        val url = h.extra
+        if ((h.type == WebView.HitTestResult.IMAGE_TYPE || h.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) && !url.isNullOrBlank()) {
+            hooks.imageLongPress(url); true
+        } else false
+    }
+}
+
 /** Saves a file the site offers into Download/Arin. */
-private suspend fun download(c: Context, w: WebView, url: String, ua: String?, disposition: String?, mime: String?, cookies: CookieManager) {
-    val name = URLUtil.guessFileName(url, disposition, mime)
-    fun done(ok: Boolean) = Toast.makeText(c, if (ok) "Saved to Download/Arin: $name" else "This download couldn't be saved here — tap Chrome to get it there.", Toast.LENGTH_LONG).show()
+internal suspend fun download(c: Context, w: WebView, url: String, ua: String?, disposition: String?, mime: String?, cookies: CookieManager) {
+    val given = if (url.startsWith("blob:") || url.startsWith("data:")) runCatching { PageJs.downloadName(w, url) }.getOrDefault("") else ""
+    val name = given.replace(Regex("""[\\/:*?"<>|]"""), "_").takeIf { it.isNotBlank() } ?: URLUtil.guessFileName(url, disposition, mime)
+    fun done(ok: Boolean) = Toast.makeText(c, if (ok) "Saved to Download/Arin: $name" else "This download couldn't be saved.", Toast.LENGTH_LONG).show()
     when {
         url.startsWith("http://") || url.startsWith("https://") -> runCatching {
             val req = android.app.DownloadManager.Request(Uri.parse(url))

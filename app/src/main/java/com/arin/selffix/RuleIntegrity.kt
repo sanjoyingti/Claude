@@ -19,6 +19,7 @@ object RuleIntegrity {
         "main.worker-mode" to Worker.instructionsText("WORKERS"),
         "main.helper-use" to ClaudeHelper.instructionsText("HELPER", "", 3, delegate = false),
         "main.helper-credit-saver" to ClaudeHelper.DELEGATE,
+        "main.web-ai" to com.arin.webai.WebAsk.instructionsText(listOf("SITE")),
         "middle.system" to Worker.SYSTEM,
         "middle.team-command" to TeamWork.COMMAND_SYSTEM,
         "middle.team-write" to TeamWork.WRITE_SYSTEM,
