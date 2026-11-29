@@ -49,6 +49,10 @@ if [ -n "$TESTAPK" ] && [ -f "$TESTAPK" ]; then
     report TESTS_NOT_RUN "the test APK couldn't be installed"
   fi
   adb shell am instrument -w "$PKG.test/androidx.test.runner.AndroidJUnitRunner" > instr.txt 2>&1
+  # A test that crashed the app: keep the crash itself (the instrument output only says "Process crashed").
+  if grep -q "Process crashed" instr.txt; then
+    { echo "--- crash during the on-device tests ---"; adb logcat -d -b crash 2>/dev/null | tail -80; } > crash.txt
+  fi
   # What the on-device checks found (real Linux terminal, the running app's model instructions).
   { adb shell run-as "$PKG" cat files/terminal-selftest.txt 2>/dev/null; echo; adb shell run-as "$PKG" cat files/rule-integrity.txt 2>/dev/null; echo; } > device.txt
   if grep -q "^OK (" instr.txt; then
