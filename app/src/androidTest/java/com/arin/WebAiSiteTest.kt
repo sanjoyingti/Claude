@@ -61,7 +61,9 @@ class WebAiSiteTest {
                 ' bodyOpacity=' + getComputedStyle(document.body).opacity + ' errors=' + JSON.stringify(window.__arinErrors||[]).slice(0,600) +
                 ' ua=' + navigator.userAgent + '\nTEXT: ' + document.body.innerText.slice(0, 400).replace(/\s+/g,' '); })()
         """.trimIndent())) } }
-        report.append("view size: ${w.width}x${w.height}, scale ${w.scale}\n$more\n")
+        var size = ""
+        rule.runOnUiThread { size = "${w.width}x${w.height}, progress ${w.progress}, url ${w.url}" }
+        report.append("view: $size\n$more\n")
         var count = 0
         rule.runOnUiThread { count = webViews(rule.activity.window.decorView).size }
         val typed = runBlocking { withContext(Dispatchers.Main) { PageJs.insertText(w, "ARIN-TYPING-CHECK") } }
@@ -81,7 +83,7 @@ class WebAiSiteTest {
         var w: WebView? = null
         rule.setContent {
             androidx.compose.ui.viewinterop.AndroidView(modifier = androidx.compose.ui.Modifier.fillMaxSize(), factory = { c ->
-                WebView(c).apply { settings.javaScriptEnabled = true; settings.domStorageEnabled = true; loadUrl("https://venice.ai/chat"); w = this } })
+                WebView(c).apply { webViewClient = android.webkit.WebViewClient(); settings.javaScriptEnabled = true; settings.domStorageEnabled = true; loadUrl("https://venice.ai/chat"); w = this } })
         }
         Thread.sleep(25_000)
         val info = runBlocking { withContext(Dispatchers.Main) { PageJs.unescape(PageJs.eval(w!!, "document.readyState + ' text=' + document.body.innerText.length")) } }
