@@ -18,7 +18,7 @@ import com.arin.project.ProjectsScreen
 import com.arin.settings.SettingsScreen
 
 /** Every top-level screen. Chat is home. */
-enum class Screen { Chat, Settings, Projects, Project, Build, Logs, FreeTokens, ClaudeCode, MovieMaker, ArinUpdate, Security }
+enum class Screen { Chat, Settings, Projects, Project, Build, Logs, FreeTokens, ClaudeCode, MovieMaker, ArinUpdate, Security, WebAi }
 
 /** Owns which screen is showing. Screens never navigate themselves; they call back here. */
 @Composable
@@ -93,6 +93,7 @@ fun AppShell(vm: ChatViewModel) {
             onOpenClaudeCode = { screen = Screen.ClaudeCode },
             onOpenMovieMaker = { screen = Screen.MovieMaker },
             onOpenSecurity = { screen = Screen.Security },
+            onOpenWebAi = { screen = Screen.WebAi },
             onOpenArinUpdate = { screen = Screen.ArinUpdate },
             startVoice = Launch.voicePending,
             onVoiceStarted = { Launch.voicePending = false },
@@ -111,6 +112,7 @@ fun AppShell(vm: ChatViewModel) {
         )
         Screen.MovieMaker -> com.arin.movie.MovieMakerScreen(vm, onBack = { screen = Screen.Chat })
         Screen.Security -> com.arin.security.SecurityScreen(vm, onBack = { screen = Screen.Chat })
+        Screen.WebAi -> com.arin.webai.WebAiScreen(onBack = { screen = Screen.Chat })
         Screen.ArinUpdate -> com.arin.selffix.ArinUpdateScreen(vm, onBack = { screen = Screen.Chat })
         Screen.Build -> com.arin.builder.BuildScreen(
             chat = vm,

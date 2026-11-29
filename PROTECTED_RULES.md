@@ -365,3 +365,6 @@ told they are there.
 - tab-process-stop: every Linux command is registered under its tab; Stop (chat reply or build) kills that tab's commands and everything they started (Gradle, Java, npm…), other tabs untouched.
 - Directions sent to a running build while the chat is replying are pinned above the message box at once, until the build picks them up.
 - 1.31.1 safe-service-stop: the background service never stops under a newer start request (stopSelf(startId), and not at all if work started again) — fixes an app crash when a reply ended or was stopped and another started right away (found by InstantStopTest).
+
+## 1.32.0
+- web-ai: Web AI tab — AI websites the owner adds and uses inside Arin; each site its own sign-in storage; Arin's models never read, drive or send on these pages, and nothing from them enters chats, memory or builds. 📎 gives any file to the site's own upload or pastes it into the chat box, else inserts the file's text (split into labelled parts); nothing is sent until the owner taps the site's send button; a site's paid-only limits are never worked around.

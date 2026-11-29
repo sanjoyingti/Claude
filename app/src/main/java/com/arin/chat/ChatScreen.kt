@@ -97,6 +97,7 @@ fun ChatScreen(
     onOpenClaudeCode: () -> Unit = {},
     onOpenMovieMaker: () -> Unit = {},
     onOpenSecurity: () -> Unit = {},
+    onOpenWebAi: () -> Unit = {},
     onOpenArinUpdate: () -> Unit = {},
     startVoice: Boolean = false,
     onVoiceStarted: () -> Unit = {},
@@ -230,6 +231,7 @@ fun ChatScreen(
                 onClaudeCode = { scope.launch { drawer.close() }; onOpenClaudeCode() },
                 onMovieMaker = { scope.launch { drawer.close() }; onOpenMovieMaker() },
                 onSecurity = { scope.launch { drawer.close() }; onOpenSecurity() },
+                onWebAi = { scope.launch { drawer.close() }; onOpenWebAi() },
                 onArinUpdate = { scope.launch { drawer.close() }; onOpenArinUpdate() },
             )
         },

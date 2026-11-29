@@ -15,8 +15,8 @@ android {
         // 28, like Termux: Android blocks running programs from app storage for apps targeting 29+,
         // and the built-in Linux (PRoot) needs that. Arin is installed from GitHub, not the Play Store.
         targetSdk = 28
-        versionCode = 278
-        versionName = "1.31.1"
+        versionCode = 279
+        versionName = "1.32.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -98,5 +98,7 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.27.1")
     // Reads text in pictures and video frames on the phone (offline), so models that can't see still get it.
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // Web AI tab: separate sign-in storage per website (WebView profiles).
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.mlkit:image-labeling:17.0.9")
 }

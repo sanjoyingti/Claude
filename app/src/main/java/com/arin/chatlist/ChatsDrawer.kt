@@ -69,6 +69,7 @@ fun ChatsDrawer(
     onClaudeCode: () -> Unit = {},
     onMovieMaker: () -> Unit = {},
     onSecurity: () -> Unit = {},
+    onWebAi: () -> Unit = {},
     onArinUpdate: () -> Unit = {},
     onProject: (com.arin.data.Project) -> Unit,
 ) {
@@ -182,6 +183,7 @@ fun ChatsDrawer(
                     DrawerRow(icon = { Icon(Icons.Filled.Build, contentDescription = null) }, label = "Claude Code (your Pro login)", onClick = onClaudeCode)
                     DrawerRow(icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) }, label = "Movie Maker", onClick = onMovieMaker)
                     DrawerRow(icon = { Icon(Icons.Filled.Lock, contentDescription = null) }, label = "Security", onClick = onSecurity)
+                    DrawerRow(icon = { Text("🌐") }, label = "Web AI (your AI websites)", onClick = onWebAi)
                     DrawerRow(icon = { Icon(Icons.Filled.Build, contentDescription = null) }, label = "Build an app (APK)", onClick = onBuild)
                     DrawerRow(icon = { Icon(Icons.Filled.Refresh, contentDescription = null) }, label = "Arin Update (updates Arin only)", onClick = onArinUpdate)
                     DrawerRow(
