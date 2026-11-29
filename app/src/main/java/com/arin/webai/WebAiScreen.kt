@@ -166,7 +166,7 @@ private class PendingParts(val name: String, val parts: List<String>) { var next
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SitePage(site: WebAiSite, onClose: () -> Unit) {
+internal fun SitePage(site: WebAiSite, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var web by remember { mutableStateOf<WebView?>(null) }
@@ -206,7 +206,11 @@ private fun SitePage(site: WebAiSite, onClose: () -> Unit) {
             },
             mic = { micAsk = it },
             download = { w, url, ua, disp, mime, cookies -> scope.launch { download(ctx, w, url, ua, disp, mime, cookies) } },
-            openWindow = { pw -> closePopup(); popup = pw },
+            openWindow = { pw ->
+                closePopup(); popup = pw
+                // A window that never goes anywhere would only hide the site: closed again.
+                scope.launch { kotlinx.coroutines.delay(6_000); if (popup === pw && (pw.url.isNullOrBlank() || pw.url == "about:blank")) closePopup() }
+            },
             closeWindow = { closePopup() },
             imageLongPress = { saveImage = it },
         )
@@ -437,7 +441,8 @@ internal fun setUpSite(w: WebView, site: WebAiSite, desktop: Boolean, hooks: Sit
     w.settings.builtInZoomControls = true
     w.settings.displayZoomControls = false
     w.settings.setSupportMultipleWindows(true)
-    w.settings.javaScriptCanOpenWindowsAutomatically = true
+    // Pop-ups only when the owner taps something (a sign-in button, say); a page can't open windows by itself.
+    w.settings.javaScriptCanOpenWindowsAutomatically = false
     w.settings.allowFileAccess = false
     w.settings.allowContentAccess = false
     w.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -477,6 +482,8 @@ internal fun setUpSite(w: WebView, site: WebAiSite, desktop: Boolean, hooks: Sit
         }
         // A pop-up or new window (sign-in, "open in new window"): a window inside Arin with the same sign-in storage.
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+            // A window the page opens by itself (ads, trackers, hidden helpers) would cover the site: refused.
+            if (!isUserGesture) return false
             val pw = WebView(view.context)
             setUpSite(pw, site, desktop, hooks, isPopup = true)
             (resultMsg.obj as? WebView.WebViewTransport)?.webView = pw

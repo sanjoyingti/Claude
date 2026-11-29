@@ -54,7 +54,8 @@ if [ -n "$TESTAPK" ] && [ -f "$TESTAPK" ]; then
     { echo "--- crash during the on-device tests ---"; adb logcat -d -b crash 2>/dev/null | grep -E "FATAL|Process:|Exception|Caused by|at com\.arin|Cmdline|pid: |signal |Abort message| #0[0-9] | #1[0-9] |com\.arin" | head -120; } > crash.txt
   fi
   # What the on-device checks found (real Linux terminal, the running app's model instructions).
-  { adb shell run-as "$PKG" cat files/terminal-selftest.txt 2>/dev/null; echo; adb shell run-as "$PKG" cat files/rule-integrity.txt 2>/dev/null; echo; } > device.txt
+  { adb shell run-as "$PKG" cat files/terminal-selftest.txt 2>/dev/null; echo; adb shell run-as "$PKG" cat files/rule-integrity.txt 2>/dev/null; echo; adb shell run-as "$PKG" cat files/webai-check.txt 2>/dev/null; echo; } > device.txt
+  adb exec-out run-as "$PKG" cat files/webai-screen.png > arin-webai-screen.png 2>/dev/null || true
   if grep -q "^OK (" instr.txt; then
     echo "ON-DEVICE TESTS: $(grep '^OK (' instr.txt)" > tests.txt
   else
