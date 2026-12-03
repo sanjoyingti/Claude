@@ -3628,9 +3628,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // web-ask: the owner's Web AI sites, which the main model may ask (the owner sends and brings answers back).
                 // A plain question isn't sent to them: the model answers it itself (coding tasks still always ask).
-                if (!offline && askWeb && !run.quick) com.arin.webai.WebAsk.note(app)?.let { system += it }
-                // Helper Mode: strict helper-first, full-power boss, owner's intent walled off (see HelperMode).
-                if (!offline && com.arin.selffix.HelperMode.on(app) && !godmodeGateway) system += com.arin.selffix.HelperMode.bossDirective(app)
+                // (Helper Mode has its own Web AI rule — only when needed, at most once — so Ask web's "always ask" rules aren't added.)
+                if (!offline && askWeb && !run.quick && !com.arin.selffix.HelperMode.on(app)) com.arin.webai.WebAsk.note(app)?.let { system += it }
+                // Helper Mode: strict helper-first, full-power boss, owner's intent walled off (see HelperMode). A plain question
+                // is never delegated, so it doesn't carry these instructions (less for the main model to read, same answer).
+                if (!offline && com.arin.selffix.HelperMode.on(app) && !godmodeGateway && !run.quick) system += com.arin.selffix.HelperMode.bossDirective(app)
                 var recalls = 0
                 var claudeAsks = 0
                 // A model that writes broken tool calls: retried with plain tags, then the AI helper does that step.
@@ -3677,6 +3679,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 "STEP:\n$bossStep\nERROR:\n$errLines\nReturn the fixed step or patched code only.") { run.status = it }
                             run.status = null
                             if (guide.isNotBlank() && !guide.contains("NO_HELP_NEEDED") && !guide.contains("couldn't be reached") && !guide.contains("isn't connected") && !guide.contains("switched off")) {
+                                com.arin.selffix.HelperMode.markConnected(run.chat, helperLabel)
                                 val i = turns.lastIndex
                                 // ARIN-PROTECTED: helper-never-takes-over — private advice for the boss (the model the person picked).
                                 turns[i] = turns[i].copy(text = turns[i].text + "\n\n[PRIVATE NOTE from your helper ($helperLabel) — " +
@@ -3855,6 +3858,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                                 "\n\nITS RECENT STEPS (latest last):\n" + convo)
                                         run.status = null
                                         if (!ans.contains("couldn't be reached") && !ans.contains("isn't connected") && ans.isNotBlank()) {
+                                            com.arin.selffix.HelperMode.markConnected(run.chat, helperLabel)
                                             if (Regex("""<(run|search|fetch|write|read|edit|install|tool|images|videos|download)\b""").containsMatchIn(ans)) {
                                                 // Only a tool step from the helper; the reply to the person is the model's.
                                                 text.setLength(0)
@@ -4011,6 +4015,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                     fixAdvice(failStreak, Prompt.errorQuery(step.output, label), sources, if (team) bossName else null)
                             },
                         )
+                        // Bounded tries (owner's rule): too many failed steps in a row → stop and tell the owner plainly what failed
+                        // and why (Arin's own words, no AI call) instead of using more credit without progress. "try again" goes on.
+                        if (failed && failStreak >= STUCK_AFTER_FAILS) { answer = stuckAnswer(label, step.output); break }
                         continue
                     }
                     val call = if (ran.count { it.kind != "steer" } < Prompt.MAX_COMMANDS && com.arin.mcp.Mcp.connected(activeNames).isNotEmpty()) Prompt.toolCall(full) else null
@@ -4051,11 +4058,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                     "Continue the task: call the next tool or command if needed, or answer when you're done."
                             },
                         )
+                        if (step.ran && step.exitCode != 0 && failStreak >= STUCK_AFTER_FAILS) { answer = stuckAnswer(name, step.output); break }
                         continue
                     }
                     // web-ask: the main model asked one of the owner's Web AI sites. Arin asks it in the background (with the
                     // chat files the model named) and the reply waits for the answer; the owner steps in only if the site needs them.
-                    val webAsk = if (askWeb && !run.quick && run.webAsks < com.arin.webai.WebAsk.MAX_ASKS) com.arin.webai.WebAsk.parse(full) else null
+                    // Helper Mode (owner's rule): the Web AI is costly — asked only when the main model needs help, at most once per request.
+                    val helperModeOn = com.arin.selffix.HelperMode.on(app)
+                    val maxWebAsks = if (helperModeOn) 1 else com.arin.webai.WebAsk.MAX_ASKS
+                    val webAsk = if ((askWeb || helperModeOn) && !run.quick && run.webAsks < maxWebAsks) com.arin.webai.WebAsk.parse(full) else null
                     if (webAsk != null) {
                         run.webAsks++
                         turns += Turn(false, full)
@@ -4102,6 +4113,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             (if (rejected.isBlank()) "" else "\n\nPREVIOUS RESULT (checked by the main model and not accepted). Fix every problem " +
                                 "listed above, keep what was already right, and return the complete corrected result:\n" + rejected.take(12_000))
                         val wr = com.arin.selffix.Worker.runDetailed(app, brief, bossName, tab = run.chat, ownerTexts = ownerWords) { w, s -> run.who = w; run.status = s }
+                        // The small green "AI helper connected" note: only after a helper really did the work (cleared when all failed).
+                        if (wr.ok) com.arin.selffix.HelperMode.markConnected(run.chat, com.arin.selffix.Worker.nice(wr.who))
+                        else if (wr.attempts.isNotEmpty()) com.arin.selffix.HelperMode.clearConnected(run.chat)
                         var who = wr.who
                         var result = if (wr.ok) wr.text else ""
                         // ARIN-PROTECTED: refusal-review — a worker that declined gets a bounded review: its exact answer and
@@ -5770,11 +5784,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         try { Result.success(block()) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
 
     /**
+     * Bounded tries (owner's rule): the honest stop note after [STUCK_AFTER_FAILS] failed steps in a row — what failed and
+     * why, in Arin's own words (no AI call, so no credit). "try again" continues from here, researching the error first.
+     */
+    private fun stuckAnswer(failedStep: String, output: String): String {
+        val err = com.arin.selffix.CreditSaver.trimErrors(output, 8).lines().filter { it.isNotBlank() }.take(6).joinToString("\n").take(900)
+        return "⚠️ **Not finished — I stopped after $STUCK_AFTER_FAILS failed steps in a row**, so I wouldn't keep using your credit without progress.\n\n" +
+            "**What failed:** `${failedStep.lineSequence().firstOrNull().orEmpty().take(160)}`\n\n" +
+            (if (err.isNotBlank()) "**Why — the last error:**\n```\n$err\n```\n\n" else "") +
+            "**What you can do:** say **try again** — I'll continue from exactly here (nothing already done is redone), research this " +
+            "error on the internet (search, read pages, download what's needed) and fix only what failed. Or tell me what to change."
+    }
+
+    /**
      * Ask web ON — the owner's strict rule: every task goes to a Web AI site, and the site writes the code. Before a site
      * has answered in this reply, a code write/edit or a final answer is sent back to the model with this note (twice at
      * most, so a model that can't comply ends up telling the owner why). Null: let it through.
      */
     private fun webAskGate(run: Run, codeWrite: Boolean, offline: Boolean): String? {
+        // Helper Mode asks the Web AI only when the main model needs help (it is costly): never forced or bounced here.
+        if (com.arin.selffix.HelperMode.on(getApplication())) return null
         if (!askWeb || offline || run.webAsks > 0 || run.webNudges >= 2) return null
         // A plain question ("is the apk ready?") is answered by the model itself; writing code still always goes to a site.
         if (run.quick && !codeWrite) return null
@@ -5909,3 +5938,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
 /** How many times the main model may send G0DM0D3's result back for correction before it fixes the rest itself. */
 private const val GODMODE_MAX_CORRECTIONS = 3
+
+/** Bounded tries (owner's rule): after this many failed steps in a row, a reply stops and tells the owner why. */
+private const val STUCK_AFTER_FAILS = 5

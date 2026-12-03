@@ -288,6 +288,16 @@ object ClaudeHelper {
         }
     }
 
+    /** The helper's API calls go straight to the API (see [viaApi]). */
+    private const val HELPER_CONV = "helper-direct"
+
+    /** A failure that may pass on its own (worth one more try), as opposed to a wrong key, model or refusal. */
+    private fun transient(e: Throwable): Boolean {
+        val m = (e.message.orEmpty() + " " + e.javaClass.simpleName).lowercase()
+        return listOf("429", "too many", "rate limit", "timeout", "timed out", "500", "502", "503", "504", "overloaded",
+            "temporarily", "connection reset", "unexpected end", "socket", "eof", "unreachable", "failed to connect").any { it in m }
+    }
+
     /** What the last check found, so every model can be told truthfully whether its helper is on and working. */
     @Volatile var lastRoute: String? = null
     @Volatile var lastChecked = 0L
@@ -344,6 +354,12 @@ object ClaudeHelper {
                 files, source)
             else -> viaApi(context, h, w, brief, files)
         }
+        // A passing hiccup (timeout, rate limit, server busy) is tried once more before the next helper is asked.
+        suspend fun viaRetrying(w: String): String = try { via(w) } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException || !transient(e)) throw e
+            kotlinx.coroutines.delay(3_000)
+            via(w)
+        }
         val started = System.currentTimeMillis()
         var callError: Throwable? = null
         var answer = ""
@@ -356,7 +372,7 @@ object ClaudeHelper {
             Activity.log(source, "🟣 Asking the next helper: ${h.label}")
         }
         callError = null
-        answer = runCatching { via(wayNow) }.recoverCatching { first ->
+        answer = runCatching { viaRetrying(wayNow) }.recoverCatching { first ->
             // The Claude key failed: try the Claude Code login, and the other way round.
             val other = when {
                 h.kind != "claude" && h.kind.isNotBlank() -> throw first
@@ -418,7 +434,10 @@ object ClaudeHelper {
         val sb = StringBuilder()
         // The person's files go with the question (a helper that can't see gets pictures described for it).
         val (sendFiles, extra) = if (files.isEmpty()) files to "" else VisionBridge.prepareFiles(context, provider, model, files.takeLast(12))
-        streamModel(provider, key, model, listOf(ChatMessage(Role.USER, question + extra, sendFiles)), SYSTEM, endpoint)
+        // One question, no tools: straight to the helper's API (never through the Claude Code harness, which needs Arin's
+        // Linux and would give the helper tools), and within a free pool's requests-per-minute limit.
+        com.arin.llm.Llm.directConvs += HELPER_CONV
+        streamModel(provider, key, model, listOf(ChatMessage(Role.USER, question + extra, sendFiles)), SYSTEM, endpoint, conv = HELPER_CONV)
             .collect { if (!it.startsWith(THOUGHT)) sb.append(it) }
         return sb.toString().trim()
     }

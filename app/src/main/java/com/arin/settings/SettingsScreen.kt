@@ -319,7 +319,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit, openClaudeCode: Boolea
             ) { ToolsSettings(vm) }
 
             FoldSection("Helper Mode", if (com.arin.selffix.HelperMode.on(androidx.compose.ui.platform.LocalContext.current))
-                "On · boss hands work to " + com.arin.selffix.HelperMode.label(androidx.compose.ui.platform.LocalContext.current) + " to save credit"
+                "On · boss hands work to " + com.arin.selffix.HelperMode.shortLabel(androidx.compose.ui.platform.LocalContext.current) + " to save credit"
                 else "Off · tap to let a second model do the heavy work (saves main-model credit)") {
                 com.arin.selffix.HelperModeSection(vm)
             }

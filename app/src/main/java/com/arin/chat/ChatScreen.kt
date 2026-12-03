@@ -869,6 +869,7 @@ private fun ChatMenu(vm: ChatViewModel) {
     var open by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
+    var helperAdd by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
             Icon(Icons.Filled.MoreVert, contentDescription = "Chat options")
@@ -883,6 +884,26 @@ private fun ChatMenu(vm: ChatViewModel) {
             if (com.arin.data.Features.reaAllowed) DropdownMenuItem(
                 text = { Text(if (vm.reaActive()) "✓ Reverse engineering (REA) on" else "Activate reverse engineering (REA)") },
                 onClick = { open = false; vm.toggleRea(!vm.reaActive()) },
+            )
+            // Helper Mode: the main model hands the heavy work to the helpers you assigned (saves its credit). Off = as before.
+            DropdownMenuItem(
+                text = { Text(if (com.arin.selffix.HelperMode.on(context)) "✓ Helper Mode on · ${com.arin.selffix.HelperMode.shortLabel(context)}" else "Activate Helper Mode") },
+                onClick = {
+                    open = false
+                    when {
+                        com.arin.selffix.HelperMode.on(context) -> {
+                            com.arin.selffix.HelperMode.disable(context)
+                            vm.toggleAskWeb(com.arin.data.Settings(context).askWeb)
+                            vm.notice = "Helper Mode off — Arin works as before"
+                        }
+                        com.arin.selffix.HelperMode.configured(context) -> {
+                            com.arin.selffix.HelperMode.enable(context)
+                            vm.toggleAskWeb(com.arin.data.Settings(context).askWeb)
+                            vm.notice = "Helper Mode on — ${com.arin.selffix.HelperMode.shortLabel(context)}"
+                        }
+                        else -> helperAdd = true
+                    }
+                },
             )
             androidx.compose.material3.HorizontalDivider()
             DropdownMenuItem(text = { Text("New temporary chat") }, onClick = {
@@ -907,6 +928,14 @@ private fun ChatMenu(vm: ChatViewModel) {
             )
         }
     }
+    // First time on: pick a helper (more can be added, ordered or removed in Settings → Helper Mode).
+    if (helperAdd) com.arin.selffix.HelperPickerDialog(vm, onPicked = { h ->
+        com.arin.selffix.HelperMode.addHelper(context, h)
+        com.arin.selffix.HelperMode.enable(context)
+        vm.toggleAskWeb(com.arin.data.Settings(context).askWeb)
+        helperAdd = false
+        vm.notice = "Helper Mode on — ${com.arin.selffix.HelperMode.shortLabel(context)}. Add more helpers in Settings → Helper Mode."
+    }, onDismiss = { helperAdd = false })
     if (confirmClearAll) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmClearAll = false },

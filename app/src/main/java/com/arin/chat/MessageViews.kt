@@ -181,6 +181,7 @@ fun ArinMessage(
                 }
                 if (isLast) TextButton(onClick = onRetry) { Text("Retry") }
             }
+            if (isLast) com.arin.selffix.HelperConnectedBadge()
         }
     }
 }
@@ -305,7 +306,11 @@ fun LiveReply(
                     Text("Arin is thinking…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (onSummary != null && commands.any { it.kind != "steer" }) TextButton(onClick = onSummary) { Text("Summary") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onSummary != null && commands.any { it.kind != "steer" }) TextButton(onClick = onSummary) { Text("Summary") }
+                // Helper Mode: a small green "AI helper connected" note once a helper really did work (nothing otherwise).
+                com.arin.selffix.HelperConnectedBadge()
+            }
         }
     }
 }

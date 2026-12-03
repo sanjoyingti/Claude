@@ -165,7 +165,8 @@ object Worker {
         val helper = if (main.kind == "offline" && offlineTaken) null else runCatching { ClaudeHelper.asWriter(c, main) }.getOrNull()?.let { r ->
             Target(r.key, r.model, r.endpoint, CreditSaver.Worker("helper", r.model), r.provider)
         }
-        return middle + moreHelpers + listOfNotNull(helper)
+        // Helper Mode lists each assigned helper as a worker and as a helper: the same model is never tried twice in one task.
+        return (middle + moreHelpers + listOfNotNull(helper)).distinctBy { Triple(it.provider, it.model, it.endpoint?.baseUrl) }
     }
 
     /** One model call owned by G0DM0D3. It cannot invoke another worker/helper or access chat history. */
@@ -253,6 +254,10 @@ object Worker {
 
     private suspend fun runInner(c: Context, task: String, boss: String, system: String, scope: String,
                                  onStatus: (who: String, text: String) -> Unit): WorkResult {
+        // The worker answers the boss's brief and nothing else: straight to its API, never through the Claude Code harness
+        // (which needs Arin's Linux and would give it tools to read files beyond the brief). Kept bounded: old entries go.
+        if (com.arin.llm.Llm.directConvs.size > 300) com.arin.llm.Llm.directConvs.removeIf { it.startsWith("worker:") }
+        com.arin.llm.Llm.directConvs += "worker:$scope"
         val helper = ClaudeHelper.helper(c).name
         val attempts = mutableListOf<Attempt>()
         val expectsCode = system != SYSTEM || Regex("""(?i)\b(=== FILE|kotlin|code|fix the|implement)\b""").containsMatchIn(task.take(3_000))
