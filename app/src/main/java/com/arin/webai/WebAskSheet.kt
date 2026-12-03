@@ -32,9 +32,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * ARIN-PROTECTED: web-ask — the sheet for the main model's request to a Web AI site. The request is typed into the
- * site's chat box; the OWNER taps the site's send button (Arin never does), and the OWNER taps "Use this answer" (only
- * then is the page read). Swiping it away or "Close" brings no answer back.
+ * ARIN-PROTECTED: web-ask — the sheet for a main-model request that the background try handed to the owner (the site
+ * wanted a sign-in or a check, or Arin couldn't find its chat box or send button). The request is typed into the site's
+ * chat box and the chat's files are attached; the OWNER taps the site's send button, and the OWNER taps "Use this
+ * answer" (only then is the page read). Swiping it away or "Close" brings no answer back.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,8 +55,9 @@ fun WebAskSheet(p: WebAsk.Pending) {
             chooser = { cb, _ -> cb.onReceiveValue(null); Toast.makeText(ctx, "Attach files on the Web AI tab; here only the request goes.", Toast.LENGTH_LONG).show(); true },
             mic = { it.deny() },
             download = { w, url, ua, disp, mime, cookies -> scope.launch { download(ctx, w, url, ua, disp, mime, cookies) } },
-            openWindow = { pw -> runCatching { pw.destroy() } },
+            openWindow = { pw -> destroyLater(pw) },
             closeWindow = { },
+            gone = { w -> if (web === w) { web = null; WebAsk.answer(p.chat, null) } },
         )
     }
 
@@ -63,6 +65,8 @@ fun WebAskSheet(p: WebAsk.Pending) {
     LaunchedEffect(p, loaded) {
         val w = web ?: return@LaunchedEffect
         if (!loaded) return@LaunchedEffect
+        // Tab isolation: a new conversation on the site, never another chat's (or an older one).
+        if (PageJs.newChat(w) == "ok") delay(1_200)
         stage = "Typing the request into ${p.site.name}'s chat box…"
         var put = false
         repeat(40) { if (!put) { put = PageJs.insertText(w, p.request) == "ok"; if (!put) delay(500) } }
@@ -71,6 +75,12 @@ fun WebAskSheet(p: WebAsk.Pending) {
                 .setPrimaryClip(android.content.ClipData.newPlainText("request", p.request))
             stage = "Couldn't find the chat box (sign in first?). The request is copied: long-press the box, Paste, then send."
         } else {
+            for (f in p.files) {
+                stage = "Attaching ${f.name}…"
+                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { java.io.File(f.path).takeIf { it.length() <= 30L * 1024 * 1024 }?.readBytes() }.getOrNull() }
+                if (bytes != null) PageJs.giveFile(w, bytes, f.name, f.mime)
+            }
             PageJs.highlightSend(w)
             stage = "Tap ${p.site.name}'s send button (outlined). Arin doesn't send it for you."
         }
@@ -96,7 +106,7 @@ fun WebAskSheet(p: WebAsk.Pending) {
                         var a = PageJs.answerAfter(w, snippet)
                         if (a.isBlank()) a = PageJs.unescape(PageJs.eval(w, "(document.body?document.body.innerText:'').slice(-4000)"))
                         if (a.isBlank()) Toast.makeText(ctx, "No answer found on the page yet. Select the answer text, then tap again.", Toast.LENGTH_LONG).show()
-                        else WebAsk.answer(p.chat, a.take(20_000))
+                        else WebAsk.answer(p.chat, a)
                     }
                 }) { Text(if (ready) "Use this answer" else "Use this answer (now)") }
             }
@@ -112,5 +122,5 @@ fun WebAskSheet(p: WebAsk.Pending) {
             )
         }
     }
-    DisposableEffect(p) { onDispose { web?.let { runCatching { it.stopLoading(); it.destroy() } }; web = null } }
+    DisposableEffect(p) { onDispose { web?.let { destroyLater(it) }; web = null } }
 }

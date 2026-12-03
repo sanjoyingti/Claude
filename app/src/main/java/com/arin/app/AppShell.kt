@@ -112,7 +112,7 @@ fun AppShell(vm: ChatViewModel) {
         )
         Screen.MovieMaker -> com.arin.movie.MovieMakerScreen(vm, onBack = { screen = Screen.Chat })
         Screen.Security -> com.arin.security.SecurityScreen(vm, onBack = { screen = Screen.Chat })
-        Screen.WebAi -> com.arin.webai.WebAiScreen(onBack = { screen = Screen.Chat })
+        Screen.WebAi -> com.arin.webai.WebAiScreen(onBack = { screen = Screen.Chat }, askWeb = vm.askWeb, onAskWeb = { vm.toggleAskWeb(it) })
         Screen.ArinUpdate -> com.arin.selffix.ArinUpdateScreen(vm, onBack = { screen = Screen.Chat })
         Screen.Build -> com.arin.builder.BuildScreen(
             chat = vm,
@@ -138,5 +138,9 @@ fun AppShell(vm: ChatViewModel) {
     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().statusBarsPadding().padding(top = 60.dp), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
         com.arin.selffix.InstallProgressPill()
     }
+    // Before a built APK is tested: where to test it (Virtual Master VM, this phone, GitHub, or Downloads only).
+    com.arin.terminal.TestTargetDialog()
+    // Arin changing itself (remove / bring back a part, repair): the owner says Yes or No first.
+    com.arin.data.SelfChangeDialog()
     }
 }

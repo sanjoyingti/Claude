@@ -17,8 +17,20 @@ import java.io.File
 object LocalBuild {
 
     sealed class Outcome {
-        /** Compiled. [apkPath] is a copy in the phone's Download/Arin folder (or app storage). */
-        data class Ok(val apkPath: String, val size: Long, val installFile: File? = null) : Outcome()
+        /**
+         * Compiled. [apkPath] is a copy in the phone's public Download folder named [savedName] (or, when Android
+         * refused that, in app storage, with [savedError] saying why).
+         */
+        data class Ok(
+            val apkPath: String,
+            val size: Long,
+            val installFile: File? = null,
+            val savedName: String? = null,
+            val savedError: String? = null,
+        ) : Outcome() {
+            /** "Saved to Downloads: <name>", or why it couldn't be. */
+            val savedLine get() = savedName?.let { "Saved to Downloads: $it" } ?: "Couldn't save it to Downloads (${savedError.orEmpty()}); it's at $apkPath"
+        }
         /** The code didn't compile; [log] holds the errors. */
         data class Errors(val log: String) : Outcome()
         /** The phone couldn't run the build (memory, download, tools); GitHub builds it instead. */
@@ -58,10 +70,28 @@ object LocalBuild {
     private val codeError = Regex("""(^e: |error:|Unresolved reference|AAPT|resource .* not found|Android resource linking failed|Manifest merger failed|Compilation error)""", RegexOption.IGNORE_CASE)
     private val envError = Regex("""(OutOfMemoryError|Java heap space|Could not resolve|Could not GET|Could not download|UnknownHost|timed out|Connection reset|daemon disappeared|Killed|Bad system call|cannot execute binary|Exec format error|No such file or directory: .*aapt2|SDK location not found|licen[cs]e)""", RegexOption.IGNORE_CASE)
 
+    private val autoRepairError = Regex(
+        "(?i)(Missing build tools|Exec format error|cannot execute binary|No such file or directory: .*aapt2|SDK location not found|licen[cs]e|arin-build:.*not found|No Gradle)"
+    )
+
     /** Runs the build and sorts the result into compiled / code errors / couldn't build here. */
     suspend fun build(context: Context, slug: String, appName: String, onLine: (String) -> Unit): Outcome {
-        val r = Linux.run(context, "arin-build /root/projects/$slug", timeoutMs = 40 * 60_000L) { line ->
-            if (line.startsWith("> Task") || line.startsWith("BUILD")) onLine(line.take(120))
+        val arinBuild = File(Linux.rootfs(context), "usr/local/bin/arin-build")
+        if (!arinBuild.exists()) {
+            onLine("Installing missing Android build tools automatically…")
+            Linux.installAndroidBuild(context, onLine)
+        }
+        var r = Linux.run(context, "arin-build /root/projects/$slug", timeoutMs = 40 * 60_000L) { line ->
+            if (line.startsWith("> Task") || line.startsWith("BUILD") || line.startsWith("Auto-installing") || line.startsWith("Installing Android SDK")) {
+                onLine(line.take(120))
+            }
+        }
+        if (r.exitCode != 0 && r.error == null && autoRepairError.containsMatchIn(r.combined())) {
+            onLine("Build tool issue detected — downloading/repairing build tools and retrying…")
+            Linux.installAndroidBuild(context, onLine)
+            r = Linux.run(context, "arin-build /root/projects/$slug", timeoutMs = 40 * 60_000L) { line ->
+                if (line.startsWith("> Task") || line.startsWith("BUILD")) onLine(line.take(120))
+            }
         }
         val out = r.combined()
         if (r.exitCode == 0) {
@@ -121,25 +151,19 @@ object LocalBuild {
         return f.absolutePath
     }
 
-    /** Copies the APK to Download/Arin so it can be installed and shared. */
+    /**
+     * Saves the signed APK to the public Download folder (<app_name>_<YYYYMMDD_HHMMSS>.apk) right away — before any
+     * install or test is tried — and keeps a private copy Android's installer can open.
+     */
     private fun save(context: Context, apk: File, appName: String): Outcome {
         val name = safeName(appName) + "-phone-build.apk"
         // A private copy Android's installer can open (shared through Arin's file provider).
         val installFile = runCatching { File(File(context.cacheDir, "apks").apply { mkdirs() }, name).also { apk.copyTo(it, overwrite = true) } }.getOrNull()
-        if (Build.VERSION.SDK_INT >= 29) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
-                put(MediaStore.Downloads.RELATIVE_PATH, "Download/Arin")
-            }
-            val uri = runCatching { context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }.getOrNull()
-            if (uri != null) {
-                context.contentResolver.openOutputStream(uri)?.use { out -> apk.inputStream().use { it.copyTo(out) } }
-                return Outcome.Ok("/storage/emulated/0/Download/Arin/$name", apk.length(), installFile)
-            }
-        }
+        val saved = DownloadsExport.trySave(context, apk, appName)
+        saved.getOrNull()?.let { return Outcome.Ok(it.path, apk.length(), installFile, it.name) }
+        // Downloads refused it: keep it in Arin's own storage and say why.
         val f = File(context.getExternalFilesDir(null), name)
         apk.copyTo(f, overwrite = true)
-        return Outcome.Ok(f.absolutePath, apk.length(), installFile)
+        return Outcome.Ok(f.absolutePath, apk.length(), installFile, savedError = saved.exceptionOrNull()?.message ?: "unknown reason")
     }
 }

@@ -37,7 +37,8 @@ object CrashLog {
         if (Build.VERSION.SDK_INT < 30) return
         runCatching {
             val prefs = context.getSharedPreferences("crashlog", Context.MODE_PRIVATE)
-            val seen = prefs.getLong("seen_exit", 0L)
+            // v2: crash reports are read properly now, so the last few exits are read once more with the new reader.
+            val seen = prefs.getLong("seen_exit_v2", 0L)
             val am = context.getSystemService(android.app.ActivityManager::class.java)
             val reasons = am.getHistoricalProcessExitReasons(context.packageName, 0, 5).filter { it.timestamp > seen }
             var newest = seen
@@ -51,12 +52,15 @@ object CrashLog {
                     android.app.ApplicationExitInfo.REASON_CRASH -> null // already logged with its full error
                     else -> null
                 } ?: continue
-                val trace = runCatching { r.traceInputStream?.bufferedReader()?.use { it.readText().take(10_000) } }.getOrNull().orEmpty()
-                val details = "When: ${java.util.Date(r.timestamp)}\nDescription: ${r.description ?: "-"}\nMemory used: ${r.pss / 1024} MB\n\n$trace"
+                // A native crash comes as a binary tombstone: read it properly (crashed thread first), never as raw text.
+                val raw = runCatching { r.traceInputStream?.use { it.readBytes() } }.getOrNull()
+                val trace = (if (r.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) raw?.let { Tombstone.read(it) } else null)
+                    ?: raw?.let { b -> String(b, Charsets.UTF_8).filter { it == '\n' || it == '\t' || !it.isISOControl() && it != '\uFFFD' } }?.take(10_000).orEmpty()
+                val details = "When: ${java.util.Date(r.timestamp)}\nDescription: ${r.description ?: "-"}\nMemory used: ${r.pss / 1024} MB\n\n${trace.take(14_000)}"
                 save(context, "Crash", "$kind: ${r.description ?: ""}".take(160), header(context) + "\n" + details)
                 if (!lastCrash(context).exists()) lastCrash(context).writeText("$kind\n$details".take(6_000))
             }
-            prefs.edit().putLong("seen_exit", newest).apply()
+            prefs.edit().putLong("seen_exit_v2", newest).apply()
         }
     }
 

@@ -206,10 +206,14 @@ object Mcp {
         name = "rea",
         url = "http://127.0.0.1:8765/mcp",
         startCommand = "command -v rea >/dev/null 2>&1 || { echo $NOT_INSTALLED; exit 0; }; " +
+            // An old bridge that no longer answers would keep the port: stop it first.
+            "pkill -f mcp-bridge.mjs >/dev/null 2>&1; sleep 1; " +
             // rea.env holds the Android tool paths (REA_JADX_MCP_JAR, JAVA_HOME, REA_APKTOOL_COMMAND).
             "mkdir -p ~/.arin && (set -a; [ -f ~/.arin/rea.env ] && . ~/.arin/rea.env; set +a; nohup env UV_USE_IO_URING=0 GLIBC_TUNABLES=glibc.pthread.rseq=0 COLUMNS=120 LINES=40 REA_MCP_OUTPUT_SCHEMA_PROFILE=compact " +
-            "node $BRIDGE_PATH --port 8765 -- rea mcp > ~/.arin/rea.log 2>&1 &) ; sleep 6; " +
-            "curl -s http://127.0.0.1:8765/health || (echo 'REA did not start; last log lines:'; tail -20 ~/.arin/rea.log)",
+            "node $BRIDGE_PATH --port 8765 -- rea mcp > ~/.arin/rea.log 2>&1 &) ; " +
+            // Under PRoot REA can take well over 6 s to start: wait for it (up to a minute) instead of giving up.
+            "for i in $(seq 1 30); do curl -s http://127.0.0.1:8765/health && break; sleep 2; done; " +
+            "curl -s http://127.0.0.1:8765/health >/dev/null || (echo 'REA did not start; last log lines:'; tail -20 ~/.arin/rea.log)",
     )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -256,7 +260,8 @@ object Mcp {
                     problems += if (s.name == REA.name) REA_MISSING else "${s.name} isn't installed yet."
                 } else {
                     var ok = false
-                    for (i in 0 until 5) {
+                    // REA under PRoot can be slow to answer after it starts: give it longer than other servers.
+                    for (i in 0 until (if (s.name == REA.name) 15 else 5)) {
                         if (runCatching { client.connect() }.isSuccess) { ok = true; break }
                         delay(2_000)
                     }
@@ -322,7 +327,8 @@ object Mcp {
                 runCatching {
                     Shell.run(context, s.startCommand, timeoutMs = 120_000)
                     var ok = false
-                    for (i in 0 until 5) {
+                    // REA under PRoot can be slow to answer after it starts: give it longer than other servers.
+                    for (i in 0 until (if (s.name == REA.name) 15 else 5)) {
                         if (runCatching { client.connect() }.isSuccess) { ok = true; break }
                         delay(2_000)
                     }

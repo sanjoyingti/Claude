@@ -129,6 +129,17 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit, openClaudeCode: Boolea
             }
 
             Section("Credits") {
+                OutlinedButton(onClick = { vm.fullPowerLowCredit() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("⚡ Full power, low credit (one tap)")
+                }
+                Text(
+                    "Sets up the cheapest way to run WITHOUT making the model any less smart: turns on caching and " +
+                        "sends repeated files only once, keeps full reasoning (Think less off), and turns off the Credit " +
+                        "saver helpers that hand work to smaller/offline models. Your chosen model does everything, at full strength.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
                 Toggle(
                     "Save credits",
                     "Keeps the WHOLE chat in the model's memory, but bills the repeated part at a fraction by caching it, " +
@@ -157,7 +168,8 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit, openClaudeCode: Boolea
                 }
                 vm.memories.forEach { m ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("• " + m.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        // Tab isolation: what a model saved in a chat stays in that chat; only what you add here is for every chat.
+                        Text("• " + m.text + (if (m.chat.isNotEmpty()) "  (one chat only)" else ""), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         TextButton(onClick = { vm.forget(m) }) { Text("Forget") }
                     }
                 }
@@ -306,12 +318,31 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit, openClaudeCode: Boolea
                 vm.mcpServers.takeIf { it.isNotEmpty() }?.joinToString { it.name } ?: "Connect REA or other MCP servers",
             ) { ToolsSettings(vm) }
 
+            FoldSection("Helper Mode", if (com.arin.selffix.HelperMode.on(androidx.compose.ui.platform.LocalContext.current))
+                "On · boss hands work to " + com.arin.selffix.HelperMode.label(androidx.compose.ui.platform.LocalContext.current) + " to save credit"
+                else "Off · tap to let a second model do the heavy work (saves main-model credit)") {
+                com.arin.selffix.HelperModeSection(vm)
+            }
+
             FoldSection("Credit saver", when (com.arin.selffix.CreditSaver.mode(androidx.compose.ui.platform.LocalContext.current)) {
                 1 -> "On · your model + Claude"; 2 -> "On · your model + offline model + Claude"; else -> "Off · tap to save credit" }) {
                 com.arin.selffix.CreditSaverSection(vm)
             }
             FoldSection("Storage", "One protected Arin folder · Free up space · Backup") {
                 com.arin.settings.StorageSection(vm)
+            }
+            // Parts the owner removed from Arin (by asking Arin): each comes back with one tap, no rebuild.
+            if (com.arin.data.Features.hidden.isNotEmpty()) Section("Hidden features") {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                com.arin.data.Features.Feature.entries.filter { it.key in com.arin.data.Features.hidden }.forEach { f ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(f.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            com.arin.data.Features.setHidden(ctx, f, false)
+                            if (f == com.arin.data.Features.Feature.REVERSE_ENGINEERING) com.arin.data.Features.setHidden(ctx, com.arin.data.Features.Feature.REA, false)
+                        }) { Text("Show again") }
+                    }
+                }
             }
             Section("Your data") {
                 OutlinedButton(onClick = { confirmClear = true }) { Text("Delete all chats and projects") }
@@ -536,13 +567,15 @@ private fun LinuxSettings(vm: ChatViewModel) {
             if (vm.linuxInstalled) TextButton(onClick = { confirmRemove = true }) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }
         }
         com.arin.terminal.Linux.Tool.entries.forEach { tool ->
+            // The APK toolkit row is hidden when reverse engineering was removed from the app.
+            if (tool == com.arin.terminal.Linux.Tool.APK_TOOLKIT && !com.arin.data.Features.reverseEngineeringAllowed) return@forEach
             val on = vm.toolInstalled(tool)
             ToolRow(tool.label, tool.detail, on) {
                 if (on) TextButton(onClick = { vm.uninstallTool(tool) }) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }
                 else OutlinedButton(onClick = { vm.installDevTools() }) { Text("Install") }
             }
         }
-        ToolRow("REA", "Reverse Engineer Anything (AI agent for apps and APKs)", reaOn) {
+        if (com.arin.data.Features.reaAllowed) ToolRow("REA", "Reverse Engineer Anything (AI agent for apps and APKs)", reaOn) {
             if (reaOn) {
                 TextButton(onClick = { vm.repairRea() }) { Text("Repair") }
                 TextButton(onClick = { vm.uninstallRea() }) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }

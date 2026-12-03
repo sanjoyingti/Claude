@@ -44,7 +44,9 @@ object Llm {
      */
     fun stream(provider: Provider, key: String, model: String, system: String, turns: List<Turn>, maxTokens: Int? = null, cache: Boolean = false, endpoint: CustomApi.Endpoint? = null, conv: String = "", boss: Boolean = false,
                /** A big problem or puzzle: the main model thinks fully, even in worker mode (smart thinking). */
-               hard: Boolean = false): Flow<Delta> {
+               hard: Boolean = false,
+               /** A plain question (not a task): answered directly, with the model's reasoning switched off where the service allows. */
+               quick: Boolean = false): Flow<Delta> {
         // ARIN-PROTECTED: tab-isolation — each chat gets its own Claude Code session; one chat never reuses another's.
         val purpose = if (conv.isBlank()) "chat:oneoff-" + System.nanoTime() else "chat:$conv" // no conv id: a one-off session, never a shared one
         if (provider.keyMissing(key)) {
@@ -52,8 +54,8 @@ object Llm {
         }
         if (model.isBlank()) throw LlmException("Pick a model first, or type a model id in Settings → Custom API.")
         return when (provider) {
-            Provider.Free -> freeStream(model, system, turns, maxTokens)
-            Provider.Gemini -> lessThinking(boss && !hard) { low -> openAiStream("$GEMINI_BASE/chat/completions", bearer(key), model, system, turns, maxTokens = maxTokens, lowReasoning = low) }
+            Provider.Free -> ThinkFilter.wrap(model, freeStream(model, system, turns, maxTokens))
+            Provider.Gemini -> lessThinking(boss && !hard || quick) { low -> openAiStream("$GEMINI_BASE/chat/completions", bearer(key), model, system, turns, maxTokens = maxTokens, lowReasoning = low) }
             // OpenAI's newer models take max_completion_tokens; leave ChatGPT on its default.
             Provider.ChatGPT -> openAiStream("$OPENAI_BASE/chat/completions", bearer(key), model, system, turns)
             Provider.Claude -> anthropicStream("$ANTHROPIC_BASE/messages", anthropicHeaders(key), key, model, system, turns, maxTokens, cache)
@@ -61,25 +63,29 @@ object Llm {
             Provider.ClaudeCode -> com.arin.claudecode.Harness.stream(model, system, turns, purpose = purpose)
             Provider.Custom -> (endpoint ?: CustomApi.current()).let { ep ->
                 val direct0 = when (ep.format) {
-                    ApiFormat.OpenAI -> lessThinking(boss && !hard) { low -> withUsage(ep.chatUrl()) { u -> openAiStream(ep.chatUrl(), bearer(key), model, system, turns, maxTokens = maxTokens, lowReasoning = low, usage = u) } }
+                    ApiFormat.OpenAI -> lessThinking(boss && !hard || quick) { low -> withUsage(ep.chatUrl()) { u -> openAiStream(ep.chatUrl(), bearer(key), model, system, turns, maxTokens = maxTokens, lowReasoning = low, usage = u) } }
                     ApiFormat.Anthropic -> anthropicStream(ep.chatUrl(), customAnthropicHeaders(key), key, model, system, turns, maxTokens, cache)
                 }
                 // ARIN-PROTECTED: credit-saver — stay under a free pool's requests-per-minute limit (waits, never fails).
                 val direct = kotlinx.coroutines.flow.flow {
                     com.arin.selffix.CreditSaver.throttle(ep.baseUrl)
-                    direct0.collect { emit(it) }
+                    // Reasoning written into the reply (often only its closing </think>) goes to the reasoning, not the answer.
+                    ThinkFilter.wrap(model, direct0).collect { emit(it) }
                 }
                 // ARIN-PROTECTED: claude-harness for Custom APIs — the same API, key and model (never changed), run
                 // through the Claude Code harness for its tools and caching. If the harness can't start, the API is
                 // used directly exactly as before.
                 val app = com.arin.ArinApp.instance
+                // Build mode: the model gets every tool and works in its own project folder (Arin collects the files).
+                val building = conv.contains("|build:") || conv.startsWith("build:")
                 // The phone's own offline model is always used directly (the harness would only slow it down).
-                if (boss || !com.arin.claudecode.Harness.customOn(app) || !com.arin.terminal.Linux.installed(app) || LocalModel.isLocal(ep.baseUrl)) direct
+                if (boss || conv in directConvs || !com.arin.claudecode.Harness.customOn(app) || !com.arin.terminal.Linux.installed(app) || LocalModel.isLocal(ep.baseUrl)) direct
                 else kotlinx.coroutines.flow.flow {
                     var started = false
                     try {
                         com.arin.claudecode.Harness.stream(model, system, turns, purpose = purpose,
-                            custom = com.arin.claudecode.Harness.Custom(ep.baseUrl, key, ep.format == ApiFormat.Anthropic))
+                            custom = com.arin.claudecode.Harness.Custom(ep.baseUrl, key, ep.format == ApiFormat.Anthropic),
+                            tools = if (building) com.arin.claudecode.Harness.BUILD_TOOLS else com.arin.claudecode.Harness.TOOLS)
                             .collect { started = true; emit(it) }
                     } catch (e: Exception) {
                         if (started || e is kotlinx.coroutines.CancellationException) throw e
@@ -89,6 +95,9 @@ object Llm {
             }
         }
     }
+
+    /** Conversations (a build whose harness failed) that now go straight to their API, without the Claude harness. */
+    val directConvs: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** Hosts that refused "stream_options" (usage reports): asked without it from then on. */
     private val noUsage = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()

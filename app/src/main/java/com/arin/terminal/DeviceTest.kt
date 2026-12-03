@@ -25,7 +25,7 @@ import kotlin.coroutines.resume
  * debugging is off, or Arin isn't paired yet, the owner is reminded what to turn on — nothing is skipped silently.
  */
 object DeviceTest {
-    enum class Kind { PASS, CRASH, NOT_READY, NEEDS_PAIRING, ERROR }
+    enum class Kind { PASS, CRASH, NOT_READY, NEEDS_PAIRING, INSTALL_FAILED, ERROR }
 
     data class Result(val kind: Kind, val detail: String, val log: String = "")
 
@@ -101,10 +101,12 @@ object DeviceTest {
         }
     }
 
-    private const val ADB = "command -v adb >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; " +
+    /** Installs and starts adb in Arin's Linux (shared with [TestTarget]'s device search). */
+    internal const val ADB_SETUP = "command -v adb >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; " +
         "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends adb >/dev/null 2>&1; }; " +
         "command -v adb >/dev/null 2>&1 || { echo 'ARIN_RESULT ERROR adb could not be installed in Linux'; exit 0; }; " +
         "adb start-server >/dev/null 2>&1; "
+    private const val ADB = ADB_SETUP
 
     internal fun parse(out: String): Result {
         val line = out.lines().lastOrNull { it.startsWith("ARIN_RESULT ") } ?: return Result(Kind.ERROR, "the test didn't finish", out.takeLast(3_000))
@@ -113,43 +115,79 @@ object DeviceTest {
         return Result(kind, rest.substringAfter(' ', "").trim(), out.substringAfter(line, "").trim().takeLast(4_000))
     }
 
-    /** Runs the open-and-tap test for [pkg] from [apk] on this phone. */
-    suspend fun run(c: Context, apk: File, pkg: String): Result {
-        reminder(c)?.let { return Result(Kind.NOT_READY, it) }
+    /**
+     * Runs the open-and-tap test for [pkg] from [apk] on this phone, or on [serial] (another adb device, such as the
+     * Virtual Master VM). Connecting and installing get at most [AdbGuard.MAX_TRIES] (2) tries each — never a loop.
+     * The app is opened through its launcher activity and logcat is watched for 10 seconds for a startup crash.
+     */
+    suspend fun run(c: Context, apk: File, pkg: String, serial: String? = null): Result {
         if (!Linux.installed(c)) return Result(Kind.NOT_READY, "Linux isn't installed (Settings → Linux).")
-        val port = findPort(c, CONNECT) ?: return Result(Kind.NOT_READY,
-            "Couldn't find this phone's Wireless debugging. Check it's still On (it turns off after a restart or a Wi-Fi change), then tap \"On this phone\" again.")
+        val s = if (serial != null) serial else {
+            reminder(c)?.let { return Result(Kind.NOT_READY, it) }
+            val port = findPort(c, CONNECT) ?: return Result(Kind.NOT_READY,
+                "Couldn't find this phone's Wireless debugging. Check it's still On (it turns off after a restart or a Wi-Fi change), then tap \"On this phone\" again.")
+            "127.0.0.1:$port"
+        }
+        val onPhone = serial == null
         // The APK goes into Linux, where adb runs.
         val inLinux = File(Linux.rootfs(c), "root/.arin-test").apply { mkdirs() }
         val copy = File(inLinux, "test.apk")
         withContext(Dispatchers.IO) { apk.copyTo(copy, overwrite = true) }
-        val s = "127.0.0.1:$port"
+        val tries = AdbGuard.MAX_TRIES
         val script = ADB + """
-            S=$s; P='$pkg'
-            adb connect ${'$'}S >/dev/null 2>&1
-            st=${'$'}(adb -s ${'$'}S get-state 2>&1)
-            [ "${'$'}st" = device ] || { echo "ARIN_RESULT NEEDS_PAIRING ${'$'}st"; exit 0; }
+            S='$s'; P='$pkg'
+            ok=0; st=""
+            for i in ${'$'}(seq 1 $tries); do
+              case "${'$'}S" in *:*) timeout 10 adb connect ${'$'}S >/dev/null 2>&1;; esac
+              st=${'$'}(adb -s ${'$'}S get-state 2>&1)
+              [ "${'$'}st" = device ] && { ok=1; break; }
+              sleep 2
+            done
+            [ ${'$'}ok = 1 ] || { echo "ARIN_RESULT NEEDS_PAIRING no online device after $tries tries (${'$'}st)"; exit 0; }
             if adb -s ${'$'}S shell dumpsys window 2>/dev/null | grep -qE 'mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true'; then
-              echo "ARIN_RESULT NOT_READY Unlock your phone and keep the screen on, then tap \"On this phone\" again."; exit 0; fi
-            adb -s ${'$'}S install -r -t /root/.arin-test/test.apk > /tmp/arin-i.txt 2>&1 || { echo "ARIN_RESULT CRASH The APK wouldn't install: ${'$'}(tail -c 300 /tmp/arin-i.txt | tr '\n' ' ')"; exit 0; }
+              echo "ARIN_RESULT NOT_READY Unlock the device and keep the screen on, then test again."; exit 0; fi
+            inst=0
+            for i in ${'$'}(seq 1 $tries); do
+              if adb -s ${'$'}S install -r -t /root/.arin-test/test.apk > /tmp/arin-i.txt 2>&1 && ! grep -q 'Failure \[' /tmp/arin-i.txt; then inst=1; break; fi
+              grep -qE 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match|INSTALL_FAILED_VERSION_DOWNGRADE' /tmp/arin-i.txt && break
+              sleep 2
+            done
+            if [ ${'$'}inst = 0 ]; then
+              if grep -qE 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match|INSTALL_FAILED_VERSION_DOWNGRADE' /tmp/arin-i.txt; then
+                echo "ARIN_RESULT ERROR the original app is installed with a different signing key (or a newer version), so Android won't update it in place. Uninstall that copy, then install the rebuilt APK"; exit 0; fi
+              echo "ARIN_RESULT INSTALL_FAILED The APK wouldn't install after $tries tries: ${'$'}(tail -c 300 /tmp/arin-i.txt | tr '\n' ' ')"; exit 0; fi
             adb -s ${'$'}S logcat -c >/dev/null 2>&1
-            adb -s ${'$'}S shell monkey -p ${'$'}P -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
-            sleep 6
-            if [ -z "${'$'}(adb -s ${'$'}S shell pidof ${'$'}P | tr -d '\r')" ]; then
-              echo "ARIN_RESULT CRASH The app closed by itself right after it opened"; adb -s ${'$'}S logcat -d -b crash | tail -n 80; exit 0; fi
+            # Open it through its launcher activity (monkey only if Android can't name it).
+            A=${'$'}(adb -s ${'$'}S shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${'$'}P 2>/dev/null | tr -d '\r' | tail -n 1)
+            case "${'$'}A" in
+              */*) adb -s ${'$'}S shell am start -W -n "${'$'}A" >/dev/null 2>&1 ;;
+              *) adb -s ${'$'}S shell monkey -p ${'$'}P -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 ;;
+            esac
+            # Watch logcat for 10 seconds for a startup crash.
+            timeout 10 adb -s ${'$'}S logcat -v brief -b main -b system -b crash > /tmp/arin-l.txt 2>&1
+            if grep -qE "Process: ${'$'}P(,|${'$'})|ANR in ${'$'}P|>>> ${'$'}P <<<" /tmp/arin-l.txt || [ -z "${'$'}(adb -s ${'$'}S shell pidof ${'$'}P | tr -d '\r')" ]; then
+              echo "ARIN_RESULT CRASH The app crashed or closed by itself within 10 seconds of opening"
+              grep -E -A30 "FATAL EXCEPTION|ANR in ${'$'}P|Fatal signal" /tmp/arin-l.txt | tail -n 80
+              adb -s ${'$'}S logcat -d -b crash | tail -n 40; exit 0; fi
             adb -s ${'$'}S shell screencap -p /sdcard/Download/arin-test-${'$'}P.png >/dev/null 2>&1
             adb -s ${'$'}S shell monkey -p ${'$'}P --pct-syskeys 0 --pct-appswitch 0 --pct-nav 0 --pct-majornav 0 --pct-anyevent 0 --pct-rotation 0 --throttle 250 -v 150 > /tmp/arin-m.txt 2>&1
             if grep -qE 'CRASH|ANR in|Monkey aborted' /tmp/arin-m.txt || [ -z "${'$'}(adb -s ${'$'}S shell pidof ${'$'}P | tr -d '\r')" ]; then
               echo "ARIN_RESULT CRASH The app crashed while it was being tapped around"; adb -s ${'$'}S logcat -d -b crash | tail -n 80; exit 0; fi
             adb -s ${'$'}S shell am force-stop ${'$'}P >/dev/null 2>&1
-            adb -s ${'$'}S shell monkey -p com.arin.app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+            ${if (onPhone) "adb -s \$S shell monkey -p com.arin.app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1" else ":"}
             echo "ARIN_RESULT PASS"
         """.trimIndent()
         val r = Linux.run(c, script, timeoutMs = 6 * 60_000L)
         val res = parse(r.combined())
-        if (res.kind == Kind.NEEDS_PAIRING) showPairing(c)
+        if (res.kind == Kind.NEEDS_PAIRING && onPhone) showPairing(c)
         return res
     }
+
+    /** The APK last saved to Downloads, named in "stopped trying" messages so the owner can install it by hand. */
+    @Volatile var lastSaved: com.arin.builder.DownloadsExport.Saved? = null
+
+    /** Failed pairings in a row; after [AdbGuard.MAX_TRIES] Arin stops asking for codes and says how to install by hand. */
+    @Volatile private var pairFailures = 0
 
     /** Pairs Arin's adb with this phone using the 6-digit code from "Pair device with pairing code". */
     suspend fun pair(c: Context, code: String): Result {
@@ -203,8 +241,17 @@ object DeviceTest {
             showDone(app, "Pairing…")
             com.arin.ArinApp.scope.launch(Dispatchers.IO) {
                 val r = runCatching { pair(app, code) }.getOrElse { Result(Kind.ERROR, it.message ?: "pairing failed") }
-                if (r.kind == Kind.PASS) showDone(app, "Paired ✓. Go back to Arin and tap \"On this phone\" again to run the test.")
-                else showPairing(app, "Pairing didn't work: ${r.detail.take(160)} — keep the pairing screen open and enter the new code.")
+                if (r.kind == Kind.PASS) {
+                    pairFailures = 0
+                    showDone(app, "Paired ✓. Go back to Arin and tap \"On this phone\" again to run the test.")
+                } else if (++pairFailures >= AdbGuard.MAX_TRIES) {
+                    // Strict cap: no third pairing round. The APK is already in Downloads; install it by hand.
+                    pairFailures = 0
+                    val saved = lastSaved
+                    showDone(app, "Pairing failed ${AdbGuard.MAX_TRIES} times, so I stopped trying (${r.detail.take(120)}). " +
+                        (saved?.let { "The APK is saved in Downloads as ${it.name}. " } ?: "") +
+                        com.arin.builder.DownloadsExport.manualInstall(saved))
+                } else showPairing(app, "Pairing didn't work: ${r.detail.take(160)} — keep the pairing screen open and enter the new code (last try).")
                 pending.finish()
             }
         }

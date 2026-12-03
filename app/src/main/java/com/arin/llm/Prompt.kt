@@ -218,18 +218,128 @@ object Prompt {
         """invoke\s+name\s*=\s*["']([A-Za-z_][\w.-]*)["']\s*>([\s\S]*?)(?=</\s*\|?[^>]*?(?:parameter|invoke|function|calls)[^>]*>|\z)""",
         RegexOption.IGNORE_CASE,
     )
-    private val dsmlTag = Regex("""</?\s*\|?\s*(DSML|channel|message|function|tool_call|tool_calls|invoke|parameter|calls|antml:[\w-]+)\b[^>]*>""", RegexOption.IGNORE_CASE)
-    private val dsmlOpen = Regex("""<\|[^>]*$""")
+    // Wire-format markers use an ASCII "|" or DeepSeek's full-width "｜" (<｜DSML｜invoke …>, <｜tool▁calls▁begin｜>).
+    // Each is taken out WHOLE — its name and every attribute — so no fragment such as ="_1" is ever left in the text.
+    private val dsmlTag = Regex("""</?\s*[|｜]?\s*(?:DSML\s*[|｜]\s*)?(DSML|channel|message|function|tool_call|tool_calls|invoke|parameter|calls|antml:[\w-]+)\b(?:[^<>"']|"[^"]*"|'[^']*')*>""", RegexOption.IGNORE_CASE)
+    private val dsmlOpen = Regex("""<\s*[|｜][^>]*$""")
+    /** DeepSeek's special tokens, e.g. <｜tool▁calls▁begin｜>, <｜end▁of▁sentence｜>. */
+    private val specialToken = Regex("""<\s*[|｜][^<>|｜\n]{1,60}[|｜]\s*>""")
+    /** A whole function-call block, from its "<…invoke" through "</…invoke>" (or the end while it's still arriving). */
+    private val invokeBlock = Regex(
+        """<\s*[|｜]?\s*(?:DSML\s*[|｜]\s*)?invoke\b(?:[^<>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:</\s*[|｜]?\s*(?:DSML\s*[|｜]\s*)?invoke\s*>|\z)""",
+        RegexOption.IGNORE_CASE,
+    )
+    /** A leftover piece of a DSML tag, with or without its "<" / "</" and ">". */
+    private val dsmlLeftover = Regex("""<?\s*/?\s*[|｜]\s*DSML\s*[|｜]\s*[\w:-]*(?:\s+[^<>\n]*)?>?""", RegexOption.IGNORE_CASE)
+    /** A wire-format tag still being written at the very end of a streamed reply (no ">" yet): hidden until it's whole. */
+    private val wireTail = Regex("""<\s*/?\s*[|｜]?\s*(?:DSML\s*[|｜]\s*)?(?:invoke|parameter|function|tool_calls?|antml:[\w-]*)\b[^<>]*$""", RegexOption.IGNORE_CASE)
+
+    // ---- Tool calls written in a model's own function-call format (DeepSeek DSML, Qwen, JSON) ----
+
+    /** A tool call written in a function-call format: its name, named parameters, and the raw body. */
+    data class WireCall(val name: String, val params: Map<String, String>, val body: String)
+
+    private const val DSML = """(?:[|｜]\s*DSML\s*[|｜]\s*)?"""
+    /** <｜DSML｜invoke name="run"> … </｜DSML｜invoke> (also with "|", without the "<", or still arriving). */
+    private val wireInvoke = Regex(
+        """<?\s*$DSML(?:invoke|tool_call)\s+name\s*=\s*["']([A-Za-z_][\w.-]*)["'][^>]*>([\s\S]*?)(?:<?\s*/\s*$DSML(?:invoke|tool_call)\s*>|(?=<?\s*$DSML(?:invoke|tool_call)\s+name)|\z)""",
+        RegexOption.IGNORE_CASE,
+    )
+    /** <｜DSML｜parameter name="command" string="true">ls</｜DSML｜parameter> */
+    private val wireParam = Regex(
+        """<?\s*${DSML}parameter\s+name\s*=\s*["']([\w.-]+)["'][^>]*>([\s\S]*?)(?:<?\s*/\s*${DSML}parameter\s*>|(?=<?\s*${DSML}parameter\s+name)|(?=<?\s*/\s*$DSML(?:invoke|tool_call)\s*>)|\z)""",
+        RegexOption.IGNORE_CASE,
+    )
+    /** Qwen style: <function=run><parameter=command>ls</parameter></function> */
+    private val qwenFunction = Regex("""<function=([\w.-]+)>([\s\S]*?)(?:</function>|\z)""")
+    private val qwenParam = Regex("""<parameter=([\w.-]+)>([\s\S]*?)(?:</parameter>|(?=<parameter=)|\z)""")
+    /** JSON style: <tool_call>{"name": "run", "arguments": {"command": "ls"}}</tool_call> */
+    private val jsonCall = Regex("""<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>""")
+
+    /** Names models use for "run a terminal command". */
+    private val runNames = setOf(
+        "run", "bash", "shell", "sh", "exec", "execute", "execute_command", "run_command", "run_shell", "shell_command",
+        "terminal", "cmd", "command", "run_terminal_cmd", "run_terminal_command",
+    )
+    private val commandKeys = listOf("command", "cmd", "script", "commands", "code", "input", "shell")
+
+    /** Every function-call-format tool call in [reply], in order. */
+    fun wireCalls(reply: String): List<WireCall> {
+        val out = mutableListOf<Pair<Int, WireCall>>()
+        wireInvoke.findAll(reply).forEach { m ->
+            val body = m.groupValues[2]
+            val params = wireParam.findAll(body).associate { it.groupValues[1].lowercase() to it.groupValues[2].trim() }
+            out += m.range.first to WireCall(m.groupValues[1], params, body)
+        }
+        qwenFunction.findAll(reply).forEach { m ->
+            val params = qwenParam.findAll(m.groupValues[2]).associate { it.groupValues[1].lowercase() to it.groupValues[2].trim() }
+            out += m.range.first to WireCall(m.groupValues[1], params, m.groupValues[2])
+        }
+        jsonCall.findAll(reply).forEach { m ->
+            runCatching {
+                val o = kotlinx.serialization.json.Json.parseToJsonElement(m.groupValues[1]) as kotlinx.serialization.json.JsonObject
+                val name = (o["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@runCatching
+                val args = o["arguments"] ?: o["parameters"] ?: o["args"]
+                val argsObj = when (args) {
+                    is kotlinx.serialization.json.JsonObject -> args
+                    is kotlinx.serialization.json.JsonPrimitive -> runCatching { kotlinx.serialization.json.Json.parseToJsonElement(args.content) as kotlinx.serialization.json.JsonObject }.getOrNull()
+                    else -> null
+                }
+                val params = argsObj?.mapValues { (_, v) -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content ?: v.toString() }
+                    ?.mapKeys { it.key.lowercase() }.orEmpty()
+                out += m.range.first to WireCall(name, params, args?.toString().orEmpty())
+            }
+        }
+        return out.sortedBy { it.first }.map { it.second }
+    }
+
+    /** A call's command: its command parameter, else its body with the format's tags taken out. */
+    private fun commandOf(c: WireCall): String? =
+        (commandKeys.firstNotNullOfOrNull { k -> c.params[k]?.takeIf { it.isNotBlank() } }
+            ?: c.body.replace(wireParam, "\$2").replace(qwenParam, "\$2").replace(dsmlTag, "").replace(specialToken, ""))
+            .trim().removeSurrounding("```").trim().takeIf { it.isNotEmpty() }
 
     /** A run command written in the function-call format, if any (used when <run> wasn't found). */
     private fun invokedRun(reply: String): String? =
-        invokeTag.findAll(reply).firstOrNull { it.groupValues[1].equals("run", true) || it.groupValues[1].equals("bash", true) || it.groupValues[1].equals("shell", true) }
-            ?.groupValues?.get(2)?.trim()?.takeIf { it.isNotEmpty() }
+        wireCalls(reply).firstOrNull { it.name.lowercase() in runNames }?.let { commandOf(it) }
 
-    /** A tool call written in the function-call format, if any. */
+    /** A tool call written in the function-call format, if any (its parameters as JSON). */
     private fun invokedTool(reply: String): Pair<String, String>? =
-        invokeTag.findAll(reply).firstOrNull { it.groupValues[1].lowercase() !in setOf("run", "bash", "shell") }
-            ?.let { it.groupValues[1].trim() to it.groupValues[2].trim() }
+        wireCalls(reply).firstOrNull { it.name.lowercase() !in runNames }?.let { c ->
+            c.name to if (c.params.isEmpty()) c.body.trim()
+            else kotlinx.serialization.json.JsonObject(c.params.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }).toString()
+        }
+
+    /** Loose leftovers of a function-call format (｜DSML｜…, invoke name=, function_calls, <tool_call>, <function=…>). */
+    private val wireMarker = Regex("""(?i)[|｜]\s*DSML\s*[|｜]|\binvoke\s+name\s*=|function_calls|<tool_call>|<function=[\w.-]+>|<[|｜]\s*tool""")
+
+    // ---- Plain questions get a direct answer (no reasoning, no tools), tasks get the full agent ----
+
+    private val questionStart = Regex("""(?i)^\s*(is|are|was|were|am|do|does|did|has|have|had|what|what's|whats|why|how|when|where|which|who|whose|will|would|should|shall|can|could|may|might|isn't|aren't|didn't|doesn't|hasn't|any|ok|okay)\b""")
+    private val taskWords = Regex("""(?i)\b(fix|build|rebuild|make|add|change|update|create|remove|delete|install|implement|write|run|decompile|modify|patch|convert|upload|save|test|deploy|push|edit|rename|replace|generate|draw|search|find|download|translate|apply|refactor|debug|continue|carry on|resume|retry|try again|do it|go ahead|start|redo)\b""")
+    private val askToDo = Regex("""(?i)^\s*(can|could|would|will)\s+(you|u)\s+(please\s+)?\w+""")
+
+    /**
+     * True for a short plain question about the work so far ("is the apk ready?", "what did you change?") that should be
+     * answered directly — no reasoning, no commands. A request to DO something ("can you fix…", "rebuild it"), anything
+     * with an attachment, or a long message is a task and gets the full agent.
+     */
+    fun isQuickQuestion(text: String, hasAttachment: Boolean): Boolean {
+        val t = text.trim()
+        if (hasAttachment || t.isEmpty() || t.length > 160 || t.count { it == '\n' } > 1) return false
+        if (askToDo.containsMatchIn(t) && taskWords.containsMatchIn(t)) return false
+        if (taskWords.containsMatchIn(t) && !t.trimEnd().endsWith("?")) return false
+        return t.trimEnd().endsWith("?") || questionStart.containsMatchIn(t)
+    }
+
+    /** Added to the instructions for a plain question: answer it straight away. */
+    const val QUICK_ANSWER_NOTE = "\n\nTHIS MESSAGE IS A QUESTION, NOT A TASK: answer it directly and briefly from what this " +
+        "conversation already shows (what was built, saved, changed or failed). Don't plan, don't write code, don't reason at " +
+        "length and don't run commands or tools — just answer from the conversation. If it genuinely can't be known from the " +
+        "conversation, say so briefly and ask whether to check."
+
+    /** True when [reply] contains a tool call in a format Arin couldn't run (so nothing ran). */
+    fun hasUnreadToolCall(reply: String): Boolean = wireMarker.containsMatchIn(reply)
 
     private val searchTag = Regex("""^\s*<search>(.{1,200}?)</search>""", RegexOption.DOT_MATCHES_ALL)
 
@@ -457,8 +567,10 @@ object Prompt {
         append("errors, and offers to install the update. Agree on the change first if it's unclear.\n\n")
         } else append("Arin can update its own code with <update_arin>…</update_arin>; full rules are given when the person asks to change Arin.\n\n")
         // Any model can call Claude for help; errors are always researched on the internet first (protected rules).
-        // AI helper (Claude, ChatGPT, Gemini or a Custom API model): only when it is switched on.
-        append(runCatching { com.arin.selffix.ClaudeHelper.instructions(com.arin.ArinApp.instance) }.getOrDefault("")) // ARIN-PROTECTED: ai-helper
+        // In G0DM0D3 modes, the helper is only addressed by G0DM0D3; never instruct DeepSeek to contact it directly.
+        if (!runCatching { com.arin.selffix.Team.godmode(com.arin.ArinApp.instance) }.getOrDefault(false)) {
+            append(runCatching { com.arin.selffix.ClaudeHelper.instructions(com.arin.ArinApp.instance) }.getOrDefault("")) // ARIN-PROTECTED: ai-helper
+        }
         append(runCatching { com.arin.selffix.Worker.instructions(com.arin.ArinApp.instance) }.getOrDefault("")) // ARIN-PROTECTED: worker-mode
         append(runCatching { com.arin.selffix.TeamWork.instructions(com.arin.ArinApp.instance) }.getOrDefault("")) // ARIN-PROTECTED: team-work in every tab
         append(com.arin.selffix.TaskSummary.RULE).append('\n') // ARIN-PROTECTED: task-summary in every tab
@@ -570,8 +682,11 @@ object Prompt {
         if (t.endsWith("?")) return false
         if (t.count { it == '`' } >= 3 && t.split("```").size % 2 == 0) return true // code block left open
         val tail = t.takeLast(300)
+        val last = tail.substringAfterLast("\n\n")
+        // "Let me know…", "I'll be here" are sign-offs, not a promised next step.
+        if (Regex("""(?i)\b(let me know|i'll be here|i will be here|let's talk)\b""").containsMatchIn(last) && !t.endsWith(":")) return false
         return t.endsWith(":") || t.endsWith("…") || t.endsWith("...") ||
-            (promiseWords.containsMatchIn(tail.substringAfterLast("\n\n")) && tail.length < 300 && !tail.contains("Summary", true))
+            (promiseWords.containsMatchIn(last) && tail.length < 300 && !tail.contains("Summary", true))
     }
 
 
@@ -596,14 +711,18 @@ object Prompt {
 
     /** The reply with tool tags taken out, for showing and saving. */
     private val inlineCode = Regex("""`[^`\n]*<[^`\n]*`""")
+    /** A fenced code block (also one still being streamed, with no closing fence yet). */
+    private val fencedCode = Regex("""(?m)^[ \t]*```[^\n]*\n[\s\S]*?(?:^[ \t]*```[ \t]*$|\z)""")
 
     /**
      * Tags the model only mentions, like "I never sent the `<build>` tag", are text, not requests: hide such
-     * inline-code spans while tags are handled, then put them back.
+     * inline-code spans while tags are handled, then put them back. Fenced code blocks are hidden the same way, so XML,
+     * HTML or Kotlin inside them (<message …>, <parameter name="_1">, <new …>) is shown exactly as written.
      */
     private fun <T> withCodeMasked(text: String, block: (String) -> T, restore: (T, (String) -> String) -> T): T {
         val saved = mutableListOf<String>()
-        val masked = inlineCode.replace(text) { m -> saved += m.value; "\u0000${saved.size - 1}\u0000" }
+        val fenced = fencedCode.replace(text) { m -> saved += m.value; "\u0000${saved.size - 1}\u0000" }
+        val masked = inlineCode.replace(fenced) { m -> saved += m.value; "\u0000${saved.size - 1}\u0000" }
         val unmask: (String) -> String = { t -> Regex("\u0000(\\d+)\u0000").replace(t) { saved[it.groupValues[1].toInt()] } }
         return restore(block(masked), unmask)
     }
@@ -611,7 +730,7 @@ object Prompt {
     /** An unfinished tag at the end of a reply: on its own line, or with attributes, so prose mentions stay. */
     private fun openTail(tag: String) = Regex("""(?:(?m:^)[ \t]*<$tag\b|<$tag\s+\w+=)[\s\S]*$""")
 
-    fun clean(reply: String): String = withCodeMasked(reply, { cleanTags(com.arin.webai.WebAsk.clean(com.arin.selffix.TeamWork.clean(com.arin.selffix.ClaudeHelper.clean(it)))) }) { r, unmask -> unmask(r) }
+    fun clean(reply: String): String = withCodeMasked(reply, { cleanTags(ThinkFilter.clean(com.arin.webai.WebAsk.clean(com.arin.selffix.TeamWork.clean(com.arin.selffix.ClaudeHelper.clean(it))))) }) { r, unmask -> unmask(r) }
 
     private fun cleanTags(reply: String): String =
         reply.replace(rememberTag, "").replace(Regex("""<remember>[^<]*$"""), "")
@@ -626,7 +745,11 @@ object Prompt {
             .replace(drawTag, "")
             .replace(imagesTag, "").replace(videosTag, "").replace(fetchTag, "").replace(downloadTag, "")
             .replace(Regex("""<(images|videos|fetch|download)\b[\s\S]*$"""), "")
-            .replace(Regex("""</?(run|tool|build|update_arin|images|videos|fetch|download|recall|draw|install|write|read|edit|old|new)\b[^>]*>"""), "")
-            .replace(invokeTag, "").replace(dsmlTag, "").replace(dsmlOpen, "")
+            .replace(Regex("""</?(run|tool|build|update_arin|images|videos|fetch|download|recall|draw|install|write|read|edit|old|new)(?![\w-])(?:[^<>"']|"[^"]*"|'[^']*')*>"""), "")
+            // Whole function-call blocks first (with their "<｜DSML｜" prefix), then any marker left on its own.
+            .replace(invokeBlock, "").replace(invokeTag, "").replace(dsmlTag, "").replace(specialToken, "")
+            .replace(dsmlOpen, "").replace(wireTail, "")
+            // Anything still carrying a ｜DSML｜ marker (e.g. "｜DSML｜ parameter>" without its "<") is never text.
+            .replace(dsmlLeftover, "").replace(Regex("""</?(?:function=[\w.-]+|function|parameter=[\w.-]+|tool_call)>"""), "")
             .trimEnd()
 }

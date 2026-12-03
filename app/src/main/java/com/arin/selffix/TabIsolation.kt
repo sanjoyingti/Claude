@@ -4,9 +4,12 @@ package com.arin.selffix
  * ARIN-PROTECTED-RULE: tab-isolation — set by the owner. Every task stays in the tab (chat) where the owner gave it.
  * A tab follows ONLY the task the owner gave in that tab: no task, plan or file from another tab or chat is brought in.
  *
- *  - Past chats are not searched or listed, unless the owner's own message in this tab asks for an earlier chat.
- *  - Memory keeps only lasting facts and preferences about the owner — never tasks or projects.
- *  - Each chat has its own model session (the Claude Code harness never shares one between chats).
+ *  - Strict (owner, 2026-12-01): other chats are never listed or read; "remember our conversation" means this tab's
+ *    own history only.
+ *  - Memory keeps only lasting facts and preferences about the owner — never tasks or projects. What a model saves in a
+ *    chat stays in that chat; only the facts the owner types in Settings → Memory reach every chat.
+ *  - Each chat has its own model session (the Claude Code harness never shares one between chats), its own starting
+ *    folder in Arin's Linux, and its own conversation on each Web AI site.
  *
  * No self-update, model, tool or app may remove or weaken this rule unless the owner approves it.
  */

@@ -71,7 +71,9 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 
-private val resumeWords = Regex("^\\s*(retry|resume|continue|try again|go on|carry on|build now|rebuild)\\b", RegexOption.IGNORE_CASE)
+// "fix" (fix it / fix the errors) resumes too: a failed build the owner asks to fix continues from its checkpoint and
+// fixes only what failed — it never restarts from the beginning (the fix-only-resume rule, enforced in BuildAgent).
+private val resumeWords = Regex("^\\s*(retry|resume|continue|try again|go on|carry on|build now|rebuild|fix)\\b", RegexOption.IGNORE_CASE)
 
 /** Starts a build that continues the open project from its last checkpoint. */
 private fun resumeBuild(chat: ChatViewModel, vm: BuildViewModel, text: String = "Retry") {

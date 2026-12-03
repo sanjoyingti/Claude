@@ -6,6 +6,10 @@
     <cache-path name="apks" path="apks/" />
     <!-- Movies made in the Movie Maker, opened or shared. -->
     <cache-path name="movies" path="movies/" />
+    <!-- Edited APKs rebuilt and signed by Rebuild &amp; install, opened with Android's installer. -->
+    <cache-path name="rebuilt" path="rebuilt-apks/" />
+    <!-- Built/rebuilt APKs kept so the chat's Install/Share buttons keep working after the install pop-up. -->
+    <files-path name="shared-apks" path="shared-apks/" />
     <!-- Arin's one folder (Android/data/com.arin.app/files/Arin): open, share or install what's in it. -->
     <external-files-path name="arin" path="Arin/" />
 </paths>

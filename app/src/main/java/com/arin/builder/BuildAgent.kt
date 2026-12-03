@@ -208,6 +208,8 @@ class BuildAgent(
     private var selfOriginal: Map<String, String> = emptyMap()
     private var claudeAsks = 0
     private var approvedSig = 0
+    /** Set when your model still did not approve G0DM0D3's work after every correction: nothing is added to the source. */
+    private var notApproved: String? = null
     /** The helper's plan is asked for once per build, before the model writes its first code. */
     private var helperPlanned = false
 
@@ -783,6 +785,7 @@ class BuildAgent(
             val assets = addAttachedAssets()
             notes = apply(ask(changePrompt() + assets, req.attachments))
             notes = inspect(notes, "the changes, before building")
+            notApproved?.let { return notApprovedResult(it, repo.url) }
             if (pendingFiles.isEmpty() && !depsChanged) {
                 return BuildResult(false, "The model didn't change any of Arin's files. Try describing the change differently.", repo.url, log = modelReplyLog())
             }
@@ -811,8 +814,10 @@ class BuildAgent(
             if (files.isEmpty()) {
                 return BuildResult(
                     false,
-                    "The model didn't return any files, even after asking again, so there was nothing to build. " +
-                        "Below is the end of what it sent back. Try again, or pick another model.",
+                    "The model didn't return any app files, even after asking again, so there was nothing to build. Usually this means " +
+                        "the request wasn't a description of a new app to write (a change to an APK you decoded is rebuilt with " +
+                        "Rebuild & install instead), or the model is too small to write a whole app — try a stronger model. " +
+                        "Below is the end of what it sent back.",
                     log = modelReplyLog(),
                 )
             }
@@ -846,6 +851,7 @@ class BuildAgent(
         // In worker mode your model does ALL the checking (the helper never reads the code).
         if (!workerOn() && (helperOn() || com.arin.selffix.CreditSaver.on(context)) && !req.resume && pendingFiles.isNotEmpty()) helperReview()
         if (!req.resume) notes = inspect(notes, "the finished code, before building")
+        notApproved?.let { return notApprovedResult(it, if (repo.owner == LOCAL_OWNER) null else repo.url) }
         // ARIN-PROTECTED: complete-project — before building, every resource the code uses must exist (Arin checks, no AI).
         missingResources().takeIf { it.isNotEmpty() }?.let { miss ->
             step(BuildEvent.Kind.STEP, "The code uses ${miss.size} resource(s) that don't exist yet (${miss.take(5).joinToString()}). Adding them before building")
@@ -932,6 +938,9 @@ class BuildAgent(
                 when (val out = LocalBuild.build(ctx, localSlug, appName) { }) {
                     is LocalBuild.Outcome.Ok -> {
                         phoneApk = out.apkPath
+                        // Saved to the public Download folder already (before any install or test): say so first.
+                        step(BuildEvent.Kind.DONE, out.savedLine)
+                        out.savedName?.let { n -> com.arin.terminal.DeviceTest.lastSaved = DownloadsExport.Saved(n, out.size, null, out.apkPath) }
                         if (localOnly) {
                             if (self && repo.owner != LOCAL_OWNER && pendingFiles.isNotEmpty()) {
                                 step(BuildEvent.Kind.STEP, "Saving the changes to Arin's source on GitHub too")
@@ -947,25 +956,36 @@ class BuildAgent(
                             // The APK is handed over only when it passes; if something is off, you're told what to turn on.
                             var phoneTestNote = ""
                             if (req.target == "phone" && context != null) {
-                                val ready = com.arin.terminal.DeviceTest.reminder(context)
-                                if (ready != null) phoneTestNote = ready else {
-                                    step(BuildEvent.Kind.STEP, "Testing it on this phone: it opens and gets tapped around for about a minute — please don't touch the phone")
-                                    val t = com.arin.terminal.DeviceTest.run(context, out.installFile ?: java.io.File(out.apkPath), packageName)
+                                // Where to test it: the Virtual Master VM (found automatically), this phone, GitHub's emulator,
+                                // or no test (it's already in Downloads).
+                                val (choice, found) = com.arin.terminal.TestTarget.choose(context, appName, out.savedName, hasSource = true)
+                                val ready = if (choice == com.arin.terminal.TestTarget.Choice.PHONE) com.arin.terminal.DeviceTest.reminder(context) else null
+                                val manual = out.savedLine + ". " + DownloadsExport.manualInstall(com.arin.terminal.DeviceTest.lastSaved)
+                                if (choice == com.arin.terminal.TestTarget.Choice.GITHUB) phoneTestNote = "You chose GitHub's emulator — say \"build on github\"."
+                                else if (choice == com.arin.terminal.TestTarget.Choice.DOWNLOADS) phoneTestNote = "You chose to skip testing. $manual"
+                                else if (ready != null) phoneTestNote = ready else {
+                                    val where = if (choice == com.arin.terminal.TestTarget.Choice.VIRTUAL) "the Virtual Master VM" else "this phone"
+                                    step(BuildEvent.Kind.STEP, "Testing it on $where: it opens, logcat is watched for 10 seconds, then it gets tapped around for about a minute — please don't touch it")
+                                    val t = com.arin.terminal.TestTarget.runChosen(context, choice, found, out.installFile ?: java.io.File(out.apkPath), packageName)
+                                        ?: com.arin.terminal.DeviceTest.Result(com.arin.terminal.DeviceTest.Kind.ERROR, "no test ran")
                                     when (t.kind) {
                                         com.arin.terminal.DeviceTest.Kind.PASS -> {
-                                            step(BuildEvent.Kind.DONE, "Tested on this phone: it opens, and tapping around didn't crash it")
+                                            step(BuildEvent.Kind.DONE, "Tested on $where: it opens, and tapping around didn't crash it")
                                             ledger("Phone test (open + tap around)", "PASSED")
-                                            return BuildResult(true, "Built and tested on this phone.", phoneApk = out.apkPath, phoneSourceZip = zip,
+                                            return BuildResult(true, "Built and tested on $where. ${out.savedLine}.", phoneApk = out.apkPath, phoneSourceZip = zip,
                                                 phoneInstallPath = out.installFile?.absolutePath,
-                                                testNote = "Tested on this phone: it opens, and tapping around didn't crash it.")
+                                                testNote = "Tested on $where: it opens, and tapping around didn't crash it.")
                                         }
                                         com.arin.terminal.DeviceTest.Kind.CRASH -> {
                                             ledger("Phone test (open + tap around)", "FAILED — ${t.detail.take(150)}")
-                                            return BuildResult(false, "It compiles, but the test on this phone failed: ${t.detail}. Say \"fix it\" and I'll fix it and test again.",
-                                                log = "RUNTIME PROBLEM (the app builds, but fails when it runs on the phone).\n${t.detail}\n${t.log}".take(6_000), phoneSourceZip = zip)
+                                            return BuildResult(false, "It compiles, but the test on $where failed: ${t.detail}. Say \"fix it\" and I'll fix it and test again. ${out.savedLine}.",
+                                                log = "RUNTIME PROBLEM (the app builds, but fails when it runs on the device).\n${t.detail}\n${t.log}".take(6_000), phoneSourceZip = zip)
                                         }
+                                        com.arin.terminal.DeviceTest.Kind.INSTALL_FAILED ->
+                                            phoneTestNote = "Installing on $where failed ${com.arin.terminal.AdbGuard.MAX_TRIES} times, so I stopped (${t.detail.take(150)}). $manual"
                                         com.arin.terminal.DeviceTest.Kind.NEEDS_PAIRING ->
-                                            phoneTestNote = "Arin isn't paired with Wireless debugging yet: open Settings → Developer options → Wireless debugging → Pair device with pairing code, and type the code into Arin's notification. Then tap \"On this phone\" again."
+                                            phoneTestNote = if (choice == com.arin.terminal.TestTarget.Choice.VIRTUAL) "${com.arin.terminal.TestTarget.vmHelp(found)} $manual"
+                                                else "Arin isn't paired with Wireless debugging yet (tried ${com.arin.terminal.AdbGuard.MAX_TRIES} times): open Settings → Developer options → Wireless debugging → Pair device with pairing code, and type the code into Arin's notification. Then tap \"On this phone\" again. $manual"
                                         else -> phoneTestNote = t.detail
                                     }
                                 }
@@ -1306,7 +1326,7 @@ class BuildAgent(
         val effort = if (req.effort == Effort.AUTO) Effort.HIGH else req.effort
         val system = (if (imported) ProjectTemplate.importedSystemPrompt else ProjectTemplate.systemPrompt(packageName)) +
             ProjectTemplate.webInstructions +
-            (if (context != null) "\n\n" + com.arin.selffix.ClaudeHelper.instructions(context, helperTab) else "")
+            (if (context != null && !com.arin.selffix.Team.godmode(context)) "\n\n" + com.arin.selffix.ClaudeHelper.instructions(context, helperTab) else "")
         val cap = if (false) 3_000 else 8_000
         // Models that can't see get pictures and videos described for them.
         val (seenFiles, seenText) = if (context != null && attachments.isNotEmpty())
@@ -1338,14 +1358,28 @@ class BuildAgent(
         claudeAsks = 0
         // ARIN-PROTECTED: worker-mode — the worker writes; the boss (req.provider/model) only inspects (see [inspect]).
         // ARIN-PROTECTED: heavy-work-off-the-boss — in worker mode the workers write, then the helper; your model never writes.
-        val pool = if (workerOn()) workerTargets() + listOfNotNull(helperWriter()) else emptyList()
+        val pool = if (workerOn()) workerTargets() + moreHelperWriters() + listOfNotNull(helperWriter()) else emptyList()
         if (workerOn() && pool.isEmpty()) throw IllegalStateException("Worker mode is on, but no worker or helper can be reached " +
             "(check their keys or sign-in in Settings → Credit saver). Your main model doesn't write code in worker mode, to save its credit.")
         // ARIN-PROTECTED: owner-words-only-to-main — workers get the main model's brief, never the owner's text or files.
         val toWorkers = pool.isNotEmpty()
+        // Through the Claude harness your Custom model works like Claude in its app: a real project folder, a terminal,
+        // the JDK, Android SDK and Gradle — it compiles and fixes the code itself, and Arin collects the files it changed.
+        var ws = if (toWorkers || harnessFailed) null else workspace.prepare()
         val working = mutableListOf(
             if (toWorkers) ChatMessage(Role.USER, workerSafe(prompt + helperPlan + steeringNote(), seenText))
-            else ChatMessage(Role.USER, prompt + seenText + helperPlan + steeringNote(), seenFiles))
+            else ChatMessage(Role.USER, prompt + seenText + helperPlan + steeringNote() + (ws?.note ?: ""), seenFiles))
+        val mainConv = "$buildTab|build:$memKey"
+        // If the harness breaks or brings back no files, the same model, key and API write the code directly instead.
+        fun dropHarness(why: String): Boolean {
+            val w = ws ?: return false
+            harnessFailed = true
+            com.arin.llm.Llm.directConvs += mainConv
+            step(BuildEvent.Kind.STEP, "The Claude harness $why — writing the code directly with ${nice(req.model)} instead")
+            working[0] = ChatMessage(Role.USER, working[0].text.replace(w.note, ""), working[0].attachments)
+            ws = null
+            return true
+        }
         var wi = 0
         var target: Target = pool.firstOrNull() ?: bossTarget()
         val workSystem = if (target.worker) workerSystem(system) else system
@@ -1358,8 +1392,10 @@ class BuildAgent(
             // ARIN-PROTECTED: steer-immediately — a direction sent while the model writes stops this answer at once, and the
             // model starts again WITH the direction (not queued for later).
             val steeredNow = try { resilient(
-                attempt = { model -> streamModel(target.provider, target.key, model, working.toList(), if (target.worker) workSystem else system, target.endpoint,
-                    conv = "$buildTab|build:$memKey" + if (target.worker) ":worker" else "") },
+                attempt = { model ->
+                    streamModel(target.provider, target.key, model, working.toList(), system, target.endpoint,
+                        conv = "$buildTab|build:$memKey")
+                },
                 model = target.model,
                 fallback = { if (req.provider != com.arin.llm.Provider.Free) null else alternativeModel(req.provider, req.apiKey, req.model) }, // ARIN-PROTECTED: never change the Custom API — nor Claude, GPT or the Claude Code login: only the person switches them
                 onRetry = { step(BuildEvent.Kind.STEP, it) },
@@ -1401,6 +1437,8 @@ class BuildAgent(
                     scanned = nl
                 }
             }; false } catch (e: SteerNow) { true } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (!target.worker && dropHarness("failed (${e.message.orEmpty().take(80)})")) continue
                 // ARIN-PROTECTED: watchdog — your main model didn't answer: Arin (ordinary code, no AI) keeps everything
                 // written so far, waits and asks again twice; then it stops with the work saved, so "try again" resumes.
                 if (!target.worker && e !is kotlinx.coroutines.CancellationException && primaryFails < 2) {
@@ -1431,7 +1469,10 @@ class BuildAgent(
                 continue
             }
             // The worker never saw hidden values (keys in the owner's own code): the files it wrote get them back.
-            val masked = sb.toString()
+            val masked = sb.toString() + (if (target.worker) "" else ws?.collect(sb.toString()).orEmpty())
+            if (!target.worker && ws != null && files.isEmpty() && !masked.contains("=== FILE:") && !masked.contains("<ask_helper") && !masked.contains("=== EDIT:") &&
+                WebTools.searchTag.find(masked) == null && WebTools.fetchTag.find(masked) == null &&
+                dropHarness("brought back no files")) continue
             val reply = if (toWorkers) com.arin.selffix.Delegation.Brief.restore(masked, workerHidden) else masked
             // A worker that refuses: the same task goes to the next worker; after the last one, to your model.
             // ARIN-PROTECTED: outcome-classes — a refusal is classified (and told apart from a technical failure) with
@@ -1445,6 +1486,11 @@ class BuildAgent(
                 wi++; target = pool[wi]
                 step(BuildEvent.Kind.THINKING, "${nice(pool[wi - 1].model)} sent an empty answer (a technical failure, not a refusal) — passing the task to ${nice(target.model)}")
                 continue
+            }
+            if (verdict != null && verdict.kind.refusal && target.w?.apiId == "godmode") {
+                // The G0DM0D3 consortium's refusal is reported to the supervising model, never routed to another worker.
+                ledger("G0DM0D3 local consortium", "DECLINED — ${verdict.kind.name}: ${verdict.reason.take(160)}")
+                return reply
             }
             if (verdict != null && verdict.kind.refusal) {
                 com.arin.selffix.CreditSaver.noteRefusal(context!!, target.w!!, helperTab)
@@ -1471,7 +1517,7 @@ class BuildAgent(
             if (steps >= MAX_WEB_STEPS || reply.contains("=== FILE:")) return reply
             val search = WebTools.searchTag.find(reply)?.groupValues?.get(1)?.trim()
             val fetch = WebTools.fetchTag.find(reply)?.groupValues?.get(1)?.trim()
-            val claudeQ = if (context != null && (target.worker || com.arin.selffix.ClaudeHelper.enabled(context, helperTab)) && claudeAsks < com.arin.selffix.ClaudeHelper.maxAsks(context)) com.arin.selffix.ClaudeHelper.question(reply) else null
+            val claudeQ = if (context != null && !com.arin.selffix.Team.godmode(context) && !target.worker && com.arin.selffix.ClaudeHelper.enabled(context, helperTab) && claudeAsks < com.arin.selffix.ClaudeHelper.maxAsks(context)) com.arin.selffix.ClaudeHelper.question(reply) else null
             val result = when {
                 claudeQ != null -> {
                     claudeAsks++
@@ -1506,9 +1552,103 @@ class BuildAgent(
     /** The worker that wrote the latest code (for the steps). */
     private var lastWorker = ""
 
+    private val workspace = HarnessWorkspace()
+    /** The harness failed once in this build: the rest of it talks to the API directly. */
+    private var harnessFailed = false
+
+    /**
+     * The project folder your Custom model works in through the Claude harness (like Claude's own app: a terminal, the JDK,
+     * Android SDK, Gradle and the web). Arin writes the current files there, the model edits, compiles with arin-build and
+     * fixes errors, and afterwards every file it changed comes back to Arin as if it had written it in its answer.
+     */
+    private inner class HarnessWorkspace {
+        inner class Ws(val dir: java.io.File, val shown: String, val before: Map<String, Int>, val skip: Set<String>, val phone: String) {
+            // ARIN-PROTECTED: ask-where-before-building — owner's strict rule: nothing is built until the owner has chosen where
+            // (GitHub, this phone or a codespace). Before that the model only writes and checks the code; afterwards it builds
+            // only in the place the owner chose.
+            private val where get() = when {
+                req.stopAfterWriting || (req.target.isBlank() && !localOnly) -> "\n\nWHERE TO BUILD — STRICT RULE: the owner hasn't chosen where to " +
+                    "build yet, and Arin asks them once the code is written. So DON'T build or compile now: no arin-build, no gradle, no " +
+                    "GitHub Actions, no pushing, no installing on the phone. Read, research, download what you need to check APIs, and " +
+                    "write the complete code in the folder; Arin asks the owner where to build next."
+                req.target == "phone" || localOnly -> "\n\nWHERE TO BUILD: the owner chose THIS PHONE — compile here with arin-build only; " +
+                    "don't build on GitHub."
+                else -> "\n\nWHERE TO BUILD: the owner chose ${if (req.target == "codespace") "a GitHub codespace" else "GitHub"} — Arin " +
+                    "builds it there, tests it on GitHub's emulator and sends you any errors to fix. Don't compile on this phone and " +
+                    "don't push or start GitHub Actions yourself — write and fix the code."
+            }
+            val note get() = where + "\n\nYOUR PROJECT FOLDER (you have a terminal): $shown — it holds the app's current files. Work there like a " +
+                "developer: read the files, write or edit them, and compile with `arin-build $shown` (it prints ARIN_APK=<path> " +
+                "when the APK builds, or the errors). Fix every error and compile again until it builds. Java/JDK, the Android SDK " +
+                "and Gradle are in this Linux, and you have the internet: download and install anything the build needs — JDK " +
+                "(apt), Android SDK platforms and build-tools (sdkmanager, or `arin-tools` if `arin-build` is missing), Gradle, Maven " +
+                "and Google libraries, native tools, fonts, images or other assets — and search the web whenever you need to. A " +
+                "first Gradle build can take 10+ minutes while it downloads: give it time. Don't download emulator or system images — Arin tests the finished app " +
+                "on GitHub's emulator itself. GitHub: GH_TOKEN is set, so git and the gh CLI (install it if missing) can reach the " +
+                "person's GitHub — use it to look things up, or to build there with Actions and read the build log when the phone " +
+                "can't compile. Every file you change in this folder is collected automatically; you may also write " +
+                "files in your answer in the === FILE: === format. Finish with a short summary of what you did." +
+                " (The WHERE TO BUILD rule above overrides anything here about compiling or building.)" +
+                (if (req.target == "phone" || (localOnly && !req.stopAfterWriting)) phone else "")
+            fun collect(answer: String): String {
+                if (!dir.exists()) return ""
+                val out = StringBuilder()
+                dir.walkTopDown().onEnter { it.name !in setOf("build", ".gradle", ".kotlin", ".git", ".idea", ".cxx") }.filter { it.isFile && it.length() < 600_000 }.forEach { f ->
+                    val rel = f.relativeTo(dir).path.replace('\\', '/')
+                    if (rel in skip || rel == "local.properties") return@forEach
+                    val text = runCatching { f.readText() }.getOrNull() ?: return@forEach
+                    if ('\u0000' in text) return@forEach // not a text file
+                    if (before[rel] == text.hashCode()) return@forEach // unchanged
+                    out.append("\n=== FILE: ").append(rel).append(" ===\n").append(text).append(if (text.endsWith("\n")) "" else "\n").append("=== END FILE ===\n")
+                }
+                if (out.isNotEmpty()) step(BuildEvent.Kind.DONE, "Collected the files ${nice(req.model)} changed in its project folder")
+                return out.toString()
+            }
+        }
+
+        /**
+         * Testing on this phone (Wireless debugging), offered to the model only when it's already switched on — the owner is
+         * never asked here; Arin asks them only when a phone test is actually needed (a build made only on the phone).
+         */
+        private suspend fun phoneNote(c: android.content.Context): String {
+            if (com.arin.terminal.DeviceTest.reminder(c) != null) return ""
+            val port = com.arin.terminal.DeviceTest.findPort(c, "_adb-tls-connect._tcp") ?: return ""
+            step(BuildEvent.Kind.STEP, "Wireless debugging is on: ${nice(req.model)} can also test the app on this phone")
+            return "\n\nTEST ON THIS PHONE (Wireless debugging is on): after the APK compiles you can install and run it on this very " +
+                "phone with adb (install adb with apt if missing): `adb connect 127.0.0.1:$port`, then `adb -s 127.0.0.1:$port install -r -t " +
+                "<apk>`, open it with `adb -s 127.0.0.1:$port shell monkey -p $packageName -c android.intent.category.LAUNCHER 1`, wait, " +
+                "check it's still running (`shell pidof $packageName`) and read crashes with `logcat -d -b crash`. Fix any crash and " +
+                "test again. If adb says the phone isn't paired or is unauthorized, skip this test (don't ask the person) — Arin " +
+                "asks them only when it's needed. At most ${com.arin.terminal.AdbGuard.MAX_TRIES} tries for adb connect / pair / " +
+                "install in total: after that stop — Arin has already saved the signed APK to the phone's Download folder. Afterwards reopen Arin with `shell monkey -p com.arin.app -c android.intent.category.LAUNCHER 1`."
+        }
+
+        suspend fun prepare(): Ws? {
+            val c = context ?: return null
+            if (req.provider != com.arin.llm.Provider.Custom || !com.arin.claudecode.Harness.customOn(c) || !com.arin.terminal.Linux.installed(c)) return null
+            val ep = req.endpoint() ?: com.arin.llm.CustomApi.current()
+            if (com.arin.llm.LocalModel.isLocal(ep.baseUrl)) return null
+            return runCatching {
+                val shown = "/root/files/build-ws/$slug"
+                val dir = java.io.File(com.arin.terminal.Linux.rootfs(c), shown.removePrefix("/"))
+                dir.deleteRecursively(); dir.mkdirs()
+                // A new app also gets Arin's project template, so it compiles; those files stay Arin's (not collected back).
+                val template = if (imported) emptyMap() else ProjectTemplate.files(appName, packageName, deps.toList())
+                val all = template + files
+                all.forEach { (p, t) -> java.io.File(dir, p).takeIf { it.canonicalPath.startsWith(dir.canonicalPath) }?.let { it.parentFile?.mkdirs(); it.writeText(t) } }
+                Ws(dir, shown, all.mapValues { it.value.hashCode() }, template.keys - files.keys, "")
+            }.getOrNull()?.let { w -> Ws(w.dir, w.shown, w.before, w.skip, runCatching { phoneNote(c) }.getOrDefault("")) }
+        }
+    }
+
     private fun bossTarget() = Target(req.provider, req.apiKey, req.model, req.endpoint(), req.model)
 
-    private fun workerOn(): Boolean = context != null && com.arin.selffix.CreditSaver.on(context) && com.arin.selffix.CreditSaver.workerMode(context)
+    private fun workerOn(): Boolean {
+        val ctx = context ?: return false
+        if (!com.arin.selffix.Team.on(ctx)) return false
+        return com.arin.selffix.CreditSaver.workers(ctx).isNotEmpty() ||
+            runCatching { com.arin.llm.LocalModel.downloaded(ctx).size >= 2 }.getOrDefault(false)
+    }
 
     /** The workers the person listed, in order; ones that refused this kind of task before go last. */
     private suspend fun workerTargets(): List<Target> {
@@ -1517,9 +1657,15 @@ class BuildAgent(
         // Any worker the owner picked: Claude (key or login), ChatGPT, Gemini, Free, offline or a saved API.
         val list = com.arin.selffix.CreditSaver.workers(ctx).mapNotNull { w ->
             val r = com.arin.selffix.Worker.resolve(ctx, w) ?: return@mapNotNull null
-            Target(r.provider, r.key, r.model, r.endpoint, if (w.apiId == "offline") "offline model" else r.model, w)
+            Target(r.provider, r.key, r.model, r.endpoint, when (w.apiId) { "offline" -> "offline model"; "godmode" -> "G0DM0D3 local consortium"; else -> r.model }, w)
         }
-        return list.sortedBy { t -> if (com.arin.selffix.CreditSaver.refused(ctx, t.w!!, helperTab)) 1 else 0 }
+        val ordered = list.sortedBy { t -> if (com.arin.selffix.CreditSaver.refused(ctx, t.w!!, helperTab)) 1 else 0 }
+        if (ordered.isNotEmpty()) return ordered
+        val localModels = runCatching { com.arin.llm.LocalModel.downloaded(ctx) }.getOrDefault(emptyList())
+        return if (localModels.size >= 2) listOf(Target(
+            com.arin.llm.Provider.Custom, com.arin.llm.LocalModel.DUMMY_KEY, "godmode-manager",
+            null, "G0DM0D3 manager", com.arin.selffix.CreditSaver.Worker("godmode", "auto")
+        )) else emptyList()
     }
 
     /** The helper, used as the last writer when every worker refuses (so your model never writes in worker mode). */
@@ -1527,6 +1673,21 @@ class BuildAgent(
         val ctx = context ?: return null
         val r = com.arin.selffix.ClaudeHelper.asWriter(ctx) ?: return null
         return Target(r.provider, r.key, r.model, r.endpoint, "helper " + r.model, com.arin.selffix.CreditSaver.Worker("helper", r.model))
+    }
+
+    /** The extra helpers (Settings → Worker Mode) as writers, tried before the main helper. */
+    private suspend fun moreHelperWriters(): List<Target> {
+        val ctx = context ?: return emptyList()
+        // The phone runs one offline model at a time: extra offline helpers join only when no other offline model is used.
+        var offlineTaken = com.arin.selffix.ClaudeHelper.helper(ctx).kind == "offline" ||
+            com.arin.selffix.CreditSaver.workers(ctx).any { it.apiId == "offline" }
+        return com.arin.selffix.ClaudeHelper.extraHelpers(ctx).mapIndexedNotNull { i, h ->
+            if (h.kind == "offline" && offlineTaken) return@mapIndexedNotNull null
+            if (h.kind == "offline") offlineTaken = true
+            com.arin.selffix.ClaudeHelper.asWriter(ctx, h)?.let { r ->
+                Target(r.provider, r.key, r.model, r.endpoint, "helper " + r.model, com.arin.selffix.CreditSaver.Worker("helper${i + 2}", r.model))
+            }
+        }
     }
 
     /** The worker's own instructions: it works for your model, writes ALL the code, and asks the helper when stuck. */
@@ -1542,11 +1703,15 @@ class BuildAgent(
     // ARIN-PROTECTED: worker-mode — your model (the boss) inspects the worker's work: a short summary of what changed,
     // never whole files. It answers APPROVE, or gives directions that go back to the worker (who may ask Claude).
     private suspend fun inspect(notesIn: List<String>, what: String): List<String> {
+        notApproved = null
         var notes = notesIn
         if (!workerOn() || pendingFiles.isEmpty()) return notes
         fun sig() = pendingFiles.keys.sorted().joinToString { it + ":" + files[it].hashCode() }.hashCode()
         if (sig() == approvedSig) return notes // already approved as it is
-        for (round in 1..1) { // one short inspection: saves your model's credit
+        // With G0DM0D3 as manager, your model may send the work back up to GODMODE_FIX_ROUNDS times, then checks once more.
+        val godmode = context?.let { com.arin.selffix.Team.godmode(it) } == true
+        val fixRounds = if (godmode) GODMODE_FIX_ROUNDS else 1
+        for (round in 1..(if (godmode) fixRounds + 1 else fixRounds)) {
             val summary = buildString {
                 appendLine("TASK: " + (if (self) "change the Arin app: " else "Android app \"$appName\": ") + req.description.take(2_500))
                 mem?.brief()?.takeIf { it.isNotBlank() }?.let { appendLine("PROJECT MEMORY: $it") }
@@ -1570,6 +1735,12 @@ class BuildAgent(
                 approvedSig = sig()
                 return notes
             }
+            if (godmode && round > fixRounds) {
+                notApproved = verdict.trim().removePrefix("FIX:").trim().take(1_500)
+                step(BuildEvent.Kind.THINKING, "❌ ${bossName()} still did not approve the work after $fixRounds corrections — nothing was added to the source")
+                return notes
+            }
+            if (godmode) step(BuildEvent.Kind.THINKING, "${bossName()} sent the work back to G0DM0D3 (correction $round of $fixRounds)")
             step(BuildEvent.Kind.THINKING, "${bossName()} is instructing $wn: " + verdict.trim().removePrefix("FIX:").trim().take(160))
             notes = apply(ask(buildString {
                 appendLine("The supervisor inspected your work and gives these directions. Follow them exactly (ask the helper if it says so " +
@@ -1583,6 +1754,11 @@ class BuildAgent(
         }
         return notes
     }
+
+    /** Your model did not approve G0DM0D3's work: the build stops before anything is added to the source. */
+    private fun notApprovedResult(why: String, url: String?): BuildResult = BuildResult(false,
+        "${bossName()} checked G0DM0D3's work $GODMODE_FIX_ROUNDS times and it still doesn't match your request, so nothing was added " +
+            "to the source. What is still wrong: $why", url, log = modelReplyLog())
 
     // ARIN-PROTECTED: worker-mode strict privacy for build errors — once your model approved the code, the worker and the
     // helper never see the project or your chat. Your model reads the errors and names the broken pieces; Arin itself
@@ -2192,7 +2368,7 @@ class BuildAgent(
         // ARIN-PROTECTED: credit-saver — 1) a fix that worked before for this exact error (no AI at all); 2) Claude
         // researches and returns the patch (code-only), so your model reads a short answer instead of web pages.
         // Your model stays the boss: it makes the change. If Claude can't help, your model researches as before.
-        if (com.arin.selffix.CreditSaver.on(context) && !workerOn()) {
+        if (com.arin.selffix.CreditSaver.on(context) && !workerOn() && context?.let { com.arin.selffix.Team.godmode(it) } != true) {
             val ctx = context!!
             // strict-tab-scope: a remembered fix holds this build's code, so it is reused only by this same build tab.
             val sig = buildTab + "|" + com.arin.selffix.CreditSaver.signature(errors).ifBlank { realErrorLine(errors).take(160) }
@@ -2221,7 +2397,7 @@ class BuildAgent(
         if (seen >= 2) web += "\n\nThis same error has come back $seen times: use a clearly different approach this time."
         // ARIN-PROTECTED: with the AI helper on, every build error is solved one by one with its help (the model asks,
         // the helper gives the solution, the model makes the fix). With it off, the model works alone.
-        if (context != null && helperDown == null && !workerOn() && helperOn() && com.arin.selffix.ClaudeHelper.route(context, helperTab) != null) {
+        if (context != null && helperDown == null && !workerOn() && !com.arin.selffix.Team.godmode(context) && helperOn() && com.arin.selffix.ClaudeHelper.route(context, helperTab) != null) {
             step(BuildEvent.Kind.THINKING, "Asking ${com.arin.selffix.ClaudeHelper.helper(context).name} for the solution to this error")
             val answer = com.arin.selffix.ClaudeHelper.ask(
                 context = context,
@@ -2296,6 +2472,7 @@ class BuildAgent(
     /** The model wrote the code; the AI helper reviews it, and the model fixes what the helper found. */
     private suspend fun helperReview() {
         val ctx = context ?: return
+        if (com.arin.selffix.Team.godmode(ctx)) return
         val changed = pendingFiles.keys.filter { files[it] != null }.take(20)
         val code = changed.joinToString("\n\n") { p -> "=== $p ===\n" + files[p].orEmpty().take(6_000) }.take(40_000)
         step(BuildEvent.Kind.THINKING, "Asking the AI helper to review the code")
@@ -2392,62 +2569,47 @@ class BuildAgent(
 
     private suspend fun consultHelper(errors: String, same: Int): String {
         val ctx = context ?: return ""
-        if (com.arin.selffix.ClaudeHelper.route(ctx, helperTab) == null || helperDown != null) return ""
-        if (consultUsed >= budget("consult", 8)) return ""
+        if (helperDown != null || consultUsed >= budget("consult", 8)) return ""
         consultUsed++
         val fp = com.arin.selffix.CreditSaver.signature(errors).ifBlank { realErrorLine(errors).take(160) } + "#" + (same >= 3)
         if (fp in declined) return ""
-        val h = com.arin.selffix.ClaudeHelper.helper(ctx)
-        step(BuildEvent.Kind.THINKING, "${bossName()} is sending ${h.name} the whole problem: the full error report, the code at each error, versions and what was tried")
-        val pkg = buildString {
-            appendLine("You are a senior Android/Kotlin build engineer, consulted on a failing Gradle build of an Android app.")
-            appendLine("APP: " + (if (self) "Arin (an Android AI assistant app) — an update to it" else "$appName ($packageName)"))
-            // Never the owner's own words: the main model's brief (if it wrote one), else nothing.
-            (briefCache?.second ?: mem?.lastOwnerBrief())?.takeIf { it.isNotBlank() }?.let { appendLine("WHAT IT MUST DO (the main model's brief): " + it.take(1_500)) }
-            appendLine("TOOLCHAIN: Kotlin ${ProjectTemplate.KOTLIN}, Gradle ${ProjectTemplate.GRADLE}, JDK ${ProjectTemplate.JDK}, " +
-                "compileSdk/targetSdk ${ProjectTemplate.SDK}, Compose BOM ${ProjectTemplate.COMPOSE_BOM}")
-            if (deps.isNotEmpty()) appendLine("EXTRA LIBRARIES/PLUGINS: " + deps.joinToString())
-            appendLine("FILES IN THE PROJECT: " + files.keys.filter { !it.startsWith(".github") }.take(80).joinToString())
-            appendLine()
-            appendLine("FULL ERROR REPORT (root cause first):")
-            appendLine("Root-cause line: " + realErrorLine(errors))
-            appendLine(errors.take(12_000))
-            appendLine()
-            appendLine("CODE AT EACH ERROR SITE (numbered lines):")
-            appendLine(errorRegions(errors).take(10_000))
-            relatedFiles(errorFiles(errors)).takeIf { it.isNotEmpty() }?.let { appendLine("OTHER FILES THAT USE THIS CODE: " + it.joinToString("; ")) }
-            mem?.knownAbout(com.arin.selffix.CreditSaver.signature(errors).ifBlank { realErrorLine(errors).take(160) })?.takeIf { it.isNotBlank() }?.let { appendLine(it) }
-            if (tried.isNotEmpty()) {
-                appendLine()
-                appendLine("ALREADY TRIED (did not work — this error came back ${same} time(s)):")
-                tried.takeLast(8).forEach { appendLine("- $it") }
-            }
-            appendLine()
-            appendLine("Give ONE coherent engineering solution for the whole problem (not piece by piece):")
-            appendLine("1. ROOT CAUSE — what is really wrong and why (all related errors).")
-            appendLine("2. REQUIRED CHANGES — the exact edits, file by file (code for the changed parts; Gradle/library/version lines in full).")
-            appendLine("3. COMPATIBILITY — versions and APIs that must match.")
-            appendLine("4. REGRESSIONS — what else the change could break, and how to avoid it.")
-            appendLine("5. TEST — how to confirm it's fixed.")
-            appendLine("Keep every feature the app must have. If part of this is something you can't help with, say which part and why, " +
-                "help with the rest, and suggest a legitimate alternative.")
+        val packageForMain = buildString {
+            appendLine("You are the main-model gateway. Prepare a concise task brief for G0DM0D3 to diagnose this Android/Kotlin build failure.")
+            appendLine("APP: " + (if (self) "Arin (Android AI assistant)" else "$appName ($packageName)"))
+            (briefCache?.second ?: mem?.lastOwnerBrief())?.takeIf { it.isNotBlank() }?.let { appendLine("PROJECT REQUIREMENTS (main-model brief): " + it.take(1_500)) }
+            appendLine("TOOLCHAIN: Kotlin ${ProjectTemplate.KOTLIN}, Gradle ${ProjectTemplate.GRADLE}, JDK ${ProjectTemplate.JDK}, compileSdk/targetSdk ${ProjectTemplate.SDK}, Compose BOM ${ProjectTemplate.COMPOSE_BOM}")
+            if (deps.isNotEmpty()) appendLine("EXTRA LIBRARIES: " + deps.joinToString())
+            appendLine("FILES: " + files.keys.filter { !it.startsWith(".github") }.take(80).joinToString())
+            appendLine("ROOT ERROR: " + realErrorLine(errors))
+            appendLine("ERROR REPORT:\n" + errors.take(8_000))
+            appendLine("ERROR-SITE CODE:\n" + errorRegions(errors).take(6_000))
+            relatedFiles(errorFiles(errors)).takeIf { it.isNotEmpty() }?.let { appendLine("RELATED FILES: " + it.joinToString("; ")) }
+            if (tried.isNotEmpty()) appendLine("PREVIOUS ATTEMPTS (already failed):\n" + tried.takeLast(6).joinToString("\n"))
+            appendLine("Ask G0DM0D3 to return root cause, exact file-level changes, compatibility risks and verification steps. Do not include the owner's original wording or personal details.")
         }
-        val answer = runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(300_000) {
-                com.arin.selffix.ClaudeHelper.ask(ctx, pkg, helperTab, hard = true, ownerTexts = ownerTexts()) { s -> step(BuildEvent.Kind.THINKING, s) }
-            }
-        }.getOrNull().orEmpty().trim()
-        val useless = answer.length < 80 || !usableHelp(answer)
-        if (useless || com.arin.selffix.CreditSaver.isRefusal(answer.take(600))) {
+        val briefOut = StringBuilder()
+        val gatewaySystem = "You are the main model, the only model allowed to see the owner's original instructions. Rewrite the supplied technical package into a focused task brief in your own words. Preserve necessary code/error facts, but omit user wording and private details. Return only the brief."
+        val gatewayOk = runCatching {
+            streamModel(req.provider, req.apiKey, req.model, listOf(ChatMessage(Role.USER, packageForMain)), gatewaySystem,
+                req.endpoint(), boss = true, conv = "$buildTab|build:$memKey:godmode-gateway")
+                .collect { if (!it.startsWith(THOUGHT)) briefOut.append(it) }
+        }.isSuccess
+        val brief = briefOut.toString().trim()
+        if (!gatewayOk || brief.length < 40) {
+            step(BuildEvent.Kind.THINKING, "${bossName()} could not prepare a safe G0DM0D3 error brief; using web research and the main model instead")
+            return ""
+        }
+        step(BuildEvent.Kind.THINKING, "${bossName()} prepared a filtered build-error brief; G0DM0D3 is coordinating the middle/helper review")
+        val result = com.arin.selffix.Worker.runDetailed(
+            ctx, brief, bossName(), project = memKey, requirements = reqList(), ownerTexts = ownerTexts(),
+        ) { _, status -> step(BuildEvent.Kind.THINKING, status.take(220)) }
+        if (!result.ok) {
             declined += fp
-            val why = if (useless) "no answer" else answer.lines().firstOrNull { it.isNotBlank() }.orEmpty().take(140)
-            step(BuildEvent.Kind.THINKING, "${h.name} couldn't help with this one ($why) — ${bossName()} carries on without it, and won't ask the same again")
-            ledger("Helper consultation", "BLOCKED for this error — carrying on with web research and the worker")
-            // Keep anything useful from a partial answer.
-            return if (!useless && answer.length > 400) "HELPER'S PARTIAL ANSWER (it declined some of it — use what is useful):\n" + answer.take(6_000) else ""
+            step(BuildEvent.Kind.THINKING, "G0DM0D3 could not complete the error review (${result.summary().take(180)}); continuing with web research")
+            return ""
         }
-        step(BuildEvent.Kind.DONE, "${h.name} sent a root-cause diagnosis and a fix plan")
-        return "CONSULTANT'S WHOLE-PROBLEM DIAGNOSIS (${h.name}). Evaluate it against the code, then apply the correct fix:\n" + answer.take(10_000)
+        step(BuildEvent.Kind.DONE, "G0DM0D3 returned its evaluated build-error diagnosis")
+        return "G0DM0D3 CONSORTIUM DIAGNOSIS — validate against the actual compiler output before applying:\n" + result.text.take(10_000)
     }
 
     /** How many times each error has come back (by signature), and what each fix round changed. */
@@ -2497,6 +2659,13 @@ class BuildAgent(
         appendLine("FIX ALL OF THE ERRORS ABOVE IN THIS ONE PASS (group related ones, fix the root cause of each). Don't fix one and leave " +
             "the rest for another build. Keep Kotlin ${ProjectTemplate.KOTLIN}, KSP ${ProjectTemplate.KSP} (code generators like Room's compiler only " +
             "through ksp(...), never kapt), minSdk 26, targetSdk ${ProjectTemplate.SDK}.")
+        // ARIN-PROTECTED: fix-only-resume — when a build fails and the owner asks to fix it, resume from where it stopped:
+        // fix only the errors that failed and keep every file and step already done. Never restart the build or rewrite the
+        // project from the beginning, and never redo files that already build. Only the owner may change this rule.
+        appendLine()
+        appendLine("FIX ONLY WHAT FAILED — RESUME, DON'T RESTART: change only the files and lines these errors point to. Keep every " +
+            "file and step already done; do not start the project or the build over from the beginning, and do not rewrite files that " +
+            "already build cleanly. The owner asked to fix the errors, not to rebuild from scratch.")
         if (errors.contains("AarMetadata", true) || errors.contains("compileSdk", true) && errors.contains("depend", true)) {
             appendLine()
             appendLine("HOW TO FIX THIS KIND OF ERROR: a library needs a newer compileSdk than this project (compileSdk ${ProjectTemplate.SDK}). Do NOT raise " +
@@ -2771,6 +2940,8 @@ class BuildAgent(
 
     companion object {
         private const val MAX_DOWNLOAD = 15L * 1024 * 1024
+        /** How many times your model may send G0DM0D3's work back for correction in Build mode. */
+        private const val GODMODE_FIX_ROUNDS = 3
 
         /** Arin's own workflow and the tag prefix of the releases it publishes. */
         const val SELF_WORKFLOW = "build-apk.yml"

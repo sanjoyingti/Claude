@@ -186,12 +186,13 @@ fun ChatsDrawer(
                     DrawerRow(icon = { Text("🌐") }, label = "Web AI (your AI websites)", onClick = onWebAi)
                     DrawerRow(icon = { Icon(Icons.Filled.Build, contentDescription = null) }, label = "Build an app (APK)", onClick = onBuild)
                     DrawerRow(icon = { Icon(Icons.Filled.Refresh, contentDescription = null) }, label = "Arin Update (updates Arin only)", onClick = onArinUpdate)
-                    DrawerRow(
+                    // Hidden when the owner removed REA / reverse engineering from the app (Settings → Hidden features).
+                    if (com.arin.data.Features.reaAllowed) DrawerRow(
                         icon = { Icon(Icons.Filled.Build, contentDescription = null) },
                         label = "Reverse engineering (REA)",
                         onClick = { vm.openReverseEngineering(); onPick() },
                     )
-                    DrawerRow(
+                    if (com.arin.data.Features.reverseEngineeringAllowed) DrawerRow(
                         icon = { Icon(Icons.Filled.Build, contentDescription = null) },
                         label = "Rebuild APK (change & reinstall)",
                         onClick = { vm.openRebuild(); onPick() },

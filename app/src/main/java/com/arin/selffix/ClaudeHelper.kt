@@ -117,7 +117,7 @@ object ClaudeHelper {
             "chatgpt" -> "ChatGPT"
             "gemini" -> "Gemini"
             "custom" -> apiName.ifBlank { "Custom API" }
-            "offline" -> "Offline model"
+            "offline" -> apiName.ifBlank { "Offline model" }
             "free" -> "Free model"
             else -> "Claude"
         }
@@ -132,7 +132,7 @@ object ClaudeHelper {
      * chat tab leaves it on in Arin Update, Build, Claude Code… ([tab] = "chat", "build", "arin-update", "claude-code", …).
      */
     fun enabled(context: Context, tab: String = "chat"): Boolean =
-        prefs(context).getBoolean("on_" + tabOf(tab), prefs(context).getBoolean("on", true))
+        Team.on(context) && prefs(context).getBoolean("on_" + tabOf(tab), prefs(context).getBoolean("on", true))
 
     fun setEnabled(context: Context, on: Boolean, tab: String = "chat") =
         prefs(context).edit().putBoolean("on_" + tabOf(tab), on).apply()
@@ -149,6 +149,36 @@ object ClaudeHelper {
 
     fun setHelper(context: Context, h: Helper) = prefs(context).edit()
         .putString("kind", h.kind).putString("model", h.model).putString("api", h.apiId).putString("api_name", h.apiName).apply()
+
+    /** More helpers after the main one (Settings → Worker Mode), in the order they are tried. */
+    fun extraHelpers(context: Context): List<Helper> = runCatching {
+        val a = org.json.JSONArray(prefs(context).getString("extra_helpers", "[]") ?: "[]")
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { o ->
+            Helper(o.optString("kind", "claude"), o.optString("model"), o.optString("api"), o.optString("api_name"))
+        } }
+    }.getOrDefault(emptyList())
+
+    fun setExtraHelpers(context: Context, list: List<Helper>) = prefs(context).edit().putString("extra_helpers",
+        org.json.JSONArray(list.map { h -> org.json.JSONObject().put("kind", h.kind).put("model", h.model).put("api", h.apiId).put("api_name", h.apiName) }).toString()).apply()
+
+    /** The offline model file a helper uses: the one it names ([Helper.apiId] = file name), else the last one loaded. */
+    fun offlineFile(context: Context, h: Helper): java.io.File? =
+        if (h.apiId.isBlank()) com.arin.llm.LocalModel.lastModel(context)
+        else java.io.File(com.arin.llm.LocalModel.modelsDir(context), h.apiId).takeIf { it.exists() }
+
+    /** Every offline model on the phone, as helper choices. */
+    fun offlineChoices(context: Context): List<Helper> = com.arin.llm.LocalModel.downloaded(context)
+        .map { Helper("offline", "", it.name, "📱 " + it.nameWithoutExtension) }
+
+    /** Loads [h]'s offline model if another one is running. Null when ready, else the problem. */
+    private suspend fun loadOffline(context: Context, h: Helper): String? {
+        val f = offlineFile(context, h) ?: return "No offline model is downloaded"
+        if (com.arin.llm.LocalModel.lastModel(context)?.name == f.name && com.arin.llm.LocalModel.isUp()) return null
+        return com.arin.llm.LocalModel.start(context, f)
+    }
+
+    /** Every helper: the main one first, then the others. */
+    fun helpers(context: Context): List<Helper> = listOf(helper(context)) + extraHelpers(context)
 
     /** The person's saved Custom APIs (name, address, format), to pick a helper from. */
     fun savedApis(context: Context): List<com.arin.data.SavedApi> = com.arin.data.Settings(context).savedApis
@@ -206,16 +236,16 @@ object ClaudeHelper {
         }
 
     /** Which way the chosen helper can be reached now, or null (also null when the helper is switched off). */
-    suspend fun route(context: Context, tab: String? = null): String? {
+    suspend fun route(context: Context, tab: String? = null, h: Helper = helper(context)): String? {
+        if (!Team.on(context)) return null
         if (tab != null && !enabled(context, tab)) return null
         val s = com.arin.data.Settings(context)
-        val h = helper(context)
         return when (h.kind) {
             "chatgpt" -> "chatgpt".takeIf { s.key(Provider.ChatGPT).isNotBlank() }
             "gemini" -> "gemini".takeIf { s.key(Provider.Gemini).isNotBlank() }
             "custom" -> "custom".takeIf { s.savedApis.any { it.slotId == h.apiId } }
             "free" -> "free"
-            "offline" -> "offline".takeIf { com.arin.llm.LocalModel.lastModel(context) != null }
+            "offline" -> "offline".takeIf { offlineFile(context, h) != null }
             else -> {
                 // Any Claude model works through either way: the Claude key, or the Claude Code login (which accepts full
                 // model names like claude-sonnet-5-5 too). Use whichever is there — never "not connected" while one works.
@@ -237,10 +267,9 @@ object ClaudeHelper {
     }
 
     /** The helper as a model to write with (when every worker refused): provider, key, model, endpoint. Null if unreachable. */
-    suspend fun asWriter(context: Context): Worker.Resolved? {
-        val way = route(context) ?: return null
+    suspend fun asWriter(context: Context, h: Helper = helper(context)): Worker.Resolved? {
+        val way = route(context, null, h) ?: return null
         val s = com.arin.data.Settings(context)
-        val h = helper(context)
         return when (way) {
             "pro" -> Worker.Resolved(Provider.ClaudeCode, "", h.model.substringBefore('@').ifBlank { "sonnet" }.let { if (it.startsWith("claude-")) "sonnet" else it }, null)
             "key" -> Worker.Resolved(Provider.Claude, s.key(Provider.Claude), h.model.takeIf { it.startsWith("claude-") } ?: "claude-sonnet-5-5", null)
@@ -248,8 +277,7 @@ object ClaudeHelper {
             "gemini" -> Worker.Resolved(Provider.Gemini, s.key(Provider.Gemini), h.model.ifBlank { com.arin.llm.DefaultModels.of(Provider.Gemini).firstOrNull()?.id.orEmpty() }, null)
             "free" -> Worker.Resolved(Provider.Free, "", h.model.ifBlank { com.arin.llm.DefaultModels.of(Provider.Free).firstOrNull()?.id.orEmpty() }, null)
             "offline" -> {
-                val f = com.arin.llm.LocalModel.lastModel(context) ?: return null
-                if (!com.arin.llm.LocalModel.isUp() && com.arin.llm.LocalModel.start(context, f) != null) return null
+                if (loadOffline(context, h) != null) return null
                 Worker.Resolved(Provider.Custom, com.arin.llm.LocalModel.DUMMY_KEY, com.arin.llm.LocalModel.MODEL_ID, CustomApi.Endpoint(com.arin.llm.LocalModel.BASE_URL, ApiFormat.OpenAI))
             }
             "custom" -> {
@@ -285,8 +313,12 @@ object ClaudeHelper {
             // Switched off in this tab: the model works alone — nothing is asked and nothing is shown.
             return "The AI helper is switched off (⋮ menu → AI helper). Continue on your own."
         }
-        val h = helper(context)
-        val way = route(context, source)
+        // Several helpers: the first one that can be reached answers; if it fails technically, the next one is asked.
+        val allHelpers = helpers(context)
+        val extraWays = allHelpers.drop(1).mapNotNull { cand -> route(context, source, cand)?.let { cand to it } }
+        val reachable = listOfNotNull(route(context, source, allHelpers.first())?.let { allHelpers.first() to it }) + extraWays
+        var h = reachable.firstOrNull()?.first ?: allHelpers.first()
+        val way = reachable.firstOrNull()?.second
         if (way == null) {
             Activity.log(source, "🟣 Wanted ${h.label}'s help, but it isn't connected (add its key or sign in) — working on alone")
             return "${h.name} isn't connected, so it couldn't help. (Add its key in Settings, or pick another helper in " +
@@ -306,7 +338,7 @@ object ClaudeHelper {
         val (brief, did, hidden) = Delegation.gateFull(context, "helper:" + h.name, question, source, ownerTexts = ownerTexts)
         val about = brief.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() && !it.startsWith("You are") }.orEmpty().take(90)
         Activity.log(source, "🟣 Asking ${h.label} for help: $about")
-        suspend fun via(w: String) = when (w) {
+        suspend fun via(w: String): String = when (w) {
             "pro" -> viaClaudeCode(context, brief,
                 if (!hard && CreditSaver.haikuFirst(context)) "haiku" + (h.model.substringAfter('@', "").let { if (it.isBlank()) "" else "@$it" }) else h.model,
                 files, source)
@@ -314,18 +346,32 @@ object ClaudeHelper {
         }
         val started = System.currentTimeMillis()
         var callError: Throwable? = null
-        val answer = runCatching { via(way) }.recoverCatching { first ->
+        var answer = ""
+        keepOfflineModel(context) {
+        for ((n, pick) in reachable.withIndex()) {
+        h = pick.first
+        val wayNow: String = pick.second
+        if (n > 0) {
+            onStatus("Asking the next helper, ${h.name}")
+            Activity.log(source, "🟣 Asking the next helper: ${h.label}")
+        }
+        callError = null
+        answer = runCatching { via(wayNow) }.recoverCatching { first ->
             // The Claude key failed: try the Claude Code login, and the other way round.
             val other = when {
                 h.kind != "claude" && h.kind.isNotBlank() -> throw first
-                way == "key" && runCatching { com.arin.claudecode.ClaudeCode.connected(context) }.getOrDefault(false) -> "pro"
-                way == "pro" && com.arin.data.Settings(context).key(Provider.Claude).isNotBlank() -> "key"
+                wayNow == "key" && runCatching { com.arin.claudecode.ClaudeCode.connected(context) }.getOrDefault(false) -> "pro"
+                wayNow == "pro" && com.arin.data.Settings(context).key(Provider.Claude).isNotBlank() -> "key"
                 else -> throw first
             }
             onStatus("Trying ${h.name} another way")
             via(other)
         }.getOrElse { callError = it; "${h.name} couldn't be reached (${it.message?.take(200)}). Continue on your own." }
             .ifBlank { "${h.name} sent an empty answer. Continue on your own." }
+        // A real answer (or a refusal, which is final) ends it; only a technical failure goes to the next helper.
+        if (callError == null && !answer.endsWith("sent an empty answer. Continue on your own.")) break
+        }
+        }
         // ARIN-PROTECTED: outcome-classes — a refusal is never recorded as help given, and a technical failure is never
         // called a refusal. The main model is told who answered, what kind of answer it was and why.
         val verdict = Outcome.classify(answer, brief, callError)
@@ -357,8 +403,7 @@ object ClaudeHelper {
             }
             "free" -> Triple(Provider.Free, "", null)
             "offline" -> {
-                val f = com.arin.llm.LocalModel.lastModel(context) ?: throw IllegalStateException("No offline model is downloaded")
-                if (!com.arin.llm.LocalModel.isUp()) com.arin.llm.LocalModel.start(context, f)?.let { throw IllegalStateException(it) }
+                loadOffline(context, h)?.let { throw IllegalStateException(it) }
                 Triple(Provider.Custom, com.arin.llm.LocalModel.DUMMY_KEY, CustomApi.Endpoint(com.arin.llm.LocalModel.BASE_URL, ApiFormat.OpenAI))
             }
             else -> Triple(Provider.Claude, s.key(Provider.Claude), null)

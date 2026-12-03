@@ -193,10 +193,25 @@ private fun VideoFilePlayer(url: String) {
                 settings.javaScriptEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 webChromeClient = WebChromeClient()
+                // If the player's page crashes, only the player stops — not all of Arin.
+                webViewClient = object : android.webkit.WebViewClient() {
+                    // Links still open in their own app or the browser, as before.
+                    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                        if (!request.isForMainFrame) return false
+                        runCatching { view.context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, request.url).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        return true
+                    }
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                        com.arin.media.MediaKeepAlive.detach(view); runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view); view.destroy() }; return true
+                    }
+                }
+                // Fills its box (a wrap-content WebView gets a 0-px-tall page), and keeps playing in the background.
+                layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                com.arin.media.MediaKeepAlive.attach(this)
                 loadDataWithBaseURL(url, html, "text/html", "utf-8", null)
             }
         },
-        onRelease = { it.destroy() },
+        onRelease = { com.arin.media.MediaKeepAlive.detach(it); it.destroy() },
         modifier = Modifier.fillMaxSize(),
     )
 }
@@ -218,10 +233,25 @@ private fun YouTubePlayer(id: String) {
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 webChromeClient = WebChromeClient()
+                // If the player's page crashes, only the player stops — not all of Arin.
+                webViewClient = object : android.webkit.WebViewClient() {
+                    // Links still open in their own app or the browser, as before.
+                    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                        if (!request.isForMainFrame) return false
+                        runCatching { view.context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, request.url).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        return true
+                    }
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                        com.arin.media.MediaKeepAlive.detach(view); runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view); view.destroy() }; return true
+                    }
+                }
+                // Fills its box (a wrap-content WebView gets a 0-px-tall page), and keeps playing in the background.
+                layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                com.arin.media.MediaKeepAlive.attach(this)
                 loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "utf-8", null)
             }
         },
-        onRelease = { it.destroy() },
+        onRelease = { com.arin.media.MediaKeepAlive.detach(it); it.destroy() },
         modifier = Modifier.fillMaxSize(),
     )
 }

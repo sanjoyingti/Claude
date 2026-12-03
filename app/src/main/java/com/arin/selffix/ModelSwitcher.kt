@@ -117,6 +117,18 @@ fun ModelSwitcher(vm: ChatViewModel, modifier: Modifier = Modifier) {
                     trailingIcon = { TextButton(onClick = { editApi = api; menu = false }) { Text("Edit") } },
                 )
             }
+            // Offline models on this phone that aren't in Your APIs yet: pick one to use it as the main model.
+            vm.offlineDownloaded().filter { f -> vm.savedApis.none { it.id == "local:${f.name}" } }.forEach { f ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("📱 ${f.nameWithoutExtension} (offline)")
+                            Text("On this phone", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    onClick = { vm.useOfflineFile(f); menu = false },
+                )
+            }
             DropdownMenuItem(text = { Text("+ Add API", color = MaterialTheme.colorScheme.primary) }, onClick = { addApi = true; menu = false })
             HorizontalDivider()
             Text(

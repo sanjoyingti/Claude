@@ -45,7 +45,11 @@ class ReplyService : Service() {
         }.getOrNull()
         val n = NotificationCompat.Builder(this, ArinApp.CHANNEL_WORKING)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(if (holders.all { it == "reply" }) "Arin is replying…" else "Arin is working — it keeps going in the background")
+            .setContentTitle(when {
+                holders.all { it == "reply" } -> "Arin is replying…"
+                holders.all { it == "media" } -> "Arin is playing audio"
+                else -> "Arin is working — it keeps going in the background"
+            })
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openApp(this, null))

@@ -10,11 +10,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Long builds run the phone's CPU hard; without this some phones (Samsung) kill Arin for "excessive CPU". -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Run commands in Termux (the person grants this in Settings → Terminal). -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <!-- Build mode: install the APKs it builds, and keep building with the screen off. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android 9 and older: save built APKs to the public Download folder (Android 10+ uses MediaStore, no permission). -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
     <!-- REA chats: list the phone's installed apps so their APK can be picked for analysis. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -23,6 +29,9 @@
     <!-- Android 11+: let Arin find the phone's speech recognition and voice. -->
     <queries>
         <package android:name="com.termux" />
+        <!-- Virtual Master (on-device VM), offered as a test target when installed. -->
+        <package android:name="com.clone.android.dual.space" />
+        <package android:name="com.virtual.master" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>

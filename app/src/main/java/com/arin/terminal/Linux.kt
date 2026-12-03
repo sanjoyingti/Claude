@@ -48,6 +48,9 @@ object Linux {
 
     fun installed(context: Context): Boolean = marker(context).exists() && File(rootfs(context), "bin").exists()
     fun nodeReady(context: Context): Boolean = installed(context) && nodeMarker(context).exists()
+    /** REA's program is installed in this Linux (npm puts it in /usr/local/bin), whether or not it's running. */
+    fun reaInstalled(context: Context): Boolean = installed(context) &&
+        listOf("usr/local/bin/rea", "usr/bin/rea", "root/.npm-global/bin/rea").any { File(rootfs(context), it).exists() }
 
     /** Ubuntu's name for this phone's processor family, or null if PRoot isn't bundled for it. */
     private fun ubuntuArch(): String? = when (Build.SUPPORTED_ABIS.firstOrNull()) {
@@ -190,10 +193,13 @@ object Linux {
         return r
     }
 
+    private fun File.readText2() = runCatching { if (exists()) readText().trim() else "" }.getOrDefault("")
     private fun toolkitMarker(context: Context) = File(base(context), "apk-toolkit-ready")
+    /** Bumped when the toolkit gains or changes a tool, so an existing install re-runs once to fetch it (now: smali/baksmali 3.0.9). */
+    private const val TOOLKIT_VERSION = "4"
 
     /** True when the full APK toolkit (jadx, dex2jar, bundletool, apktool, APKEditor, signer, Kotlin, Gradle…) is installed. */
-    fun apkToolkitReady(context: Context): Boolean = installed(context) && toolkitMarker(context).exists()
+    fun apkToolkitReady(context: Context): Boolean = installed(context) && toolkitMarker(context).readText2() == TOOLKIT_VERSION
 
     /**
      * ARIN-PROTECTED: apk-toolkit — every tool to decompile, compile, change, rebuild, sign and package apps, always the
@@ -203,17 +209,16 @@ object Linux {
     suspend fun installApkToolkit(context: Context, log: (String) -> Unit): Termux.Result {
         log("Installing the newest APK tools: Gradle, Kotlin, apktool, APKEditor, jadx, dex2jar, bundletool, signer, androguard…")
         configure(context)
-        File(rootfs(context), "root/.arin").mkdirs()
-        File(rootfs(context), "root/.arin/rebuild-sign.sh").writeText(rebuildSignScript)
+        writeRebuildHelper(context)
         val script = context.assets.open("apk-toolkit-setup.sh").bufferedReader().use { it.readText() }
         File(rootfs(context), "root/.arin/setup-apk-toolkit.sh").writeText(script)
         val r = run(context, DPKG_REPAIR + "bash /root/.arin/setup-apk-toolkit.sh", timeoutMs = 60 * 60_000L, onOutput = log)
-        if (r.combined().contains("APK_TOOLKIT_READY")) toolkitMarker(context).writeText("ok")
+        if (r.combined().contains("APK_TOOLKIT_READY")) toolkitMarker(context).writeText(TOOLKIT_VERSION)
         return r
     }
 
     /** Commands that need the Android build tools / APK toolkit. */
-    private val needsTools = Regex("""(?:^|[\s;&|(/])(gradlew?|sdkmanager|avdmanager|aapt2?|d8|r8|apksigner|zipalign|bundletool|arin-build|arin-tools|kotlinc|kotlin|jadx|d2j-[\w-]+|apktool|apkeditor|uber-apk-signer|androguard|rebuild-sign\.sh)\b""")
+    private val needsTools = Regex("""(?:^|[\s;&|(/])(gradlew?|sdkmanager|avdmanager|apkanalyzer|aapt2?|d8|r8|apksigner|zipalign|bundletool|arin-build|arin-tools|arin-verify-apk|arin-gen-icons|arin-doctor|arin-update-tools|kotlinc|kotlin|detekt|ktlint|spotbugs|osv-scanner|proguard|retrace|yq|protoc|xmllint|jadx|vineflower|cfr|smali|baksmali|d2j-[\w-]+|apktool|apkeditor|uber-apk-signer|androguard|rsvg-convert|cwebp|optipng|patchelf|7zz?|zstd|brotli|rebuild-sign\.sh)\b""")
 
     /**
      * ARIN-PROTECTED: apk-toolkit in every tab — before a command that uses a build or APK tool runs, Arin makes sure
@@ -227,22 +232,27 @@ object Linux {
             if (!androidBuildReady(context)) return "The Android build tools didn't finish installing: " +
                 (a.error ?: a.combined().lines().lastOrNull { it.isNotBlank() }.orEmpty())
         }
-        if (!apkToolkitReady(context)) {
-            log("Installing the APK toolkit (jadx, dex2jar, bundletool, apktool…) — first time only…")
+        val stamp = File(rootfs(context), "opt/arin-tools/LAST_UPDATED").readText2().toLongOrNull() ?: 0L
+        val stale = stamp > 0L && (System.currentTimeMillis() / 1000L - stamp) > 14L * 86_400L
+        if (!apkToolkitReady(context) || stale) {
+            log(if (stale) "Updating the app-building & APK toolkit to the newest releases…" else "Installing the APK toolkit (jadx, dex2jar, bundletool, apktool…) — first time only…")
             installApkToolkit(context, log)
         }
         return null
     }
 
     /** Told to the model in every tab: what is installed and how to use it. */
-    const val TOOLS_NOTE = "\n\nAPK TOOLS in Arin's Linux (installed automatically the first time a command uses them; " +
-        "`arin-tools` lists versions, `arin-tools update` updates all to the newest): JDK 21, Gradle (latest) and each " +
-        "project's ./gradlew, Kotlin compiler (kotlinc), Android SDK at /opt/android-sdk (sdkmanager, platforms, " +
-        "build-tools: apksigner, d8, r8; native ARM aapt2/aidl/zipalign — Gradle already uses the ARM aapt2), " +
-        "`arin-build <project dir>` (builds a debug APK, prints ARIN_APK=path), apktool (decode/build), apkeditor " +
-        "(decode/rebuild/merge split APKs), jadx (dex→Java), d2j-dex2jar / d2j-smali / d2j-baksmali, bundletool " +
-        "(.aab→.apks/universal APK), uber-apk-signer, `bash /root/.arin/rebuild-sign.sh <decoded dir|apk> [out.apk]` " +
-        "(rebuild + sign, installable), androguard (Python). Use these instead of installing other copies."
+    const val TOOLS_NOTE = "\n\nALL-IN-ONE APP & APK TOOLS in Arin's Linux (always latest, auto-updated & self-healed; " +
+        "`arin-tools` lists versions, `arin-update-tools` updates SDK+all tools, `arin-doctor` auto-repairs): " +
+        "JDK 21, Gradle (latest) & ./gradlew, Kotlin (kotlinc), Android SDK at /opt/android-sdk (sdkmanager, platforms, " +
+        "build-tools: apksigner, d8, r8, dexdump, apkanalyzer; native ARM aapt2/aidl/zipalign/adb), " +
+        "`arin-build <project dir>` (self-healing Gradle build, auto-installs missing compileSdk/tools, prints ARIN_APK=path), " +
+        "quality & security (detekt, ktlint, spotbugs, osv-scanner, xmllint), data & assets (yq, protoc, zstd, brotli, 7zz, " +
+        "ImageMagick convert, rsvg-convert, cwebp, optipng, Pillow, `arin-gen-icons <img|svg> <res>`), " +
+        "APK engineering (apktool 3.x + Apktool-patched ARM aapt2, apkeditor, bundletool, uber-apk-signer, proguard, retrace, " +
+        "smali/baksmali 3.0.9, jadx, vineflower, cfr, dex2jar, androguard, readelf/patchelf, ripgrep), " +
+        "`bash /root/.arin/rebuild-sign.sh <decoded dir|apk|aab|apks> [out.apk]` (self-healing rebuild + sign), and " +
+        "`arin-verify-apk <apk>` (ZIP/manifest/DEX/16KB ELF/signature check). Use these built-in tools directly."
 
     /** Script (inside Linux) that installs what REA needs to analyse APKs. */
     const val ANDROID_TOOLS_SCRIPT = "/root/.arin/setup-android-tools.sh"
@@ -297,101 +307,30 @@ object Linux {
      *
      * For CHANGING an app and getting an installable APK back, two more pure-Java tools go in:
      * APKEditor (decompiles AND rebuilds with no arm64 aapt2 needed) and uber-apk-signer (zipalign + sign).
-     * A signing key is generated once. [rebuildSignScript] (written to [REBUILD_SIGN_SCRIPT]) ties them together.
+     * A signing key is generated once. [writeRebuildHelper] (writes [REBUILD_SIGN_SCRIPT]) ties them together.
      */
-    private val androidToolsScript = listOf(
-        "#!/bin/bash",
-        "# Installs JDK 21, JADX (headless MCP 0.7.1), apktool, APKEditor and uber-apk-signer for REA's Android tools.",
-        "set -e",
-        "export DEBIAN_FRONTEND=noninteractive",
-        "fetch(){ if command -v arin-fetch >/dev/null 2>&1; then arin-fetch \"\$@\"; else curl -fL --retry 5 -sS -o \"\$2\" \"\$1\"; fi; }",
-        "if ! command -v javac >/dev/null 2>&1; then",
-        "  apt-get update",
-        "  apt-get install -y --no-install-recommends openjdk-21-jdk-headless",
-        "fi",
-        "mkdir -p /opt/rea-android",
-        "cd /opt/rea-android",
-        "JADX=jadx-headless-mcp-0.7.1-all.jar",
-        "SUM=6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75",
-        "if ! echo \"\$SUM  \$JADX\" | sha256sum -c - >/dev/null 2>&1; then",
-        "  fetch https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/\$JADX \"\$JADX\" JADX",
-        "  echo \"\$SUM  \$JADX\" | sha256sum -c -",
-        "fi",
-        "if [ ! -f apktool.jar ]; then",
-        "  URL=\$(curl -fsSL https://api.github.com/repos/iBotPeaches/Apktool/releases/latest | grep -o 'https://[^\"]*\\.jar' | head -1)",
-        "  [ -n \"\$URL\" ] || { echo \"Couldn't find the apktool download\"; exit 1; }",
-        "  fetch \"\$URL\" apktool.jar apktool",
-        "fi",
-        "printf '#!/bin/sh\\nexec java -jar /opt/rea-android/apktool.jar \"\$@\"\\n' > /usr/local/bin/apktool",
-        "chmod +x /usr/local/bin/apktool",
-        "# APKEditor: pure-Java decompile/rebuild, so rebuilding works on arm64 without aapt2.",
-        "if [ ! -f APKEditor.jar ]; then",
-        "  URL=\$(curl -fsSL https://api.github.com/repos/REAndroid/APKEditor/releases/latest | grep -o 'https://[^\"]*APKEditor-[^\"]*\\.jar' | head -1)",
-        "  [ -n \"\$URL\" ] || { echo \"Couldn't find the APKEditor download\"; exit 1; }",
-        "  fetch \"\$URL\" APKEditor.jar APKEditor",
-        "fi",
-        "printf '#!/bin/sh\\nexec java -jar /opt/rea-android/APKEditor.jar \"\$@\"\\n' > /usr/local/bin/apkeditor",
-        "chmod +x /usr/local/bin/apkeditor",
-        "# uber-apk-signer: pure-Java zipalign + sign.",
-        "if [ ! -f uber-apk-signer.jar ]; then",
-        "  URL=\$(curl -fsSL https://api.github.com/repos/patrickfav/uber-apk-signer/releases/latest | grep -o 'https://[^\"]*uber-apk-signer-[^\"]*\\.jar' | head -1)",
-        "  [ -n \"\$URL\" ] || { echo \"Couldn't find the uber-apk-signer download\"; exit 1; }",
-        "  fetch \"\$URL\" uber-apk-signer.jar uber-apk-signer",
-        "fi",
-        "JH=\$(dirname \"\$(dirname \"\$(readlink -f \"\$(command -v javac)\")\")\")",
-        "mkdir -p /root/.arin",
-        "# One signing key, reused so each rebuild installs over the previous one.",
-        "KS=/root/.arin/arin-rebuild.keystore",
-        "if [ ! -f \"\$KS\" ]; then",
-        "  keytool -genkeypair -v -keystore \"\$KS\" -storepass arinrebuild -keypass arinrebuild -alias arin -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Arin, OU=Arin, O=Arin, L=Arin, ST=Arin, C=IN'",
-        "fi",
-        "{ echo \"REA_JADX_MCP_JAR=/opt/rea-android/\$JADX\"; echo \"JAVA_HOME=\$JH\"; echo \"REA_APKTOOL_COMMAND=/usr/local/bin/apktool\"; echo \"REA_APKEDITOR_COMMAND=/usr/local/bin/apkeditor\"; echo COLUMNS=120; echo LINES=40; } > /root/.arin/rea.env",
-        "java -version 2>&1 | head -1",
-        "apktool --version 2>/dev/null | head -1",
-        "echo \"Android tools ready: \$JADX, apktool, APKEditor, uber-apk-signer, JAVA_HOME=\$JH\"",
-        "# REA must restart to pick up the new settings; Arin starts it again on the next tool call.",
-        "pkill -f mcp-bridge.mjs || true",
-    ).joinToString("\n", postfix = "\n")
+    private fun androidToolsScript(context: Context): String =
+        context.assets.open("android-tools-setup.sh").bufferedReader().use { it.readText() }
 
     /** Helper (inside Linux) that rebuilds a decoded APKEditor project and signs it. */
     const val REBUILD_SIGN_SCRIPT = "/root/.arin/rebuild-sign.sh"
 
     /**
-     * Rebuilds a decoded APKEditor project (a folder) into an APK and signs it, or just signs an APK that is
-     * already built. Prints the path of the finished, installable APK on its last line.
-     * Usage: bash rebuild-sign.sh <decoded-dir|apk> [out.apk]
+     * Writes the rebuild + sign helper (assets/rebuild-sign.sh) into Linux. Called by every install AND before every
+     * rebuild, so a fix to the helper reaches phones that already have the tools — no reinstall needed.
+     * Usage: bash rebuild-sign.sh <decoded-dir|apk|apks|xapk|apkm|aab> [out.apk]  (prints the finished APK path last)
      */
-    private val rebuildSignScript = """
-        #!/bin/bash
-        set -e
-        IN=${'$'}{1:?usage: rebuild-sign.sh <decoded-dir|apk> [out.apk]}
-        OUT=${'$'}{2:-/root/files/rebuilt-signed.apk}
-        KS=/root/.arin/arin-rebuild.keystore
-        [ -e "${'$'}IN" ] || { echo "No such path: ${'$'}IN" >&2; exit 1; }
-        [ -f "${'$'}KS" ] || { echo "No signing key yet — install the Android tools first." >&2; exit 1; }
-        work=${'$'}(mktemp -d)
-        if [ -d "${'$'}IN" ]; then
-          built="${'$'}work/rebuilt.apk"
-          echo "Rebuilding ${'$'}IN with APKEditor…" >&2
-          java -jar /opt/rea-android/APKEditor.jar b -f -i "${'$'}IN" -o "${'$'}built" >&2
-        else
-          built="${'$'}IN"
-        fi
-        echo "Signing…" >&2
-        java -jar /opt/rea-android/uber-apk-signer.jar --allowResign -a "${'$'}built" --ks "${'$'}KS" --ksAlias arin --ksPass arinrebuild --ksKeyPass arinrebuild --out "${'$'}work" >&2
-        signed=${'$'}(ls "${'$'}work"/*-signed*.apk 2>/dev/null | head -1)
-        [ -n "${'$'}signed" ] || { echo "Signing produced no APK." >&2; exit 1; }
-        mkdir -p "${'$'}(dirname "${'$'}OUT")"
-        cp "${'$'}signed" "${'$'}OUT"
-        echo "${'$'}OUT"
-    """.trimIndent() + "\n"
+    fun writeRebuildHelper(context: Context) {
+        File(rootfs(context), "root/.arin").mkdirs()
+        val text = context.assets.open("rebuild-sign.sh").bufferedReader().use { it.readText() }
+        File(rootfs(context), "root/.arin/rebuild-sign.sh").writeText(text)
+    }
 
     /** Installs JDK, JADX, apktool, APKEditor and uber-apk-signer, and writes the rebuild helper. */
     suspend fun installAndroidTools(context: Context, log: (String) -> Unit): Termux.Result {
         log("Installing REA's Android tools (JDK 21, JADX, apktool, APKEditor, signer)…")
         configure(context)
-        File(rootfs(context), "root/.arin").mkdirs()
-        File(rootfs(context), "root/.arin/rebuild-sign.sh").writeText(rebuildSignScript)
+        writeRebuildHelper(context)
         return run(context, DPKG_REPAIR + "bash $ANDROID_TOOLS_SCRIPT", timeoutMs = 30 * 60_000L, onOutput = log)
     }
 
@@ -571,7 +510,7 @@ object Linux {
         )
         File(root, "root/.npmrc").takeIf { !it.exists() }?.writeText("fund=false\naudit=false\nupdate-notifier=false\n")
         File(root, "root/.arin").mkdirs()
-        File(root, ANDROID_TOOLS_SCRIPT.removePrefix("/")).writeText(androidToolsScript)
+        File(root, ANDROID_TOOLS_SCRIPT.removePrefix("/")).writeText(androidToolsScript(context))
         File(root, "root/files").mkdirs()
         File(root, "root/.arin").mkdirs()
         File(root, "tmp").mkdirs()
@@ -810,11 +749,18 @@ object Shell {
                 "If an REA Android/APK tool says JADX, a JDK or apktool is missing, run: bash ${Linux.ANDROID_TOOLS_SCRIPT} " +
                 "(then call the tool again; REA restarts automatically). Other APK tools you can install yourself: " +
                 "pip install androguard, or use unzip/apktool on files in /root/files. " +
-                "To CHANGE an app and produce an installable APK: decode it for editing with apkeditor d -i <app.apk> -o " +
-                "/root/files/rea/<name>, edit the smali/resources under that folder, then run bash ${Linux.REBUILD_SIGN_SCRIPT} " +
-                "/root/files/rea/<name> — it rebuilds (APKEditor, no aapt2 needed) and signs (uber-apk-signer), printing the " +
-                "finished signed APK path on its last line. The person can install that APK from the Rebuild & install button, " +
-                "or you can tell them the path. Re-signed APKs install as a separate app; they can't update a Play-signed install."
+                "To CHANGE any app and produce an installable APK: decode it for editing with apkeditor d -f -i <app.apk> -o " +
+                "/root/files/rea/<name> (-f lets you decode again over an old folder; split bundles .apks/.xapk/.apkm: first " +
+                "apkeditor m -i <bundle> -o /root/files/<name>.apk), edit the smali/resources under that folder (sed, python or the " +
+                "write/edit tools all work), then run bash ${Linux.REBUILD_SIGN_SCRIPT} /root/files/rea/<name> — it rebuilds " +
+                "(APKEditor, no aapt2 needed; a folder made by apktool d is rebuilt with apktool) and signs (uber-apk-signer), printing the " +
+                "finished signed APK path on its last line. Run it again after every fix; a changed file or a different command " +
+                "lets a failed rebuild run again. The person can install that APK from the Rebuild & install button, " +
+                "or you can tell them the path. Arin saves every signed APK to the phone's Download folder by itself " +
+                "(<app_name>_<YYYYMMDD_HHMMSS>.apk) before anything installs it; adb pair / connect / install get at most " +
+                "${AdbGuard.MAX_TRIES} failed tries per task — after that, stop and tell the person to install it from " +
+                "Downloads by hand. Re-signed APKs carry Arin's key, so if the original app is installed it must be " +
+                "uninstalled first (an APK signed by someone else's key can't be updated in place)."
         } else {
             "Termux on Android (${System.getProperty("os.arch")}, no root), home ~ = ${Termux.HOME}. Install packages with pkg install -y."
         }

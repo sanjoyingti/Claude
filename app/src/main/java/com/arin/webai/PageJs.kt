@@ -3,6 +3,7 @@ package com.arin.webai
 import android.webkit.WebView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
@@ -21,13 +22,20 @@ object PageJs {
         }
     """
 
-    suspend fun eval(w: WebView, js: String): String = suspendCancellableCoroutine { c ->
-        w.evaluateJavascript(js) { r -> if (c.isActive) c.resume(r?.trim('"') ?: "") }
-    }
+    /** Runs [js] on the page; "" if the page is gone or doesn't answer within 20 s (a closed page never answers). */
+    suspend fun eval(w: WebView, js: String): String = withTimeoutOrNull(20_000) {
+        suspendCancellableCoroutine { c ->
+            runCatching { w.evaluateJavascript(js) { r -> if (c.isActive) c.resume(r?.trim('"') ?: "") } }
+                .onFailure { if (c.isActive) c.resume("") }
+        }
+    } ?: ""
 
     /**
-     * Gives the file to the page: (1) the site's own upload field, else (2) pasted — or dropped — into the chat box.
-     * Returns "input", "pasted", "dropped", or "ignored"/"nobox"/"error:…" when the site took no file.
+     * Gives the file to the page: (1) the site's own upload field (found anywhere on the page), else (2) pasted — or
+     * dropped — into the chat box the owner tapped (focused) just before attaching — never a guess at which box.
+     * Returns "input", "pasted", "dropped", "mismatch" (an upload field exists but won't take this file type),
+     * "needsfocus" (there's a chat box on the page, but the owner didn't tap it first), "nobox" (no chat box at
+     * all), "ignored", or "error:…".
      */
     suspend fun giveFile(w: WebView, bytes: ByteArray, name: String, mime: String): String {
         eval(w, "window.__arinFile=[];'ok'")
@@ -54,7 +62,17 @@ object PageJs {
                 inp.dispatchEvent(new Event('input',{bubbles:true})); inp.dispatchEvent(new Event('change',{bubbles:true}));
                 return 'input';
               }
-              var box = __arinTarget(); if (!box) return inputs.length ? 'mismatch' : 'nobox';
+              if (inputs.length) return 'mismatch';
+              // No native upload field: the file can only go into the chat box the owner tapped — never a guess at
+              // which box on the page is the right one.
+              var box = document.activeElement;
+              function visible(e){ var r=e.getBoundingClientRect(); return r.width>0 && r.height>0 && !e.disabled && !e.readOnly; }
+              function okBox(e){ return e && (e.isContentEditable || e.tagName==='TEXTAREA' || e.getAttribute('role')==='textbox' ||
+                (e.tagName==='INPUT' && /^(text|search)?$/i.test(e.type||''))) && visible(e); }
+              if (!okBox(box)) {
+                var anyBox = document.querySelector('textarea,[contenteditable=""],[contenteditable="true"],[role="textbox"]');
+                return anyBox ? 'needsfocus' : 'nobox';
+              }
               box.focus();
               var p = new ClipboardEvent('paste', {clipboardData: dt(), bubbles:true, cancelable:true});
               box.dispatchEvent(p); if (p.defaultPrevented) return 'pasted';
@@ -113,6 +131,34 @@ object PageJs {
     suspend fun previewCount(w: WebView): Int =
         eval(w, "String(document.querySelectorAll('img[src^=\"blob:\"],img[src^=\"data:\"]').length)").toIntOrNull() ?: 0
 
+    /** Something on the page the owner can save: a file link, a picture, or a code block from the chat. */
+    data class Found(val kind: String, val url: String, val index: Int, val lang: String, val label: String)
+
+    /** Looks through the page (newest first) for files, pictures and code blocks the chat has put there. */
+    suspend fun findDownloads(w: WebView): List<Found> {
+        val raw = eval(w, """
+            (function(){ var out=[]; window.__arinCode=[]; var seen={};
+              function add(o){ var k=o.kind+'|'+(o.url||o.i); if(seen[k]) return; seen[k]=1; out.push(o); }
+              var ext=/\.(pdf|zip|rar|7z|tar|gz|docx?|xlsx?|pptx?|csv|txt|md|json|xml|html?|apk|mp3|wav|mp4|webm|mov|png|jpe?g|gif|webp|svg|py|js|ts|kt|java|c|cpp|sh|ipynb)(\?|#|${'$'})/i;
+              Array.from(document.querySelectorAll('a[href]')).forEach(function(a){ var h=a.href; if(!h || h.indexOf('javascript:')===0) return;
+                if(a.hasAttribute('download') || ext.test(h.split('#')[0])) add({kind:'file', url:h, label:(a.getAttribute('download')||a.innerText||h).trim().slice(0,80)}); });
+              Array.from(document.images).forEach(function(im){ var s=im.currentSrc||im.src; if(!s) return;
+                if((im.naturalWidth||0)<150||(im.naturalHeight||0)<150) return; add({kind:'image', url:s, label:'Picture '+im.naturalWidth+'x'+im.naturalHeight}); });
+              Array.from(document.querySelectorAll('pre')).forEach(function(p){ var t=p.innerText||''; if(t.trim().length<20) return;
+                var c=p.querySelector('code'); var m=((c&&c.className)||'').match(/language-([\w+#-]+)/);
+                window.__arinCode.push(t); add({kind:'code', i:window.__arinCode.length-1, lang:m?m[1]:'', label:t.trim().split('\n')[0].slice(0,60)}); });
+              return JSON.stringify(out.reverse().slice(0,60)); })()
+        """.trimIndent())
+        return runCatching {
+            val a = org.json.JSONArray(unescape(raw))
+            List(a.length()) { val o = a.getJSONObject(it)
+                Found(o.getString("kind"), o.optString("url"), o.optInt("i", -1), o.optString("lang"), o.optString("label")) }
+        }.getOrDefault(emptyList())
+    }
+
+    /** The text of the code block [i] found by [findDownloads]. */
+    suspend fun codeText(w: WebView, i: Int): String = unescape(eval(w, "String((window.__arinCode||[])[$i]||'')"))
+
     /** Outlines the site's send button so the owner finds it at once. "ok" or "none". */
     suspend fun highlightSend(w: WebView): String = eval(w, TARGET + """
         (function(){ try {
@@ -132,6 +178,64 @@ object PageJs {
           return String(v||'').replace(/\s+/g,' ').indexOf(s) >= 0 ? 'yes' : 'no'; })(${WebAiText.jsString(snippet)})
     """.trimIndent()) == "yes"
 
+    /**
+     * web-ask in the background: sends what's in the chat box — [way] "button" clicks the site's send button (the one in
+     * the box's form, else the nearest to the box), "enter" presses Enter in the box. "ok" or "none".
+     */
+    suspend fun send(w: WebView, way: String): String = eval(w, TARGET + """
+        (function(way){ try {
+          var box = __arinTarget(); if (!box) return 'none';
+          if (way === 'enter') {
+            box.focus();
+            ['keydown','keypress','keyup'].forEach(function(t){
+              box.dispatchEvent(new KeyboardEvent(t, {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true, cancelable:true}));
+            });
+            return 'ok';
+          }
+          function label(b){ return ((b.getAttribute('aria-label')||'') + ' ' + (b.getAttribute('title')||'') + ' ' +
+            (b.getAttribute('data-testid')||'') + ' ' + (b.id||'') + ' ' + (typeof b.className === 'string' ? b.className : '') + ' ' +
+            (b.type||'') + ' ' + (b.innerText||'') + ' ' + (b.value||'')).toLowerCase(); }
+          var all = Array.from(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(function(b){
+            var r = b.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+          });
+          var form = box.closest ? box.closest('form') : null;
+          var c = all.filter(function(b){ return /send|submit|arrow-up/.test(label(b)) || (form && form.contains(b) && b.type === 'submit'); });
+          if (!c.length) { if (form && form.requestSubmit) { form.requestSubmit(); return 'ok'; } return 'none'; }
+          var br = box.getBoundingClientRect(), bx = br.left + br.width / 2, by = br.top + br.height / 2;
+          c.sort(function(a, b){
+            var inA = form && form.contains(a) ? 0 : 1, inB = form && form.contains(b) ? 0 : 1; if (inA !== inB) return inA - inB;
+            var ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+            return Math.hypot(ra.left - bx, ra.top - by) - Math.hypot(rb.left - bx, rb.top - by);
+          });
+          c[0].click(); return 'ok';
+        } catch(e) { return 'none'; } })(${WebAiText.jsString(way)})
+    """.trimIndent())
+
+    /** Starts a new conversation on the site (its "New chat" button or link). "ok", or "none" when it has none. */
+    suspend fun newChat(w: WebView): String = eval(w, """
+        (function(){ try {
+          var c = Array.from(document.querySelectorAll('a,button,[role=button]')).filter(function(b){
+            var r = b.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0)) return false;
+            var t = ((b.getAttribute('aria-label')||'') + ' | ' + (b.getAttribute('title')||'') + ' | ' + (b.innerText||'')).toLowerCase().replace(/\s+/g,' ');
+            return /\bnew (chat|conversation|thread)\b/.test(t);
+          });
+          if (!c.length) return 'none'; c[0].click(); return 'ok';
+        } catch(e) { return 'none'; } })()
+    """.trimIndent())
+
+    /** Whether the site is still writing (it shows a "stop" button while it answers). */
+    suspend fun generating(w: WebView): Boolean = eval(w, """
+        (function(){ try { return Array.from(document.querySelectorAll('button,[role=button]')).some(function(b){
+          var r = b.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0)) return false;
+          var t = ((b.getAttribute('aria-label')||'') + ' ' + (b.getAttribute('title')||'') + ' ' + (b.getAttribute('data-testid')||'') + ' ' + (b.innerText||'')).toLowerCase();
+          return /stop (generating|response|streaming)|^\s*stop\s*${'$'}|stop-button|cancel generation/.test(t.trim());
+        }) ? 'yes' : 'no'; } catch(e) { return 'no'; } })()
+    """.trimIndent()) == "yes"
+
+    /** All the text the page shows. */
+    suspend fun pageText(w: WebView): String = unescape(eval(w, "String(document.body ? document.body.innerText : '')"))
+
     /** How much text the page shows (it grows while the site writes its answer). */
     suspend fun textLength(w: WebView): Int = eval(w, "String(document.body ? document.body.innerText.length : 0)").toIntOrNull() ?: 0
 
@@ -142,10 +246,14 @@ object PageJs {
     suspend fun answerAfter(w: WebView, snippet: String): String {
         val raw = eval(w, """
             (function(s){ try {
-              var sel = String(window.getSelection ? window.getSelection() : '').trim(); if (sel.length > 20) return sel.slice(0, 20000);
-              var t = document.body.innerText.replace(/[ \t]+/g,' '); var flat = t.replace(/\s+/g,' ');
+              var sel = String(window.getSelection ? window.getSelection() : '').trim(); if (sel.length > 20) return sel;
+              // Found on a whitespace-flattened copy, returned from the page's own text: whole, with its line breaks
+              // (code and smali keep their lines), never cut off.
+              var t = document.body.innerText; var flat = '', map = [], sp = false;
+              for (var k = 0; k < t.length; k++) { var ch = t[k];
+                if (/\s/.test(ch)) { if (!sp) { flat += ' '; map.push(k); } sp = true; } else { flat += ch; map.push(k); sp = false; } }
               var i = flat.lastIndexOf(s); if (i < 0) return '';
-              return flat.slice(i + s.length).trim().slice(0, 20000);
+              var e = i + s.length; return t.slice(e < map.length ? map[e] : t.length).trim();
             } catch(e) { return ''; } })(${WebAiText.jsString(snippet)})
         """.trimIndent())
         return unescape(raw)

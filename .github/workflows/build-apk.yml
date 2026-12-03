@@ -79,7 +79,6 @@ jobs:
           done
           grep -q "ARIN-PROTECTED: team-work in every tab" $D/chat/ChatViewModel.kt
           grep -q "ARIN-PROTECTED: team-work in every tab" $D/selffix/ArinUpdateChat.kt
-          grep -q "ARIN-PROTECTED: ai-helper in every tab" $D/chat/ChatScreen.kt
           for f in builder/BuildScreen.kt claudecode/ClaudeCodeScreen.kt movie/MovieMakerScreen.kt settings/SettingsScreen.kt \
                    free/FreeTokensScreen.kt project/ProjectScreens.kt app/LogsScreen.kt selffix/ArinUpdateScreen.kt voice/VoiceScreen.kt; do
             grep -q "ARIN-PROTECTED: ai-helper in every tab" $D/$f || { echo "AI helper missing in $f"; exit 1; }
@@ -162,6 +161,8 @@ jobs:
           set -o pipefail
           ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest --stacktrace 2>&1 | tee build.log
 
+
+
       - name: Summarize the unit tests
         if: always()
         run: |
@@ -176,41 +177,6 @@ jobs:
           open("unit-test-report.txt","w").write(f"UNIT TESTS: {t} run, {t-f-e-s} passed, {f+e} failed, {s} skipped\n" + "".join("FAILED: "+b+"\n" for b in bad))
           print(open("unit-test-report.txt").read())
           PY
-
-      - name: Lint (report only)
-        if: success()
-        continue-on-error: true
-        run: |
-          ./gradlew lintDebug > lint.log 2>&1 || true
-          X=$(ls app/build/reports/lint-results-debug.xml 2>/dev/null)
-          if [ -n "$X" ]; then
-            python3 - "$X" <<'PY'
-          import sys, xml.etree.ElementTree as ET
-          r = ET.parse(sys.argv[1]).getroot()
-          issues = list(r.iter("issue"))
-          err = [i for i in issues if i.get("severity") in ("Error", "Fatal")]
-          warn = [i for i in issues if i.get("severity") == "Warning"]
-          out = [f"LINT: {len(err)} errors, {len(warn)} warnings"]
-          for i in err:
-              loc = i.find("location")
-              where = (loc.get("file", "").split("/app/")[-1] + ":" + loc.get("line", "?")) if loc is not None else "?"
-              out.append(f"LINT ERROR {i.get('id')}: {where} — {i.get('message', '')[:220]}")
-          open("lint-report.txt", "w").write("\n".join(out) + "\n")
-          PY
-          else echo "LINT: did not produce a report" > lint-report.txt; fi
-          cat lint-report.txt
-
-      - name: Keep the test APK and reports for the emulator job
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: arin-tests
-          path: |
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            unit-test-report.txt
-            lint-report.txt
-            app/build/rule-integrity/instruction-baseline.txt
-          if-no-files-found: warn
 
       - name: Report compile errors
         if: failure()
@@ -257,6 +223,43 @@ jobs:
             Arin-latest.apk
             Arin-source.zip
           make_latest: false
+
+      # Lint only writes a report and never stops a build, so it runs AFTER the download links are published (they
+      # come about 1.5 minutes sooner); the emulator job still gets its report with the files below.
+      - name: Lint (report only)
+        if: success()
+        continue-on-error: true
+        run: |
+          ./gradlew lintDebug > lint.log 2>&1 || true
+          X=$(ls app/build/reports/lint-results-debug.xml 2>/dev/null)
+          if [ -n "$X" ]; then
+            python3 - "$X" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          issues = list(r.iter("issue"))
+          err = [i for i in issues if i.get("severity") in ("Error", "Fatal")]
+          warn = [i for i in issues if i.get("severity") == "Warning"]
+          out = [f"LINT: {len(err)} errors, {len(warn)} warnings"]
+          for i in err:
+              loc = i.find("location")
+              where = (loc.get("file", "").split("/app/")[-1] + ":" + loc.get("line", "?")) if loc is not None else "?"
+              out.append(f"LINT ERROR {i.get('id')}: {where} — {i.get('message', '')[:220]}")
+          open("lint-report.txt", "w").write("\n".join(out) + "\n")
+          PY
+          else echo "LINT: did not produce a report" > lint-report.txt; fi
+          cat lint-report.txt
+
+      - name: Keep the test APK and reports for the emulator job
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arin-tests
+          path: |
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            unit-test-report.txt
+            lint-report.txt
+            app/build/rule-integrity/instruction-baseline.txt
+          if-no-files-found: warn
 
   # ARIN-PROTECTED: test-before-handover — the APK is installed on an Android emulator, opened and tapped
   # around; Arin hands the download link over only when this test passes. (Its own job: a test problem

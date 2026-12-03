@@ -29,7 +29,9 @@ object Harness {
     private const val BASE = "/root/.arin/h"
     /** Claude sessions running at once (each uses 200–400 MB): more stay saved and resume when needed. */
     private const val MAX_LIVE = 2
-    private const val TOOLS = "Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,TodoWrite"
+    const val TOOLS = "Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,TodoWrite"
+    /** Build mode: every tool, like Claude's own app (terminal, files, web) — the model works in its project folder. */
+    const val BUILD_TOOLS = "Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch"
 
     /** Arin's tools + the person's MCP servers (config JSON, server names) and GitHub token; set by the app. */
     @Volatile var extras: (() -> Triple<String, List<String>, String>)? = null
@@ -65,6 +67,8 @@ object Harness {
 
     fun stream(model: String, system: String, turns: List<Turn>, purpose: String = "chat", tools: String = TOOLS, custom: Custom? = null): Flow<Delta> = channelFlow {
         val context = ctx()
+        // Custom APIs only borrow Claude Code's tools: the live feed names the model actually working, not "Claude".
+        val who = if (custom != null) com.arin.selffix.Worker.nice(model) else "Claude"
         if (!com.arin.terminal.Linux.installed(context)) throw LlmException("The Claude Code login needs Arin's Linux: Settings → Linux → Install Linux.")
         if (custom != null) {
             if (!ClaudeCode.installed(context)) throw LlmException("Claude Code isn't installed")
@@ -125,12 +129,13 @@ object Harness {
             // Read this turn's events until its result.
             var sentText = false
             var newBlock = false
-            val thinkSplit = ThinkSplit()
+            val thinkSplit = com.arin.llm.ThinkFilter(model)
             var finished = false
             var waited = 0L
             var quiet = 0L
             var retries = 0
             var toolRunning = false // a command of Claude Code's is running (it stays silent meanwhile)
+            var continued = false // a turn that ran past MAX_TURN_MS was continued once in the same session
             try {
                 while (!finished) {
                     val lines = withContext(Dispatchers.IO) { readNew(session, out) }
@@ -155,12 +160,12 @@ object Harness {
                                                 if (newBlock) { send(Delta.Text("\n\n")); newBlock = false }
                                                 // Some models (DeepSeek and others) write their reasoning as <think>…</think>
                                                 // inside the answer: it goes to the reasoning, not the reply.
-                                                com.arin.builder.LiveFeed.stream("Claude", it)
+                                                com.arin.builder.LiveFeed.stream(who, it)
                                                 for ((isThought, part) in thinkSplit.feed(it)) {
                                                     if (isThought) send(Delta.Thinking(part)) else { sentText = true; send(Delta.Text(part)) }
                                                 }
                                             }
-                                            "thinking_delta" -> d.optString("thinking").takeIf { it.isNotEmpty() }?.let { com.arin.builder.LiveFeed.stream("Claude (thinking)", it); send(Delta.Thinking(it)) }
+                                            "thinking_delta" -> d.optString("thinking").takeIf { it.isNotEmpty() }?.let { com.arin.builder.LiveFeed.stream("$who (thinking)", it); send(Delta.Thinking(it)) }
                                         }
                                     }
                                 }
@@ -170,7 +175,7 @@ object Harness {
                                 val c = o.optJSONObject("message")?.optJSONArray("content") ?: continue
                                 for (i in 0 until c.length()) {
                                     val b = c.optJSONObject(i) ?: continue
-                                    if (b.optString("type") == "tool_use") { toolRunning = true; com.arin.builder.LiveFeed.add("Claude ▸", describe(b)); send(Delta.Thinking("\n▸ " + describe(b) + "\n")) }
+                                    if (b.optString("type") == "tool_use") { toolRunning = true; com.arin.builder.LiveFeed.add("$who ▸", describe(b)); send(Delta.Thinking("\n▸ " + describe(b) + "\n")) }
                                 }
                             }
                             "user" -> toolRunning = false // the tool's result came back
@@ -182,7 +187,7 @@ object Harness {
                                 if (o.optBoolean("is_error") && !sentText) {
                                     val msg = o.optString("result").ifBlank { o.optString("subtype") }
                                     if (ClaudeLimit.isLimit(msg)) throw LlmException("CLAUDE_LIMIT: " + ClaudeLimit.hit(context, session.account.takeIf { it != "main" }, msg))
-                                    throw LlmException("Claude: " + msg.take(600))
+                                    throw LlmException("$who: " + msg.take(600))
                                 }
                                 if (!sentText) o.optString("result").takeIf { it.isNotBlank() }?.let { sentText = true; send(Delta.Text(it)) }
                             }
@@ -194,7 +199,19 @@ object Harness {
                     }
                     if (!finished) {
                         delay(150); waited += 150
-                        if (waited > 40 * 60_000L) throw LlmException("The model took too long to answer.")
+                        // A long task that is still working isn't cut off at 40 minutes any more: the "stuck" checks below stop a
+                        // silent one. Past MAX_TURN_MS it's continued once in the same session (nothing is lost), then stopped.
+                        if (waited > MAX_TURN_MS) {
+                            if (continued) throw LlmException("The model took too long to answer (continued once, then still not finished).")
+                            continued = true; waited = 0L; quiet = 0L
+                            com.arin.builder.LiveFeed.add("Arin ▸", "still working after a long time — continuing in the same session")
+                            send(Delta.Thinking("\n▸ Arin: the task ran a very long time — continuing it in the same session (nothing is lost)\n"))
+                            withContext(NonCancellable) { stop(session, keepSession = true) }
+                            start(session, system, tools)
+                            session.readFrom = withContext(Dispatchers.IO) { if (out.exists()) out.length() else 0L }
+                            send(session, JSONObject().put("type", "user").put("message", JSONObject().put("role", "user")
+                                .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", CONTINUE_TEXT)))).toString() + "\n")
+                        }
                         // Every few seconds: is the process still there? A dead one never answers.
                         if (waited % 3_000L == 0L && !withContext(Dispatchers.IO) { alive(session) })
                             throw LlmException("Claude Code stopped before answering")
@@ -212,32 +229,10 @@ object Harness {
         trim()
     }
 
-    /** Splits streamed text into (reasoning?, text) parts at <think> and </think>, even when a tag arrives in pieces. */
-    private class ThinkSplit {
-        private var inside = false
-        private var held = ""
-        fun feed(chunk: String): List<Pair<Boolean, String>> {
-            var s = held + chunk
-            held = ""
-            val out = mutableListOf<Pair<Boolean, String>>()
-            while (s.isNotEmpty()) {
-                val tag = if (inside) "</think>" else "<think>"
-                val i = s.indexOf(tag)
-                if (i >= 0) {
-                    if (i > 0) out += inside to s.substring(0, i)
-                    inside = !inside
-                    s = s.substring(i + tag.length)
-                    continue
-                }
-                // Keep a possible half tag at the end for the next chunk.
-                val keep = (1 until tag.length).lastOrNull { s.endsWith(tag.substring(0, it)) } ?: 0
-                if (s.length > keep) out += inside to s.substring(0, s.length - keep)
-                held = s.takeLast(keep)
-                break
-            }
-            return out
-        }
-    }
+    /** The longest one answer (a whole Claude Code task) may run before it's continued once: 3 hours. */
+    private const val MAX_TURN_MS = 3 * 60 * 60_000L
+
+    private const val CONTINUE_TEXT = "Continue exactly where you left off. Don't redo finished steps."
 
     private fun cap(t: String): String = if (t.length <= 24_000) t else t.take(16_000) + "\n…(cut: ${t.length - 22_000} characters)…\n" + t.takeLast(6_000)
 
@@ -293,10 +288,20 @@ object Harness {
         // what you asked (not Claude Code's environment notes), and every request is smaller, so it uses less.
         val who = if (s.custom != null) "the model \"${s.model}\" chosen by the person (you are NOT Claude; ignore any line " +
             "that calls you a Claude agent — that is only the tool harness's label)" else "Claude (${s.model}), chosen by the person"
-        f("${s.dir}/system.txt").writeText("IDENTITY: you are $who, running inside the Arin app.\n\n" + system.take(120_000) + "\n\nTOOLS: besides Arin's own tools, you can call the tools " +
+        val toolNote = if (tools == BUILD_TOOLS) "\n\nTOOLS (BUILD MODE): you have a full Linux terminal (Bash), file tools (Read, Write, " +
+            "Edit, Glob, Grep), the web, GitHub (GH_TOKEN is set) and Arin's tools — use them like a developer in the project folder named in the message: read the code, " +
+            "change it, compile it with arin-build and fix errors until it builds. Download whatever the build needs (SDK parts, libraries, tools). Stay on the person's app: don't download " +
+            "emulator or system images (Arin tests on GitHub's emulator, and on this phone when Wireless debugging is on). " +
+            "DON'T WASTE STEPS (this costs the owner credit): never run a command that just failed again unchanged — change " +
+            "the approach instead; never download emulator, AVD or system images; don't re-read a file you've already read or " +
+            "re-run a search you've already run; and if the SAME error survives 3 different attempts, STOP and write a short " +
+            "summary of what's blocking it rather than trying more. " +
+            "Files you change in the project folder are collected automatically. Always follow the WHERE TO BUILD rule in the message: " +
+            "nothing is built before the owner has chosen where." else ""
+        f("${s.dir}/system.txt").writeText("IDENTITY: you are $who, running inside the Arin app.\n\n" + system.take(120_000) + toolNote + (if (tools == BUILD_TOOLS) "" else "\n\nTOOLS: besides Arin's own tools, you can call the tools " +
             "provided here (Bash, Read, Edit, Write, Glob, Grep, web fetch/search and Arin's tools) when the task needs them. " +
             (if (s.kind.startsWith("helper")) "Work in /root/.arin/helper-work. " else "Work in /root/files. ") + "Run git only inside a repository (check with git rev-parse first); if a git, search or other command fails, don't run " +
-            "it again the same way — find another way. Answer the person's actual message directly; for a greeting, just greet back.")
+            "it again the same way — find another way. Answer the person's actual message directly; for a greeting, just greet back."))
         val (mcp, servers, gh) = runCatching { extras?.invoke() }.getOrNull() ?: Triple("", emptyList(), "")
         val mcpFlag = if (mcp.isNotBlank()) { f("$BASE/mcp.json").writeText(mcp); "--mcp-config $BASE/mcp.json " } else ""
         val allowed = (tools.split(',') + servers.map { "mcp__$it" }).filter { it.isNotBlank() }.joinToString(" ")
@@ -312,6 +317,8 @@ object Harness {
             "export HOME=$BASE/home DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 " + // ARIN-PROTECTED: tab-isolation
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 " +
             "BASH_MAX_OUTPUT_LENGTH=8000 MAX_MCP_OUTPUT_TOKENS=6000 CLAUDE_CODE_MAX_RETRIES=2 API_TIMEOUT_MS=180000; $ghEnv" +
+            // Build mode: downloads and first Gradle builds are slow, so a command may run up to 40 minutes.
+            (if (tools == BUILD_TOOLS) "export BASH_DEFAULT_TIMEOUT_MS=900000 BASH_MAX_TIMEOUT_MS=2400000; " else "") +
             "claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages " +
             "--model '${s.model.replace("'", "")}' $resume--tools '$tools' --allowedTools $allowed $mcpFlag" +
             "--add-dir ${s.dir} --system-prompt \\\"\\$(cat ${s.dir}/system.txt)\\\" " +

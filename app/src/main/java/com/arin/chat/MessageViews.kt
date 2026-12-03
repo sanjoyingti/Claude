@@ -156,6 +156,8 @@ fun ArinMessage(
                     }
                 }
             }
+            // Every signed APK gets its card: Save to Phone (Downloads), the exact saved file name, Install APK.
+            if (message.apkPath.isNotBlank()) ApkCard(message.apkPath)
             if (onResume != null || onStartOver != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                     if (onResume != null) androidx.compose.material3.Button(onClick = onResume) { Text("Resume") }

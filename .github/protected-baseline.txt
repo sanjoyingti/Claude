@@ -1,8 +1,10 @@
 ArinApp.kt|rule-integrity|8bbdc2ca65af
 app/AppShell.kt|ai-helper in every tab|c266c4d7718c
 app/LogsScreen.kt|ai-helper in every tab|748384392a0e
+app/ReplyService.kt|safe-service-stop|08a2e64b9780
 builder/BuildAgent.kt|ai-helper during builds|efa61d1c3fb7
 builder/BuildAgent.kt|api-index|173f1d1e1d70
+builder/BuildAgent.kt|ask-where-before-building|ddb9e8e3a0a6
 builder/BuildAgent.kt|batch-fix|d96182aa4ebc
 builder/BuildAgent.kt|before every fix|5d12c9793d1f
 builder/BuildAgent.kt|boss-minimum-credit|26bc53b795ee
@@ -16,6 +18,7 @@ builder/BuildAgent.kt|duplicate-guard|4bc088297403
 builder/BuildAgent.kt|exact-request|e65e056fcab3
 builder/BuildAgent.kt|explain-after-coding|cf5ca1b667ca
 builder/BuildAgent.kt|explain-after-coding|fbc19974179b
+builder/BuildAgent.kt|fix-only-resume|40a42ff75dd5
 builder/BuildAgent.kt|heavy-work-off-the-boss|e593d300d834
 builder/BuildAgent.kt|helper-sees-only-the-boss|ed443e8328a4
 builder/BuildAgent.kt|impact-analysis|0ce0d1653f22
@@ -26,6 +29,7 @@ builder/BuildAgent.kt|notes from earlier attempts|052d400cd754
 builder/BuildAgent.kt|outcome-classes|61d77a4844e6
 builder/BuildAgent.kt|owner-words-only-to-main|6b9c16e4a72c
 builder/BuildAgent.kt|owner-words-only-to-main|c09048528175
+builder/BuildAgent.kt|project-map-in-build|7fb6d60b738c
 builder/BuildAgent.kt|requirement-coverage|e726a2442a1c
 builder/BuildAgent.kt|research the internet before every fix|b421b8031644
 builder/BuildAgent.kt|research the internet before every fix|e80fccfd727a
@@ -51,6 +55,7 @@ builder/BuildAgent.kt|with the|a43c93ab250d
 builder/BuildAgent.kt|worker-mode strict privacy for build errors|085f00db5fde
 builder/BuildAgent.kt|worker-mode|c16358b1e4e5
 builder/BuildAgent.kt|worker-mode|cf7329f9a1ac
+builder/BuildRunner.kt|build-tab-shows-running|ead721f14b7f
 builder/BuildScreen.kt|ai-helper in every tab|62b4b2dfc76d
 builder/BuildScreen.kt|ai-helper in every tab|76ffc868287a
 builder/BuildScreen.kt|ai-helper in every tab|fb3cb00cf887
@@ -59,6 +64,7 @@ builder/BuildScreen.kt|plan-improve-build-where|3c9db7341435
 builder/BuildScreen.kt|task-summary in every tab|b5e7d0ef3fb2
 builder/BuildService.kt|ai-helper during builds|ed0af7615273
 builder/BuildService.kt|ask-before-building|c18d26cb13d6
+builder/BuildService.kt|instant-stop|6c131efec92e
 builder/BuildService.kt|never give up|0c5fe31e18a7
 builder/Compat.kt|tab-isolation|e6532d97fe01
 builder/GitHubClient.kt|github-auth-check|03009b45d93b
@@ -73,13 +79,11 @@ builder/ProjectTemplate.kt|release-gating|97b54935177a
 builder/ProjectTemplate.kt|test-before-handover|a97003b20dac
 builder/ProjectTemplate.kt|test-before-handover|bd41a612cc95
 builder/ProjectTemplate.kt|toolchain-guard|2ac3389c0358
-chat/ChatScreen.kt|ai-helper in every tab|abe8c02d99b9
-chat/ChatScreen.kt|ai-helper in every tab|b6dd9701b788
-chat/ChatScreen.kt|ai-helper in every tab|b7d0c4724b7a
 chat/ChatViewModel.kt|ai-helper|eaa63b3eac9b
 chat/ChatViewModel.kt|apk-toolkit in every tab|070d6b68d8e1
 chat/ChatViewModel.kt|apk-toolkit in every tab|960bd5746b61
 chat/ChatViewModel.kt|apk-toolkit|6aa894d62f29
+chat/ChatViewModel.kt|ask-where-after-coding|b27786ef0c4b
 chat/ChatViewModel.kt|boss-memory|6cd6931f73a9
 chat/ChatViewModel.kt|boss-minimum-credit|b27d49145a28
 chat/ChatViewModel.kt|bounded-retry|00d255d597bf
@@ -88,8 +92,11 @@ chat/ChatViewModel.kt|credit-saver|818b9d96dec9
 chat/ChatViewModel.kt|credit-saver|851b7a41b143
 chat/ChatViewModel.kt|evidence-check|ffa9c8364990
 chat/ChatViewModel.kt|explain-after-coding|8e9079e301b4
+chat/ChatViewModel.kt|full-power-low-credit|bd2b148518f0
+chat/ChatViewModel.kt|github-first|4fd29b9e1ea5
 chat/ChatViewModel.kt|helper-never-takes-over|b13f347d08e3
 chat/ChatViewModel.kt|helper-sees-only-the-boss|a8d875d20fe8
+chat/ChatViewModel.kt|instant-reply-stop|e573007b9d94
 chat/ChatViewModel.kt|model-per-tab|0d91f3a23fdf
 chat/ChatViewModel.kt|never give up|3e50fc805caa
 chat/ChatViewModel.kt|never give up|7ad15f33faf8
@@ -97,6 +104,7 @@ chat/ChatViewModel.kt|never give up|f6c0ea7d9ebd
 chat/ChatViewModel.kt|outcome-classes|9bb1ad34afe3
 chat/ChatViewModel.kt|owner-words-only-to-main|0a62c80eb0e3
 chat/ChatViewModel.kt|per-run-workdir|401952e9e50e
+chat/ChatViewModel.kt|project-map-in-chat|a86781820ee1
 chat/ChatViewModel.kt|refusal-review|c65c208feed4
 chat/ChatViewModel.kt|research first|1fd6c08c4bbf
 chat/ChatViewModel.kt|research-first-error-help|6c0b0738dbab
@@ -104,11 +112,16 @@ chat/ChatViewModel.kt|research-first-error-help|b63ac9227522
 chat/ChatViewModel.kt|research-first-error-help|bc6a01da0912
 chat/ChatViewModel.kt|self-update-only-arin|891e1c587697
 chat/ChatViewModel.kt|smart-thinking|65c24059fc82
-chat/ChatViewModel.kt|tab-isolation|4c4662e440b3
+chat/ChatViewModel.kt|tab-isolation|03dc93a85e4f
 chat/ChatViewModel.kt|tab-isolation|5c376ced6855
 chat/ChatViewModel.kt|tab-isolation|8815e8df9fba
 chat/ChatViewModel.kt|tab-memory|4e9e38d8bbb4
+chat/ChatViewModel.kt|task-summary in every tab|3aa62dae1324
+chat/ChatViewModel.kt|task-summary in every tab|7d5e8b1ef1d1
 chat/ChatViewModel.kt|task-summary in every tab|88afba1b084f
+chat/ChatViewModel.kt|task-summary in every tab|c1eb99342ee4
+chat/ChatViewModel.kt|task-summary in every tab|c9c4ce12d873
+chat/ChatViewModel.kt|task-summary in every tab|de5f3a0de131
 chat/ChatViewModel.kt|team-work in every tab|1d54ff2b9dea
 chat/ChatViewModel.kt|team-work in every tab|7f1ee9d5c3b6
 chat/ChatViewModel.kt|team-work in every tab|b43902888bfd
@@ -128,11 +141,13 @@ claudecode/Harness.kt|git-in-repo|f7a4326dda7c
 claudecode/Harness.kt|helper-sees-only-the-boss|9ea6a49bd9a9
 claudecode/Harness.kt|tab-isolation|a32105bde21a
 free/FreeTokensScreen.kt|ai-helper in every tab|9f806eaf11f4
+llm/Http.kt|no-callback-crash|8b6ee2d965f4
 llm/Llm.kt|boss-minimum-credit|bfb152cb09b5
 llm/Llm.kt|claude-harness for|f6f2275bdccc
 llm/Llm.kt|claude-harness|fdbe35e2f93d
 llm/Llm.kt|credit-saver|c6d2347ae786
 llm/Llm.kt|tab-isolation|a67e1296effe
+llm/Models.kt|keyless-base-url|211f62a35c83
 llm/Prompt.kt|ai-helper|26b71d6e9b60
 llm/Prompt.kt|research-first auto-fix rule for every model|8448bdb73ae4
 llm/Prompt.kt|tab-isolation|c0796fd59313
@@ -188,17 +203,19 @@ selffix/Orchestrator.kt|orchestrator|f752b4f288ab
 selffix/Orchestrator.kt|run-context|1fcaf8c036f9
 selffix/Outcome.kt|outcome-classes|aab0487b7cab
 selffix/ProjectGraph.kt|project-graph|28dec20202b3
+selffix/ProjectGraph.kt|project-map|e33091b2652d
 selffix/RefusalReview.kt|refusal-review|2697e6a05fdc
 selffix/Requirements.kt|requirement-coverage|047d3f8fe280
 selffix/RuleIntegrity.kt|rule-integrity|153cf38d82db
 selffix/SelfUpdateRules.kt|Arin|9433b6f2cd31
 selffix/SelfUpdateRules.kt|files an update may never touch|c770320405ef
 selffix/SelfUpdateRules.kt|self-update-only-arin|4f32a69ea707
-selffix/TabIsolation.kt|tab-isolation|cb9bc99bcdfd
+selffix/TabIsolation.kt|tab-isolation|c834ec8566f1
 selffix/TabScope.kt|strict-tab-scope|e91491b70ae0
 selffix/TaskSummary.kt|ask-before-building|7f02b8954f8a
-selffix/TaskSummary.kt|exact-request|d66a722bcbff
+selffix/TaskSummary.kt|exact-request|613a92ed6789
 selffix/TaskSummary.kt|explain-after-coding|dd1ba5686c5c
+selffix/TaskSummary.kt|one-time-override|e2e6ee854458
 selffix/TaskSummary.kt|orchestration|002aa9864980
 selffix/TaskSummary.kt|task-summary|894da808b6ac
 selffix/TaskSummary.kt|test-before-handover|01baad24ef08
@@ -212,26 +229,15 @@ selffix/Worker.kt|worker-results|6229281fc66b
 settings/ArinFolder.kt|arin-folder|91bdb6683ded
 settings/SettingsScreen.kt|ai-helper in every tab|9f806eaf11f4
 settings/SettingsScreen.kt|terminal-self-test|3743837f5499
+terminal/DeviceTest.kt|phone-test|9b721f630cac
 terminal/Linux.kt|apk-toolkit in every tab|a86a0d6c4809
 terminal/Linux.kt|apk-toolkit|a3f075ae6094
 terminal/Linux.kt|per-run-workdir|df7c998e1ad8
 terminal/Linux.kt|proot-fallback|b1f5b8811f87
+terminal/Linux.kt|tab-process-stop|06d466b357b6
 terminal/RetryGuard.kt|bounded-retry|0c854381189a
 terminal/TerminalSelfTest.kt|terminal-self-test|f880982b7fc3
 voice/VoiceScreen.kt|ai-helper in every tab|fc42063188ae
-builder/BuildAgent.kt|project-map-in-build|7fb6d60b738c
-chat/ChatViewModel.kt|project-map-in-chat|a86781820ee1
-selffix/ProjectGraph.kt|project-map|e33091b2652d
-builder/BuildRunner.kt|build-tab-shows-running|ead721f14b7f
-builder/BuildService.kt|instant-stop|6c131efec92e
-chat/ChatViewModel.kt|ask-where-after-coding|b27786ef0c4b
-chat/ChatViewModel.kt|github-first|4fd29b9e1ea5
-terminal/DeviceTest.kt|phone-test|9b721f630cac
-llm/Models.kt|keyless-base-url|211f62a35c83
-llm/Http.kt|no-callback-crash|8b6ee2d965f4
-chat/ChatViewModel.kt|instant-reply-stop|e573007b9d94
-terminal/Linux.kt|tab-process-stop|06d466b357b6
-app/ReplyService.kt|safe-service-stop|08a2e64b9780
-webai/WebAiScreen.kt|web-ai|f36aef775092
-webai/WebAsk.kt|web-ask|c4edd3a0ddc2
-webai/WebAskSheet.kt|web-ask|58990bebe4c5
+webai/WebAiScreen.kt|web-ai|d6faa514d64b
+webai/WebAsk.kt|web-ask|f92a31ee2bb0
+webai/WebAskSheet.kt|web-ask|002d900ab22d

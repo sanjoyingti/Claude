@@ -29,4 +29,18 @@ class RetryGuard(private val maxSame: Int = 2) {
 
     /** Something changed (a file was written or edited, a package installed): failed commands may be tried again. */
     @Synchronized fun changed() { fails.clear(); lastError.clear() }
+
+    companion object {
+        private val mutating = Regex(
+            """(^|[\s;&|(])(sed\s+-[a-zA-Z]*i|perl\s+-[a-zA-Z]*i|cp|mv|rm|mkdir|touch|patch|tee|truncate|ln|chmod|install|unzip|zip|jar|""" +
+                """apktool|apkeditor|baksmali|smali|d2j-[\w-]+|python3?|node|npm|pip3?|apt-get|apt|git\s+(apply|checkout|restore|reset|pull|merge)|keytool)\b|>>?\s*[^\s&|]"""
+        )
+
+        /**
+         * True for a shell command that can change files (sed -i, cp, mv, python, a redirect, apktool d…). Edits made
+         * through the shell are how most APK changes are made, so a successful one counts as a change, exactly like the
+         * write/edit tools do: the corrected rebuild afterwards must run, not be refused as "the same failed command".
+         */
+        fun mutates(cmd: String): Boolean = mutating.containsMatchIn(cmd)
+    }
 }

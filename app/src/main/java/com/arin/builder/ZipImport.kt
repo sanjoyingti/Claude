@@ -6,9 +6,14 @@ import java.util.zip.ZipInputStream
 /** Reads an uploaded Android Studio project from a .zip. */
 object ZipImport {
     private const val MAX_FILE = 95L * 1024 * 1024 // GitHub refuses files over 100 MB
-    private const val MAX_FILES = 5000
     /** Files bigger than this are kept on storage instead of in memory. */
     private const val IN_MEMORY = 1L * 1024 * 1024
+    /**
+     * Small binary files are kept in memory only up to this much in total; after that they go to storage (source and
+     * other text files always stay readable in memory). There is no
+     * cap on how many files or how big the project is — a large project just uses storage instead of memory.
+     */
+    private const val MEMORY_BUDGET = 48L * 1024 * 1024
 
     private val skipDirs = listOf("build/", ".gradle/", ".idea/", ".kotlin/", ".cxx/", ".externalNativeBuild/", "captures/", "__MACOSX/", ".git/")
     private val skipFiles = listOf("local.properties", ".DS_Store")
@@ -41,6 +46,7 @@ object ZipImport {
         val tooBig = mutableListOf<String>()
         val spill = File(zip.parentFile, zip.nameWithoutExtension + "_big").apply { deleteRecursively(); mkdirs() }
         var skipped = 0
+        var inMemory = 0L
         ZipInputStream(zip.inputStream().buffered()).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
@@ -52,9 +58,10 @@ object ZipImport {
                     skipped++
                     continue
                 }
-                if (raw.size + big.size >= MAX_FILES) throw IllegalArgumentException("The project has more than $MAX_FILES files.")
-                if (e.size in 0..IN_MEMORY) {
-                    raw[path] = z.readBytes()
+                if (e.size in 0..IN_MEMORY && (isText(path) || inMemory + e.size <= MEMORY_BUDGET)) {
+                    val bytes = z.readBytes()
+                    inMemory += bytes.size
+                    raw[path] = bytes
                     continue
                 }
                 // Large or unknown-size entry: stream it to storage, never fully into memory.
@@ -75,8 +82,9 @@ object ZipImport {
                         out.delete()
                         tooBig += path
                     }
-                    written <= IN_MEMORY -> {
+                    written <= IN_MEMORY && (isText(path) || inMemory + written <= MEMORY_BUDGET) -> {
                         raw[path] = out.readBytes()
+                        inMemory += written
                         out.delete()
                     }
                     else -> big[path] = out

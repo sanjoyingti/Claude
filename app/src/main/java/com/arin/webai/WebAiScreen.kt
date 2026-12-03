@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -74,13 +75,14 @@ import kotlinx.coroutines.withContext
 
 /**
  * ARIN-PROTECTED: web-ai — the Web AI tab: AI websites the owner added, used by the owner inside Arin like a browser.
- * Arin's models never read, drive or send anything on these pages, and nothing from them enters chats, memory or
- * builds (or the other way round). Each site keeps its own sign-in storage. The 📎 button only puts a file or text into
+ * Arin's models never read, drive or send anything on the pages the owner has open here, and nothing from them enters
+ * chats, memory or builds (or the other way round). The one exception is web-ask (WebAsk.kt): the main model's own
+ * request to a site, which runs in a separate hidden page with that site's sign-in. Each site keeps its own sign-in storage. The 📎 button only puts a file or text into
  * the site's own upload or chat box at the owner's tap — the owner always presses the site's send button.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WebAiScreen(onBack: () -> Unit) {
+fun WebAiScreen(onBack: () -> Unit, askWeb: Boolean = false, onAskWeb: (Boolean) -> Unit = {}) {
     val ctx = LocalContext.current
     var sites by remember { mutableStateOf(WebAiStore.all(ctx)) }
     var open by remember { mutableStateOf<WebAiSite?>(null) }
@@ -99,10 +101,22 @@ fun WebAiScreen(onBack: () -> Unit) {
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp)) {
             Text(
-                "AI websites you use yourself, inside Arin. Each keeps its own sign-in. Arin's models never see or use these pages.",
+                "AI websites you use yourself, inside Arin. Each keeps its own sign-in. Arin's models never see the pages you open here.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
+            // web-ask on/off (the same switch as "Ask web" in a chat's + and ⋮ menus).
+            Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Ask web", style = MaterialTheme.typography.titleSmall)
+                        Text(if (askWeb) "On: in chats, Arin's main model may ask these sites in the background and use their best answer."
+                             else "Off: Arin works alone with its own models.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    androidx.compose.material3.Switch(checked = askWeb, onCheckedChange = onAskWeb)
+                }
+            }
             if (sites.isEmpty()) {
                 Spacer(Modifier.padding(top = 24.dp))
                 Text("No websites yet.", style = MaterialTheme.typography.titleMedium)
@@ -182,8 +196,10 @@ internal fun SitePage(site: WebAiSite, onClose: () -> Unit) {
     var desktop by remember { mutableStateOf(WebAiStore.desktop(ctx, site)) }
     var popup by remember { mutableStateOf<WebView?>(null) }
     var popupTitle by remember { mutableStateOf("") }
+    var pageKey by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var found by remember { mutableStateOf<List<PageJs.Found>?>(null) }
     fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_LONG).show()
-    fun closePopup() { popup?.let { runCatching { it.stopLoading(); it.destroy() } }; popup = null; popupTitle = "" }
+    fun closePopup() { popup?.let { destroyLater(it) }; popup = null; popupTitle = "" }
     // The site's own upload button: the phone's file picker.
     val siteChooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val data = r.data
@@ -213,6 +229,8 @@ internal fun SitePage(site: WebAiSite, onClose: () -> Unit) {
             },
             closeWindow = { closePopup() },
             imageLongPress = { saveImage = it },
+            // The site's page crashed (or Android ended it for memory): open it again — Arin itself carries on.
+            gone = { w -> if (w === popup) { popup = null; popupTitle = "" } else { web = null; pageKey++; toast("${site.name} stopped (its page ran out of memory) — reopened it.") } },
         )
     }
 
@@ -272,18 +290,25 @@ internal fun SitePage(site: WebAiSite, onClose: () -> Unit) {
         if (bytes == null) { busy = null; toast("That file is too big to hand to a web page (over 30 MB). Trying it as text instead."); asText(uri); return }
         val before = PageJs.previewCount(w)
         val r = PageJs.giveFile(w, bytes, name, mime)
-        if (r == "input" || r == "pasted" || r == "dropped") {
-            // Check it really shows in the chat box (the file's name or a preview), for up to 4 s.
-            busy = "Checking the chat box…"
-            var shown = false
-            repeat(8) { if (!shown) { kotlinx.coroutines.delay(500); shown = PageJs.fileShown(w, name.take(14), before) } }
-            busy = null
-            if (shown) toast("\"$name\" is in the chat box — check it and tap the site's send button.")
-            else attachAsk = uri   // didn't see it: ask whether to put its text in instead
-        } else {
-            busy = null
-            toast(if (r == "mismatch") "${site.name} doesn't take this file type, so its text goes in instead." else "${site.name} has no file upload here, so the file's text goes in instead.")
-            asText(uri)
+        when (r) {
+            "input", "pasted", "dropped" -> {
+                // Check it really shows in the chat box (the file's name or a preview), for up to 4 s.
+                busy = "Checking the chat box…"
+                var shown = false
+                repeat(8) { if (!shown) { kotlinx.coroutines.delay(500); shown = PageJs.fileShown(w, name.take(14), before) } }
+                busy = null
+                if (shown) toast("\"$name\" is in the chat box — check it and tap the site's send button.")
+                else attachAsk = uri   // didn't see it: ask whether to put its text in instead
+            }
+            "needsfocus" -> {
+                busy = null
+                toast("Tap the site's chat box first (so Arin knows exactly where it goes), then attach \"$name\" again.")
+            }
+            else -> {
+                busy = null
+                toast(if (r == "mismatch") "${site.name} doesn't take this file type, so its text goes in instead." else "${site.name} has no file upload here, so the file's text goes in instead.")
+                asText(uri)
+            }
         }
     }
 
@@ -300,6 +325,11 @@ internal fun SitePage(site: WebAiSite, onClose: () -> Unit) {
                 navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to the list") } },
                 actions = {
                     IconButton(onClick = { attachPicker.launch(arrayOf("*/*")) }) { Text("📎") }
+                    // Saves what the chat has put on the page: files, pictures and code blocks (pick from a list).
+                    IconButton(onClick = { web?.let { w -> scope.launch {
+                        val list = PageJs.findDownloads(w)
+                        if (list.isEmpty()) toast("Nothing to download on this page yet.") else found = list
+                    } } }) { Text("⬇") }
                     IconButton(onClick = { web?.reload() }) { Icon(Icons.Filled.Refresh, contentDescription = "Reload") }
                     // Desktop or mobile version of the site (remembered for this site).
                     TextButton(onClick = {
@@ -320,16 +350,18 @@ internal fun SitePage(site: WebAiSite, onClose: () -> Unit) {
         }
     }) { pad ->
         androidx.compose.foundation.layout.Box(Modifier.padding(pad).fillMaxSize().imePadding()) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { c ->
-                    WebView(c).apply {
-                        setUpSite(this, site, desktop, hooks)
-                        loadUrl(site.url)
-                        web = this
-                    }
-                },
-            )
+            androidx.compose.runtime.key(pageKey) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { c ->
+                        WebView(c).apply {
+                            setUpSite(this, site, desktop, hooks)
+                            loadUrl(site.url)
+                            web = this
+                        }
+                    },
+                )
+            }
             // A window the site opened (sign-in pop-up, "open in new window"): shown here inside Arin, not in Chrome.
             popup?.let { pw ->
                 Column(Modifier.fillMaxSize()) {
@@ -346,7 +378,38 @@ internal fun SitePage(site: WebAiSite, onClose: () -> Unit) {
         }
     }
 
-    DisposableEffect(site.id) { onDispose { closePopup(); web?.let { runCatching { it.stopLoading(); it.destroy() } }; web = null } }
+    DisposableEffect(site.id) { onDispose { closePopup(); web?.let { runCatching { siteCookies(it).flush() }; destroyLater(it) }; web = null } }
+
+    found?.let { list ->
+        AlertDialog(
+            onDismissRequest = { found = null },
+            title = { Text("Download from this page") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(list) { f ->
+                        Text(
+                            (when (f.kind) { "image" -> "🖼 "; "code" -> "📄 Code: "; else -> "📁 " }) + f.label.ifBlank { f.url },
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                found = null
+                                val w = web ?: return@clickable
+                                scope.launch {
+                                    if (f.kind == "code") {
+                                        val ext = when (f.lang.lowercase()) { "python", "py" -> "py"; "kotlin", "kt" -> "kt"; "javascript", "js" -> "js"
+                                            "typescript", "ts" -> "ts"; "java" -> "java"; "html" -> "html"; "css" -> "css"; "json" -> "json"; "bash", "sh", "shell" -> "sh"
+                                            "c" -> "c"; "cpp", "c++" -> "cpp"; "xml" -> "xml"; "" -> "txt"; else -> f.lang.lowercase().filter { it.isLetterOrDigit() }.take(6).ifBlank { "txt" } }
+                                        val ok = saveBytes(ctx, "code-${System.currentTimeMillis() / 1000}.$ext", "text/plain", PageJs.codeText(w, f.index).toByteArray())
+                                        toast(if (ok) "Code saved to Download/Arin" else "This couldn't be saved.")
+                                    } else download(ctx, w, f.url, w.settings.userAgentString, null, null, siteCookies(w))
+                                }
+                            }.padding(vertical = 10.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { found = null }) { Text("Close") } },
+        )
+    }
 
     micAsk?.let { req ->
         AlertDialog(
@@ -396,7 +459,23 @@ internal class SiteHooks(
     val openWindow: (WebView) -> Unit,
     val closeWindow: () -> Unit,
     val imageLongPress: (String) -> Unit = {},
+    /** The page's own process crashed or was ended to free memory: this WebView is dead and must be replaced. */
+    val gone: (WebView) -> Unit = {},
 )
+
+/**
+ * Frees a page's WebView safely: stopped now, destroyed a moment later — once Compose has taken it off the screen.
+ * Destroying a WebView while it is still attached (or while a window it just opened is being set up) can crash
+ * Chromium's native code and close Arin.
+ */
+internal fun destroyLater(w: WebView) {
+    com.arin.media.MediaKeepAlive.detach(w)
+    runCatching { w.stopLoading() }
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        runCatching { (w.parent as? android.view.ViewGroup)?.removeView(w) }
+        runCatching { w.destroy() }
+    }, 600)
+}
 
 /** The cookie store this page uses (its site's own when Android supports separate sign-ins). */
 internal fun siteCookies(w: WebView): CookieManager = runCatching {
@@ -423,6 +502,13 @@ private fun applyView(w: WebView, desktop: Boolean) {
 @SuppressLint("SetJavaScriptEnabled")
 internal fun setUpSite(w: WebView, site: WebAiSite, desktop: Boolean, hooks: SiteHooks, isPopup: Boolean = false) {
     val c = w.context
+    // A site page fills its window. Compose's AndroidView gives a view WRAP_CONTENT layout params unless it already
+    // has some, and Android's WebView reads a wrap-content height as "size the page to its content": the page is then
+    // laid out in a viewport 0 px tall, so every site built to fill the screen (100vh / 100dvh layouts, pop-ups and
+    // dialogs sized to the screen) breaks — its content squashed to the top, its dialogs invisible behind their dimmed
+    // backdrop. Set before the view is added, so it's kept.
+    w.layoutParams = android.view.ViewGroup.LayoutParams(
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
     // Each site's own sign-in storage (on Android versions that support it); set before anything loads.
     val separate = runCatching {
         androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE).also { ok ->
@@ -447,6 +533,8 @@ internal fun setUpSite(w: WebView, site: WebAiSite, desktop: Boolean, hooks: Sit
     w.settings.allowContentAccess = false
     w.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
     applyView(w, desktop)
+    // A song or video playing on the site keeps playing when Arin goes to the background.
+    com.arin.media.MediaKeepAlive.attach(w)
     w.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val u = request.url
@@ -470,7 +558,23 @@ internal fun setUpSite(w: WebView, site: WebAiSite, desktop: Boolean, hooks: Sit
             }
             return true
         }
+        // A page that can't load says why (instead of staying blank). A load that was simply stopped isn't an error.
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+            if (request.isForMainFrame && !error.description.toString().contains("ERR_ABORTED"))
+                Toast.makeText(c, "Couldn't open ${request.url.host ?: "page"}: ${error.description}", Toast.LENGTH_LONG).show()
+        }
+        override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+            handler.cancel()
+            Toast.makeText(c, "Blocked ${error.url.substringAfter("://").substringBefore('/')}: its security certificate isn't valid.", Toast.LENGTH_LONG).show()
+        }
         override fun onPageFinished(view: WebView, url: String) { cookies.flush(); view.evaluateJavascript(PageJs.DOWNLOAD_HOOK, null) }
+        // The site's page process crashed or was ended for memory. Unhandled, Android's WebView then closes ALL of Arin;
+        // handled, only this page is lost: it's freed and the screen showing it opens a new one.
+        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            destroyLater(view)
+            hooks.gone(view)
+            return true
+        }
     }
     w.webChromeClient = object : WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) { hooks.progress(newProgress) }
@@ -509,12 +613,15 @@ internal fun setUpSite(w: WebView, site: WebAiSite, desktop: Boolean, hooks: Sit
     }
 }
 
-/** Saves a file the site offers into Download/Arin. */
-internal suspend fun download(c: Context, w: WebView, url: String, ua: String?, disposition: String?, mime: String?, cookies: CookieManager) {
+/** Saves a file the site offers into Download/Arin; its file name, or null when it couldn't be saved. */
+internal suspend fun download(c: Context, w: WebView, url: String, ua: String?, disposition: String?, mime: String?, cookies: CookieManager): String? {
     val given = if (url.startsWith("blob:") || url.startsWith("data:")) runCatching { PageJs.downloadName(w, url) }.getOrDefault("") else ""
     val name = given.replace(Regex("""[\\/:*?"<>|]"""), "_").takeIf { it.isNotBlank() } ?: URLUtil.guessFileName(url, disposition, mime)
-    fun done(ok: Boolean) = Toast.makeText(c, if (ok) "Saved to Download/Arin: $name" else "This download couldn't be saved.", Toast.LENGTH_LONG).show()
-    when {
+    fun done(ok: Boolean): String? {
+        Toast.makeText(c, if (ok) "Saved to Download/Arin: $name" else "This download couldn't be saved.", Toast.LENGTH_LONG).show()
+        return name.takeIf { ok }
+    }
+    return when {
         url.startsWith("http://") || url.startsWith("https://") -> runCatching {
             val req = android.app.DownloadManager.Request(Uri.parse(url))
                 .setMimeType(mime)
@@ -524,7 +631,8 @@ internal suspend fun download(c: Context, w: WebView, url: String, ua: String?, 
                 .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "Arin/$name")
             (c.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager).enqueue(req)
             Toast.makeText(c, "Downloading $name to Download/Arin…", Toast.LENGTH_SHORT).show()
-        }.onFailure { done(false) }
+            name
+        }.getOrElse { done(false) }
         url.startsWith("data:") -> done(saveBytes(c, name, mime, runCatching {
             val meta = url.substringBefore(','); val data = url.substringAfter(',')
             if (meta.endsWith(";base64")) android.util.Base64.decode(data, android.util.Base64.DEFAULT) else Uri.decode(data).toByteArray()
@@ -534,7 +642,7 @@ internal suspend fun download(c: Context, w: WebView, url: String, ua: String?, 
     }
 }
 
-private suspend fun saveBytes(c: Context, name: String, mime: String?, bytes: ByteArray?): Boolean = withContext(Dispatchers.IO) {
+internal suspend fun saveBytes(c: Context, name: String, mime: String?, bytes: ByteArray?): Boolean = withContext(Dispatchers.IO) {
     if (bytes == null) return@withContext false
     runCatching {
         if (Build.VERSION.SDK_INT >= 29) {

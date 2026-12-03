@@ -3,6 +3,7 @@ package com.arin.selffix
 import android.content.Context
 import com.arin.llm.Delta
 import com.arin.llm.Turn
+import kotlinx.coroutines.CancellationException
 
 /**
  * ARIN-PROTECTED: worker-mode in chat — the model the person picked is the boss: it talks to the person and decides.
@@ -21,6 +22,7 @@ object Worker {
     fun nice(model: String): String {
         val m = model.lowercase()
         return when {
+            "godmode" in m -> "G0DM0D3"
             "luna" in m -> "GPT-6 Luna"
             "terra" in m -> "GPT Terra"
             "gpt" in m && "sol" in m -> "GPT Sol"
@@ -36,11 +38,21 @@ object Worker {
         }
     }
 
-    fun on(c: Context?): Boolean = c != null && CreditSaver.on(c) && CreditSaver.workerMode(c) && CreditSaver.workers(c).isNotEmpty()
+    fun on(c: Context?): Boolean = c != null && Team.on(c) && (
+        Team.godmode(c) ||
+            (CreditSaver.on(c) && CreditSaver.workerMode(c) && CreditSaver.workers(c).isNotEmpty())
+        )
+
+    /** True only when G0DM0D3 is the exclusive manager for this chat mode. */
+    fun godmodeSelected(c: Context): Boolean = CreditSaver.workers(c).any { it.apiId == "godmode" }
 
     private fun names(c: Context): String {
         val apis = com.arin.data.Settings(c).savedApis
-        return CreditSaver.workers(c).joinToString(", then ") { w -> if (w.apiId == "offline") "the offline model" else w.model.ifBlank { apis.firstOrNull { it.slotId == w.apiId }?.model ?: BUILT_IN.firstOrNull { it.first == w.apiId }?.second.orEmpty() } }
+        return CreditSaver.workers(c).joinToString(", then ") { w -> when (w.apiId) {
+            "offline" -> "the offline model"
+            "godmode" -> "G0DM0D3 local consortium"
+            else -> w.model.ifBlank { apis.firstOrNull { it.slotId == w.apiId }?.model ?: BUILT_IN.firstOrNull { it.first == w.apiId }?.second.orEmpty() }
+        } }
     }
 
     /** What the boss is told in chat when worker mode is on. */
@@ -66,8 +78,8 @@ object Worker {
         "and well; reply with only the result (code in full where asked), no chit-chat. When stuck, ask the helper code-only: " +
         "<ask_helper>FILE: …\nBODY:\n…\nERROR: …\nNEED: <one line></ask_helper> as the last thing; its answer comes back to you."
 
-    private data class Target(val key: String, val model: String, val endpoint: com.arin.llm.CustomApi.Endpoint?, val w: CreditSaver.Worker,
-                              val provider: com.arin.llm.Provider = com.arin.llm.Provider.Custom)
+    internal data class Target(val key: String, val model: String, val endpoint: com.arin.llm.CustomApi.Endpoint?, val w: CreditSaver.Worker,
+                               val provider: com.arin.llm.Provider = com.arin.llm.Provider.Custom)
 
     /** The built-in services a worker (or helper) can be, besides saved Custom APIs and the offline model. */
     val BUILT_IN = listOf("claude" to "Claude (key or Claude Code login)", "chatgpt" to "ChatGPT", "gemini" to "Gemini", "free" to "Free models")
@@ -80,6 +92,7 @@ object Worker {
     private suspend fun targetFor(c: Context, w: CreditSaver.Worker): Target? {
         val settings = com.arin.data.Settings(c)
         return when (w.apiId) {
+                "godmode" -> Target(com.arin.llm.LocalModel.DUMMY_KEY, "godmode-local-consortium", null, w, com.arin.llm.Provider.Custom)
                 "offline" -> {
                     val f = com.arin.llm.LocalModel.lastModel(c) ?: return null
                     if (!com.arin.llm.LocalModel.isUp() && com.arin.llm.LocalModel.start(c, f) != null) return null
@@ -113,13 +126,82 @@ object Worker {
             }
     }
 
-    private suspend fun targets(c: Context): List<Target> {
-        val helper = runCatching { ClaudeHelper.asWriter(c) }.getOrNull()?.let { r ->
-            Target(r.key, r.model, r.endpoint, CreditSaver.Worker("helper", r.model), r.provider)
+    /**
+     * The models G0DM0D3 can use now, by name (middle models, then helpers that can be reached), without loading any
+     * offline model. G0DM0D3 needs at least two (or two downloaded offline models).
+     */
+    suspend fun teamReady(c: Context): List<String> {
+        if (!Team.on(c)) return emptyList()
+        val apis = com.arin.data.Settings(c).savedApis
+        val middle = CreditSaver.workers(c).filterNot { it.apiId == "godmode" }.map { w ->
+            when (w.apiId) {
+                "offline" -> "Offline model"
+                else -> (apis.firstOrNull { it.slotId == w.apiId }?.name ?: BUILT_IN.firstOrNull { it.first == w.apiId }?.second ?: w.apiId) +
+                    (w.model.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+            } + " — middle model"
+        }
+        val helpers = ClaudeHelper.helpers(c).filter { h -> runCatching { ClaudeHelper.route(c, null, h) }.getOrNull() != null }
+            .map { it.label + " — helper" }
+        return (middle + helpers).distinct()
+    }
+
+    internal suspend fun godmodeTargets(c: Context): List<Target> {
+        if (!Team.on(c)) return emptyList()
+        val configuredMiddle = CreditSaver.workers(c).filterNot { it.apiId == "godmode" }
+        val middle = configuredMiddle.mapNotNull { w -> targetFor(c, w) }
+            .sortedBy { if (CreditSaver.refused(c, it.w, "chat")) 1 else 0 }
+        // The phone runs one offline model at a time: G0DM0D3 gets at most one offline model in its team.
+        var offlineTaken = middle.any { t -> t.endpoint?.baseUrl?.let { com.arin.llm.LocalModel.isLocal(it) } == true }
+        // More helpers (Settings → Worker Mode): G0DM0D3 can give them work too; they come before the main helper.
+        val moreHelpers = ClaudeHelper.extraHelpers(c).mapIndexedNotNull { i, h ->
+            if (h.kind == "offline" && offlineTaken) null
+            else runCatching { ClaudeHelper.asWriter(c, h) }.getOrNull()?.let { r ->
+                if (h.kind == "offline") offlineTaken = true
+                Target(r.key, r.model, r.endpoint, CreditSaver.Worker("helper${i + 2}", r.model), r.provider)
+            }
         }
         // The helper is the last one to try, so the boss never has to do the heavy work itself.
-        return CreditSaver.workers(c).mapNotNull { w -> targetFor(c, w) }
-            .sortedBy { if (CreditSaver.refused(c, it.w, "chat")) 1 else 0 } + listOfNotNull(helper)
+        val main = ClaudeHelper.helper(c)
+        val helper = if (main.kind == "offline" && offlineTaken) null else runCatching { ClaudeHelper.asWriter(c, main) }.getOrNull()?.let { r ->
+            Target(r.key, r.model, r.endpoint, CreditSaver.Worker("helper", r.model), r.provider)
+        }
+        return middle + moreHelpers + listOfNotNull(helper)
+    }
+
+    /** One model call owned by G0DM0D3. It cannot invoke another worker/helper or access chat history. */
+    internal suspend fun runManagedTarget(
+        c: Context,
+        target: Target,
+        task: String,
+        system: String,
+        scope: String,
+        maxTokens: Int,
+        onStatus: (String, String) -> Unit,
+    ): WorkResult {
+        val who = nice(target.model)
+        onStatus(who, "G0DM0D3 assigned a filtered task to $who")
+        val out = StringBuilder()
+        var error: Throwable? = null
+        // Thinking models (DeepSeek and others) can spend a small budget on hidden reasoning and send no answer, so
+        // ask for little reasoning (as for the main model); if the answer is still empty, ask once more with more room.
+        for (budget in listOf(maxTokens, maxTokens * 3)) {
+            out.clear()
+            error = null
+            runCatching {
+                com.arin.llm.Llm.stream(
+                    target.provider, target.key, target.model, system,
+                    listOf(Turn(true, task)), maxTokens = budget,
+                    endpoint = target.endpoint, conv = "godmode:$scope:${target.w.apiId}:${target.model}", boss = true,
+                ).collect { d -> if (d is Delta.Text) out.append(d.text) }
+            }.onFailure { if (it is CancellationException) throw it else error = it }
+            if (out.isNotBlank() || error != null) break
+            onStatus(who, "$who sent an empty answer; G0DM0D3 is asking again with more room")
+        }
+        val text = out.toString().trim()
+        val verdict = Outcome.classify(text, task, if (text.isBlank()) error else null, expectsCode = Regex("(?i)\\b(code|kotlin|implement|build|fix|patch)\\b").containsMatchIn(task.take(2500)))
+        val attempt = Attempt(who, target.provider.name, target.model, verdict, text.take(4_000))
+        if (verdict.kind.ok && text.isNotBlank()) onStatus("G0DM0D3", "$who returned its result to G0DM0D3")
+        return WorkResult(target.model, text, verdict, listOf(attempt))
     }
 
     /** Runs [task] on the first worker that accepts it (asking the helper when the worker wants). "" if none could. */
@@ -140,7 +222,7 @@ object Worker {
         /** For the main model when no worker did it: who answered what (from the real answers only). */
         fun summary(): String = attempts.filterNot { it.verdict.kind.ok }.joinToString("; ") {
             "${it.who}: ${it.verdict.kind.name}" + (if (it.verdict.reason.isNotBlank()) " (\"${it.verdict.reason.take(160)}\")" else "")
-        }.ifBlank { "no worker is set up or reachable" }
+        }.ifBlank { verdict.reason.ifBlank { "no worker is set up or reachable" } }
     }
 
     /** [run] for a project: the relevant [requirements] of [project] go with the brief. */
@@ -174,7 +256,7 @@ object Worker {
         val helper = ClaudeHelper.helper(c).name
         val attempts = mutableListOf<Attempt>()
         val expectsCode = system != SYSTEM || Regex("""(?i)\b(=== FILE|kotlin|code|fix the|implement)\b""").containsMatchIn(task.take(3_000))
-        for (t in targets(c)) {
+        for (t in godmodeTargets(c)) {
             val me = nice(t.model)
             onStatus(me, "$me is following $boss's instructions")
             val turns = mutableListOf(Turn(true, task))

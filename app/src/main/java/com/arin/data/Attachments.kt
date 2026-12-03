@@ -98,7 +98,13 @@ object Attachments {
             else -> saveForTerminal(context, uri, name)
         }
         val a = readOnly(context, uri, name)
-        if (shared != null) a.copy(sharedPath = shared) else a
+        // The original itself, kept privately, so a Web AI site can be given the real file (web-ask attach).
+        val original = runCatching {
+            if (displaySize(context, uri) > 50L * 1024 * 1024) null
+            else newFile(context, "orig").also { f -> context.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { i.copyTo(it, 64 * 1024) } } }
+                .takeIf { it.length() > 0 }?.absolutePath
+        }.getOrNull()
+        a.copy(sharedPath = shared ?: a.sharedPath, original = original ?: "")
     }
 
     /** Copies the original to Download/Arin and returns its path, or null if that isn't possible. */
@@ -131,6 +137,7 @@ object Attachments {
             mime.startsWith("image/") && mime != "image/svg+xml" || ext in imageExtensions -> readImage(context, uri, name)
             mime == "application/pdf" || ext == "pdf" -> readPdf(context, uri, name)
             ext in setOf("docx", "xlsx", "pptx", "odt", "ods", "odp", "epub") -> readZipDocument(context, uri, name, ext, mime, size)
+            ext == "apk" || mime == "application/vnd.android.package-archive" -> readZipDocument(context, uri, name, "apk", mime, size)
             ext == "zip" || mime == "application/zip" -> readZipDocument(context, uri, name, "zip", mime, size)
             ext == "rtf" || mime == "application/rtf" || mime == "text/rtf" -> readRtf(context, uri, name, mime, size)
             mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" || ext in textExtensions ->
@@ -305,6 +312,7 @@ object Attachments {
                         "pptx" -> OfficeText.pptx(z, w)
                         "odt", "ods", "odp" -> OfficeText.openDocument(z, w)
                         "epub" -> OfficeText.epub(z, w)
+                        "apk" -> ApkText.write(z, w, MAX_ZIP_ENTRY_BYTES)
                         else -> OfficeText.archive(z, w, MAX_ZIP_ENTRY_BYTES)
                     }
                 }
@@ -327,6 +335,7 @@ object Attachments {
         items.forEach {
             if (it.path.isNotEmpty()) File(it.path).delete()
             if (it.textPath.isNotEmpty()) File(it.textPath).delete()
+            if (it.original.isNotEmpty()) File(it.original).delete()
         }
     }
 
@@ -465,12 +474,15 @@ object Attachments {
         media.forEach { a ->
             val f = File(a.path)
             if (!f.exists()) return@forEach
-            when (a.kind) {
-                Attachment.IMAGE -> images += Image(a.mime.ifEmpty { "image/jpeg" }, base64(f.readBytes()))
-                Attachment.PDF ->
-                    if (provider == Provider.Gemini) images += pdfPagesAsImages(f)
-                    else pdfs += Pdf(a.name, base64(f.readBytes()))
-            }
+            // One oversized file must not crash the whole send: skip it on low memory instead (base64 needs ~2.3× the file in RAM).
+            try {
+                when (a.kind) {
+                    Attachment.IMAGE -> images += Image(a.mime.ifEmpty { "image/jpeg" }, base64(f.readBytes()))
+                    Attachment.PDF ->
+                        if (provider == Provider.Gemini) images += pdfPagesAsImages(f)
+                        else pdfs += Pdf(a.name, base64(f.readBytes()))
+                }
+            } catch (o: OutOfMemoryError) { /* skip this attachment; the rest of the message still sends */ }
         }
         return images to pdfs
     }

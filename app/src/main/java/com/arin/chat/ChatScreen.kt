@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -148,8 +149,9 @@ fun ChatScreen(
         if (startVoice) { onVoiceStarted(); openVoice() }
     }
     if (voiceOpen) com.arin.voice.VoiceMode(vm, onClose = { voiceOpen = false })
-    // web-ask: the main model asked one of the owner's Web AI sites; the owner sends it and brings the answer back.
-    com.arin.webai.WebAsk.pending[vm.chatKey()]?.let { p -> com.arin.webai.WebAskSheet(p) }
+    // web-ask: the main model asked one of the owner's Web AI sites. Arin asks in the background; this sheet shows only
+    // when the site needs the owner (to sign in, say), who then sends it and brings the answer back.
+    com.arin.webai.WebAsk.pending[vm.chatKey()]?.takeIf { it.manual }?.let { p -> com.arin.webai.WebAskSheet(p) }
 
     LaunchedEffect(vm.sharedText) {
         val shared = vm.sharedText ?: return@LaunchedEffect
@@ -190,11 +192,31 @@ fun ChatScreen(
 
     vm.crashReport?.let { report ->
         val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        // A "too much battery or CPU" kill (common on Samsung during a long build): the real cure is letting Arin run
+        // without battery limits, so offer that straight from the dialog.
+        val cpuKill = report.contains("battery or CPU", true) || report.contains("EXCESSIVE", true)
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { vm.dismissCrash() },
             title = { Text("Arin closed unexpectedly last time") },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    if (cpuKill) {
+                        Text("Your phone stopped Arin because a long build used the CPU hard in the background. To stop this " +
+                            "happening, let Arin keep running without battery limits.", style = MaterialTheme.typography.bodyMedium)
+                        androidx.compose.material3.Button(onClick = {
+                            runCatching {
+                                ctx.startActivity(android.content.Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse("package:" + ctx.packageName),
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }.onFailure {
+                                runCatching { ctx.startActivity(android.content.Intent(
+                                    android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            }
+                        }, modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)) { Text("Allow unrestricted battery") }
+                    }
                     Text(
                         "Copy this report and send it to get the crash fixed. It's also saved in Logs (side panel).\n\n" + report.take(3_000),
                         style = MaterialTheme.typography.bodySmall,
@@ -338,6 +360,7 @@ private fun TopBar(vm: ChatViewModel, onMenu: () -> Unit, onNew: () -> Unit, onP
                             vm.modelLabel() + (if (vm.helperTalk && vm.claudeHelperOn) "  ·  🟣 with " + vm.helperLabel.substringBefore(" (") else "") + when {
                                 vm.isRebuildTab -> "  ·  Rebuild"
                                 !vm.reaActive() -> ""
+                                vm.reaMissing && vm.reaInstalled() -> "  ·  REA not running"
                                 vm.reaMissing -> "  ·  REA not installed"
                                 else -> "  ·  REA on"
                             },
@@ -396,7 +419,6 @@ private fun TopBar(vm: ChatViewModel, onMenu: () -> Unit, onNew: () -> Unit, onP
                 }
             }
         }
-        com.arin.selffix.AiHelperButton(vm, hasInput = true) // ARIN-PROTECTED: ai-helper in every tab
         if (vm.messages.isNotEmpty()) ChatMenu(vm)
         IconButton(onClick = onNew) { Icon(Icons.Filled.Create, contentDescription = "New chat") }
     }
@@ -653,8 +675,9 @@ private fun Composer(
                 }
             }
         }
-        // REA switched on but not installed: install it right from the chat.
+        // REA switched on but not installed: install it right from the chat. Installed but not running: start it.
         if (vm.reaActive() && (vm.reaMissing || vm.linuxBusy)) {
+            val installed = vm.reaInstalled()
             Surface(
                 color = MaterialTheme.colorScheme.tertiaryContainer,
                 shape = MaterialTheme.shapes.medium,
@@ -663,12 +686,17 @@ private fun Composer(
                 Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (vm.linuxBusy) "Installing REA… " + (vm.linuxLog.lastOrNull()?.take(90) ?: "")
+                        else if (vm.reaStarting) "Starting REA…"
+                        else if (installed) "REA is installed but isn't running right now."
                         else "REA is switched on but isn't installed yet.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f),
                         maxLines = 2,
                     )
-                    if (!vm.linuxBusy) androidx.compose.material3.TextButton(onClick = { vm.setUpRea() }) { Text("Install REA") }
+                    if (!vm.linuxBusy && !vm.reaStarting) {
+                        if (installed) androidx.compose.material3.TextButton(onClick = { vm.startRea() }) { Text("Start REA") }
+                        else androidx.compose.material3.TextButton(onClick = { vm.setUpRea() }) { Text("Install REA") }
+                    }
                 }
             }
         }
@@ -771,6 +799,11 @@ private fun Composer(
                             text = { Text((if (vm.deepResearch) "✓ " else "") + "Deep research") },
                             onClick = { vm.toggleDeepResearch(!vm.deepResearch); attachMenu = false },
                         )
+                        // Off: Arin works alone with its own models and never asks the Web AI sites.
+                        DropdownMenuItem(
+                            text = { Text((if (vm.askWeb) "✓ " else "") + "Ask web (your Web AI sites)") },
+                            onClick = { vm.toggleAskWeb(!vm.askWeb); attachMenu = false },
+                        )
                     }
                 }
                 TextField(
@@ -836,14 +869,18 @@ private fun ChatMenu(vm: ChatViewModel) {
     var open by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
-    val helperFlow = com.arin.selffix.rememberAiHelperFlow()
     Box {
         IconButton(onClick = { open = true }) {
             Icon(Icons.Filled.MoreVert, contentDescription = "Chat options")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            // Turn REA (reverse engineering) on or off for this chat, so its tools work only where you want them.
+            // Ask web: Arin's main model may ask the owner's Web AI sites in the background (off: Arin works alone).
             DropdownMenuItem(
+                text = { Text(if (vm.askWeb) "✓ Ask web on (your Web AI sites)" else "Ask web off — Arin works alone") },
+                onClick = { open = false; vm.toggleAskWeb(!vm.askWeb) },
+            )
+            // Hidden when the owner removed REA (or all of reverse engineering) from the app.
+            if (com.arin.data.Features.reaAllowed) DropdownMenuItem(
                 text = { Text(if (vm.reaActive()) "✓ Reverse engineering (REA) on" else "Activate reverse engineering (REA)") },
                 onClick = { open = false; vm.toggleRea(!vm.reaActive()) },
             )
@@ -864,16 +901,12 @@ private fun ChatMenu(vm: ChatViewModel) {
             })
             DropdownMenuItem(text = { Text("Chat info") }, onClick = { open = false; info = true })
             androidx.compose.material3.HorizontalDivider()
-            // AI helper: on/off, and Talk to Claude, ChatGPT, Gemini or a Custom API model, in every tab.
-            com.arin.selffix.AiHelperMenuItems(vm, helperFlow, close = { open = false }) // ARIN-PROTECTED: ai-helper in every tab
-            androidx.compose.material3.HorizontalDivider()
             DropdownMenuItem(
                 text = { Text("Clear all chats", color = MaterialTheme.colorScheme.error) },
                 onClick = { open = false; confirmClearAll = true },
             )
         }
     }
-    com.arin.selffix.AiHelperDialogs(vm, helperFlow, intoChat = true) // ARIN-PROTECTED: ai-helper in every tab
     if (confirmClearAll) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmClearAll = false },

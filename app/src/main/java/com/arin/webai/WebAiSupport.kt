@@ -43,6 +43,21 @@ object WebAiStore {
     fun desktop(c: Context, site: WebAiSite) = prefs(c).getBoolean("desktop-${site.id}", false)
     fun setDesktop(c: Context, site: WebAiSite, on: Boolean) = prefs(c).edit().putBoolean("desktop-${site.id}", on).apply()
 
+    /**
+     * Writes every site's sign-in (cookies) to storage now, so a login stays even if Android closes Arin right after.
+     * Sign-ins are only ever removed when the owner deletes the site.
+     */
+    fun saveLogins(c: Context) {
+        val sites = all(c); if (sites.isEmpty()) return
+        runCatching {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                val store = androidx.webkit.ProfileStore.getInstance()
+                sites.forEach { s -> runCatching { store.getProfile(s.profile)?.cookieManager?.flush() } }
+            }
+            android.webkit.CookieManager.getInstance().flush()
+        }
+    }
+
     /** Removes a site and (where supported) its sign-in storage. */
     fun delete(c: Context, site: WebAiSite) {
         save(c, all(c).filter { it.id != site.id })

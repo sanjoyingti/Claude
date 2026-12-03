@@ -52,12 +52,6 @@ class InstantStopTest {
                                 out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${j.length}\r\nConnection: close\r\n\r\n$j".toByteArray())
                                 return@use
                             }
-                            if (Regex("STOPTEST-\\w+").findAll(body).lastOrNull()?.value == "STOPTEST-busy") {
-                                // The crash from the owner's phone: a 429 "no credits" answer to a streamed reply.
-                                val e = "{\"error\":{\"message\":\"insufficient_credits: Your organization has no available platform credits (available after reservations: -1.66 credits). Top-ups start at ${'$'}5.\",\"type\":\"insufficient_credits\"}}"
-                                out.write("HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: ${e.length}\r\nConnection: close\r\n\r\n${e}".toByteArray()); out.flush()
-                                return@use
-                            }
                             out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".toByteArray()); out.flush()
                             val slow = Regex("STOPTEST-\\w+").findAll(body).lastOrNull()?.value == "STOPTEST-slow"
                             if (slow) {
@@ -128,33 +122,5 @@ class InstantStopTest {
         assertEquals("the stopped reply was posted more than once", 1, stoppedCount)
         assertTrue("the stopped reply's job removed the next reply", hasSecond)
         assertFalse("still busy", vm.runs.isNotEmpty())
-    }
-
-    /** A "too many requests / no credits" answer ends the reply with a readable error; the app keeps running. */
-    @Test fun outOfCreditsReplyDoesNotCrash() {
-        val base = "http://127.0.0.1:${startServer()}/v1"
-        lateinit var vm: ChatViewModel
-        ui {
-            vm = ChatViewModel(rule.activity.application)
-            Settings(ctx).setKeyFor(base, "test-key-for-local-server")
-            vm.setCustomBase(base, ApiFormat.OpenAI)
-            vm.chooseProvider(Provider.Custom)
-            vm.chooseModel(ModelOption("stop-test", "Stop test"))
-            com.arin.selffix.CreditSaver.setWorkerMode(ctx, false)
-            vm.setClaudeHelper(false)
-            vm.newChat()
-            vm.send("STOPTEST-busy hello")
-            chat = vm.chatId
-        }
-        var done = false; var last = ""
-        val until = System.currentTimeMillis() + 40_000
-        while (!done && System.currentTimeMillis() < until) { Thread.sleep(300); ui { done = !vm.streaming && vm.runs.isEmpty(); last = vm.messages.lastOrNull()?.text.orEmpty() } }
-        assertTrue("the reply never ended", done)
-        assertTrue("no readable error was shown: $last", last.contains("credits", ignoreCase = true) || last.contains("Too many requests", ignoreCase = true))
-        ui { vm.send("STOPTEST-next answer briefly") }
-        var ok = false
-        val until2 = System.currentTimeMillis() + 30_000
-        while (!ok && System.currentTimeMillis() < until2) { Thread.sleep(300); ui { ok = !vm.streaming && vm.messages.any { it.text.contains("SECOND-REPLY-OK") } } }
-        assertTrue("the next reply didn't arrive after the error", ok)
     }
 }

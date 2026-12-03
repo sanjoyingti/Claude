@@ -76,6 +76,24 @@ class RetryGuardTest {
         assertNull(g.check("gradle build", "/root/app"))
     }
 
+    @Test fun editsMadeThroughTheShellCountAsAChange() {
+        // The APK rebuild flow: rebuild fails twice, the fix is a sed/python/cp in the shell, the next rebuild must run.
+        assertTrue(RetryGuard.mutates("sed -i 's/foo/bar/' /root/files/rea/app/res/values/strings.xml"))
+        assertTrue(RetryGuard.mutates("python3 fix.py && echo done"))
+        assertTrue(RetryGuard.mutates("cp /tmp/Main.smali /root/files/rea/app/smali/Main.smali"))
+        assertTrue(RetryGuard.mutates("echo '<x/>' > /root/files/rea/app/res/raw/x.xml"))
+        assertTrue(RetryGuard.mutates("apkeditor d -f -i app.apk -o /root/files/rea/app"))
+        assertFalse(RetryGuard.mutates("ls /root/files/rea"))
+        assertFalse(RetryGuard.mutates("cat AndroidManifest.xml"))
+        assertFalse(RetryGuard.mutates("bash /root/.arin/rebuild-sign.sh /root/files/rea/app"))
+        val g = RetryGuard(maxSame = 2)
+        val rebuild = "bash /root/.arin/rebuild-sign.sh /root/files/rea/app"
+        repeat(2) { g.record(rebuild, "/root", ok = false, error = "smali error") }
+        assertNotNull(g.check(rebuild, "/root"))
+        g.record("sed -i 's/x/y/' a.smali", "/root", ok = true); g.changed()
+        assertNull(g.check(rebuild, "/root"))
+    }
+
     @Test fun separateRunsDontShareLimits() {
         val tabA = RetryGuard(); val tabB = RetryGuard()
         repeat(2) { tabA.record("make", "/root/x", false) }

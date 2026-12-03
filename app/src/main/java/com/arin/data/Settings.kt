@@ -152,6 +152,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("notify_on_reply", true)
         set(value) = prefs.edit().putBoolean("notify_on_reply", value).apply()
 
+    /** Whether the main model may ask the owner's Web AI sites (web-ask). Off: Arin works alone with its own models. */
+    var askWeb: Boolean
+        get() = prefs.getBoolean("ask_web", true)
+        set(value) = prefs.edit().putBoolean("ask_web", value).apply()
+
     /** Whether Arin has already asked Android for permission to show notifications. */
     var askedNotifications: Boolean
         get() = prefs.getBoolean("asked_notifications", false)

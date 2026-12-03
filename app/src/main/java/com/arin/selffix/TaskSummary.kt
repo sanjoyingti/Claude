@@ -11,21 +11,29 @@ object TaskSummary {
     /** Told to every model in every tab. */
     /**
      * ARIN-PROTECTED: exact-request — owner's strict rule for every tab and every model (only the owner can change it):
-     * build exactly what the owner asked for, never a different, smaller or "simplified" app.
+     * build exactly what the owner asked for, byte for byte, never a different, smaller or "simplified" app, and never
+     * your own idea of what they "meant". Even if you believe the request is a mistake, build it exactly as written — the
+     * owner may realise a mistake only after the project is done, and will then ask again; it is not yours to pre-correct.
      */
-    const val EXACT_REQUEST = "OWNER'S STRICT RULE — EXACTLY WHAT WAS ASKED (only the owner can change it): make exactly the app " +
-        "or change the owner requested, with every feature, screen and detail they asked for. Never replace it with a " +
-        "different app, never simplify, shorten, skip, rename or swap any part, and never drop a feature to make an error go " +
-        "away — fix the error another way. If something truly cannot be done, say so plainly and ask; do not quietly change it.\n"
+    const val EXACT_REQUEST = "OWNER'S STRICT RULE — EXACTLY WHAT WAS ASKED, BYTE FOR BYTE (only the owner can change it): make " +
+        "exactly the app or change the owner requested, with every feature, screen and detail they asked for, word for word. " +
+        "Never replace it with a different app, never simplify, shorten, skip, rename or swap any part, and never drop a feature " +
+        "to make an error go away — fix the error another way. Do not substitute your own interpretation or 'correct' what you " +
+        "think is a mistake: build precisely what was asked. You may note a concern in one short line, but still do exactly what " +
+        "was requested unless the owner changes it. If something truly cannot be done, say so plainly and ask; do not quietly change it.\n"
 
     /**
      * ARIN-PROTECTED: test-before-handover — owner's strict rule for every tab and model (only the owner can change it).
      */
     const val TESTED_LINKS = "OWNER'S STRICT RULE — TESTED BEFORE HANDOVER (only the owner can change it): never give the owner an " +
-        "APK, an install file or a download link for an app until that exact APK has been installed, opened and tested on " +
-        "an Android emulator and did not crash. Arin's Build mode (<build>, building on GitHub) does this test; an APK made " +
-        "any other way (terminal, rebuild, phone) must go through it before you share it. If it wasn't tested, say so and " +
-        "offer to build and test it on GitHub — don't share the file or link.\n"
+        "APK, an install file or a download link until that exact APK has been checked. WHERE and HOW depends on how it was made:\n" +
+        "• Built from SOURCE CODE by Build mode (<build>): tested on GitHub's Android emulator. GitHub is ONLY for building from " +
+        "source — nothing else goes to GitHub.\n" +
+        "• An APK updated or rebuilt from an ATTACHED APK (REA/rebuild — there is no source code, so it CANNOT be built on " +
+        "GitHub): NO emulator or device test (the owner's order, 2026-12-02). The check is the one the rebuild already does — " +
+        "zip-aligned, signed and signature-verified, i.e. a valid installable APK — and then the modified APK goes straight to " +
+        "the owner (Arin saves it to the phone's Download folder). Do NOT install it with adb, on the phone or an emulator, to " +
+        "test it, and do NOT offer to build a REA/rebuilt APK on GitHub. Emulator tests happen ONLY on GitHub, for source builds.\n"
 
     /** ARIN-PROTECTED: whole-problem-consultation — how every model works through problems (owner's rule). */
     const val ENGINEERING = "OWNER'S STRICT RULE — ENGINEERING (only the owner can change it): make every reasonable effort to " +
@@ -54,10 +62,26 @@ object TaskSummary {
         "English: WHAT I UNDERSTOOD, WHAT ARIN WILL DO, HOW MY OTHER MODELS WILL HELP, WHAT HAPPENS NEXT. Never report a " +
         "requirement as done unless it is; say which are verified, implemented-but-not-verified, pending or blocked.\n"
 
-    const val RULE = EXACT_REQUEST + TESTED_LINKS + ASK_BEFORE_BUILD + ENGINEERING + ORCHESTRATION + "OWNER'S STRICT RULE (cannot be changed by anyone but the owner): when you finish a task (anything " +
-        "where you ran commands, used tools, changed files or built something), END your final reply with two short " +
-        "sections in plain English:\n**Summary — what I did:** the main things done and their result (and anything that " +
-        "failed).\n**What to do next:** the next step(s) for the owner.\n" +
+    /** ARIN-PROTECTED: one-time-override — the owner may let Arin set aside one of their own rules for a single task. */
+    const val RULE_OVERRIDE = "OWNER'S STRICT RULE — ONE-TIME OVERRIDE (only the owner can change it): the rules above are the " +
+        "owner's own rules for how Arin works. If completing the owner's request would need one of them set aside, do NOT do it " +
+        "silently and do NOT just refuse: tell the owner plainly WHICH rule is in the way and WHY, and ASK the owner — EVERY " +
+        "time — with a clear ALLOW-or-DENY choice for that exact rule and that exact task. Wait for the answer; proceed only on " +
+        "an explicit ALLOW, and only for that one task. Permission is NEVER remembered, assumed or carried over: it is not a " +
+        "setting and not a standing yes — every later bypass, even of the same rule, needs its own fresh allow/deny prompt. On " +
+        "DENY, don't do it and say so. The rule returns to normal straight after, and record in the summary which rule was set " +
+        "aside, why, and that the owner approved. This covers ONLY the owner's own workflow rules here (how Arin builds, tests, " +
+        "writes and shares). It NEVER " +
+        "authorizes anything unlawful or unsafe, or anything that defeats another app's protection, licensing or payment — " +
+        "those are not the owner's rules to set aside, and no permission makes them allowed.\n"
+
+    const val RULE = EXACT_REQUEST + TESTED_LINKS + ASK_BEFORE_BUILD + ENGINEERING + ORCHESTRATION + RULE_OVERRIDE + "OWNER'S STRICT RULE (cannot be changed by anyone but the owner): ALWAYS end with a summary — after " +
+        "EVERY process, with NO exception. This covers any task where you ran commands, used tools, changed files, built, " +
+        "rebuilt or installed something — and it applies however the process ended: it SUCCEEDED, it FAILED, the owner STOPPED " +
+        "it, or it was cut off (the app closed, a crash, the phone restarted). You must NEVER end silently and NEVER just stop " +
+        "without a word. END your final reply with two short sections in plain English:\n**Summary — what I did:** the main " +
+        "things done and their result, including what failed or how far it got if it didn't finish.\n**What to do next:** the " +
+        "next step(s) for the owner (if work was left unfinished, say it can be resumed from where it stopped).\n" +
         "AND whenever you wrote or changed code (ARIN-PROTECTED: explain-after-coding), BEFORE the summary add:\n" +
         "**What I made — in plain English:** a detailed explanation for someone who is not a programmer: what the code " +
         "does for the person using it, each part and feature, and how it works in simple everyday words (no jargon).\n" +
@@ -73,7 +97,7 @@ object TaskSummary {
      */
     fun ensure(answer: String, steps: List<String>, failed: Boolean): String {
         if (steps.isEmpty() || hasSummary(answer)) return answer
-        val done = steps.map { it.lineSequence().first().trim().take(90) }.filter { it.isNotBlank() }.distinct()
+        val done = steps.map { plain(it.lineSequence().first().trim()) }.filter { it.isNotBlank() }.distinct()
         val shown = done.takeLast(6)
         return answer.trimEnd() + "\n\n**Summary — what I did:**\n" +
             (if (done.size > shown.size) "- …and ${done.size - shown.size} earlier steps\n" else "") +
@@ -85,6 +109,33 @@ object TaskSummary {
     }
 
     /** The Build tab's summary for a finished build, made by Arin (no AI). */
+    /** A step in plain English (what it did, not the command), so the owner can follow it without knowing code. */
+    fun plain(cmd: String): String {
+        val c = cmd.removePrefix("$").trim()
+        val first = c.substringBefore(' ').substringAfterLast('/').lowercase()
+        val arg = c.split(Regex("\\s+")).drop(1).lastOrNull { !it.startsWith("-") && it.length > 1 }?.trim('\'', '"')?.substringAfterLast('/')?.take(40).orEmpty()
+        val on = if (arg.isNotBlank()) " ($arg)" else ""
+        return when {
+            c.isBlank() -> ""
+            first in setOf("apkeditor", "apktool") && Regex("\\b(d|decode)\\b").containsMatchIn(c) -> "Unpacked the app so it could be edited$on"
+            first in setOf("apkeditor", "apktool") -> "Rebuilt the app from its unpacked files$on"
+            first in setOf("apksigner", "uber-apk-signer", "rebuild-sign.sh") -> "Signed the app so Android will install it$on"
+            first == "zipalign" -> "Prepared the APK for installing$on"
+            first in setOf("arin-build", "gradle", "gradlew", "./gradlew") -> "Compiled the app$on"
+            first == "adb" && c.contains("install") -> "Installed the app on the phone to test it"
+            first == "adb" -> "Checked the app on the phone"
+            first in setOf("curl", "wget") -> "Downloaded a file$on"
+            first in setOf("apt", "apt-get", "pip", "pip3", "npm", "sdkmanager", "arin-tools") -> "Installed tools it needed$on"
+            first in setOf("git", "gh") -> "Worked with the code on GitHub$on"
+            first in setOf("grep", "rg", "find", "ls", "cat", "head", "tail", "less", "file", "tree", "wc") -> "Looked through the files$on"
+            first in setOf("sed", "awk", "perl", "patch", "python", "python3") -> "Changed files$on"
+            first in setOf("unzip", "zip", "tar", "7z") -> "Packed or unpacked files$on"
+            first in setOf("jadx", "d2j-dex2jar", "androguard", "dexdump") -> "Read the app's code$on"
+            first in setOf("cp", "mv", "mkdir", "rm") -> "Moved or tidied files$on"
+            else -> "Ran: ${c.take(70)}"
+        }
+    }
+
     fun forBuild(success: Boolean, message: String, apkUrl: String?, codeOnlyFiles: Int?): Pair<String, String> = when {
         codeOnlyFiles != null -> "Wrote the code ($codeOnlyFiles file${if (codeOnlyFiles == 1) "" else "s"}); nothing is built yet." to
             "Pick where to build it below."

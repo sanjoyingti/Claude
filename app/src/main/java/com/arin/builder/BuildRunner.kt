@@ -19,6 +19,8 @@ data class SavedProject(
     val updated: Long = System.currentTimeMillis(),
     val project: Project? = null,
     val timeline: List<TimelineItem> = emptyList(),
+    /** True in snapshots saved while the build was running: if it's still true on the next launch, the build was killed mid-run (crash/battery). */
+    val wasRunning: Boolean = false,
 ) {
     val title: String get() = project?.appName
         ?: (timeline.firstOrNull { it is TimelineItem.User } as? TimelineItem.User)?.text?.take(50)
@@ -161,19 +163,37 @@ object BuildRunner {
     fun saveNow(context: Context, s: BuildSession = current) {
         pendingSaves[s.id]?.cancel()
         val app = context.applicationContext
-        val snapshot = SavedProject(s.id, System.currentTimeMillis(), s.project, s.timeline.toList())
+        val snapshot = SavedProject(s.id, System.currentTimeMillis(), s.project, s.timeline.toList(), wasRunning = s.running)
         io.launch { write(app, snapshot) }
     }
 
     private suspend fun writeNow(context: Context, s: BuildSession) {
         val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-            SavedProject(s.id, System.currentTimeMillis(), s.project, s.timeline.toList())
+            SavedProject(s.id, System.currentTimeMillis(), s.project, s.timeline.toList(), wasRunning = s.running)
         }
         write(context, snapshot)
     }
 
     /** One save at a time, so two never write the same file at once. */
     private val writeLock = Any()
+
+    /**
+     * On startup: ids of builds whose last saved snapshot was still "running" — i.e. the app was killed mid-build
+     * (crash/battery). Flips each flag off so it's reported only once. The build's checkpoint stays, so it can resume.
+     */
+    fun crashedSessions(context: Context): List<String> {
+        val out = mutableListOf<String>()
+        runCatching {
+            dir(context).listFiles { f -> f.name.endsWith(".json") }?.forEach { f ->
+                val sp = runCatching { json.decodeFromString<SavedProject>(f.readText()) }.getOrNull() ?: return@forEach
+                if (sp.wasRunning) {
+                    out += sp.id
+                    synchronized(writeLock) { runCatching { f.writeText(json.encodeToString(sp.copy(wasRunning = false))) } }
+                }
+            }
+        }
+        return out
+    }
 
     private fun write(context: Context, s: SavedProject) {
         if (s.timeline.isEmpty() && s.project == null) return

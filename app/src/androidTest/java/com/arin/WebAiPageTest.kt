@@ -45,6 +45,7 @@ class WebAiPageTest {
             <script>document.getElementById('box').addEventListener('paste', function(e){
               var f = e.clipboardData && e.clipboardData.files[0]; if (f) { e.preventDefault(); window.got = f.name + ':' + f.size; } });</script>
             </body></html>""")
+        PageJs.eval(w, "document.getElementById('box').focus();'ok'")   // the owner taps the chat box first
         assertEquals("pasted", PageJs.giveFile(w, bytes, "photo.png", "image/png"))
         assertEquals("photo.png:5000", PageJs.eval(w, "String(window.got)"))
         w.destroy()
@@ -53,12 +54,24 @@ class WebAiPageTest {
     @Test fun textOnlySiteGetsTheTextAndNothingIsSent() = runBlocking(Dispatchers.Main) {
         val w = page("""<html><body><form onsubmit="window.sent=1;return false"><textarea id="t" style="width:300px;height:80px"></textarea>
             <button>Send</button></form></body></html>""")
+        assertEquals("needsfocus", PageJs.giveFile(w, bytes, "app.zip", "application/zip"))   // never a guess at the box
+        PageJs.eval(w, "document.getElementById('t').focus();'ok'")
         assertEquals("ignored", PageJs.giveFile(w, bytes, "app.zip", "application/zip"))
         val part = WebAiText.parts("notes.txt", "line one\nline \"two\" </script>")[0]
         assertEquals("ok", PageJs.insertText(w, part))
         val v = PageJs.eval(w, "document.getElementById('t').value")
         assertTrue(v, v.contains("[File: notes.txt]") && v.contains("line one") && v.contains("/script>"))
         assertEquals("nothing was sent by itself", "undefined", PageJs.eval(w, "String(window.sent)"))
+        w.destroy()
+    }
+
+    @Test fun backgroundAskTypesAndSendsWithTheSitesButton() = runBlocking(Dispatchers.Main) {
+        val w = page("""<html><body><form onsubmit="window.sent=document.getElementById('t').value;return false">
+            <textarea id="t" style="width:300px;height:80px"></textarea><button aria-label="Send message">→</button></form></body></html>""")
+        PageJs.eval(w, "document.getElementById('t').focus();'ok'")
+        assertEquals("ok", PageJs.insertText(w, "What is 2+2?"))
+        assertEquals("ok", PageJs.send(w, "button"))
+        assertEquals("What is 2+2?", PageJs.eval(w, "String(window.sent)"))
         w.destroy()
     }
 }

@@ -38,7 +38,7 @@ $SDKM --sdk_root=$ANDROID_HOME "platforms;android-@@SDK@@" "build-tools;@@SDK@@.
 $SDKM --sdk_root=$ANDROID_HOME "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
 
 # 3. Native host tools for this CPU. Google ships aapt2/aidl/zipalign as x86-64 Linux binaries only, so on
-#    an ARM phone Gradle's downloaded aapt2 fails with "Exec format error". Fetch glibc arm64 builds.
+#    an ARM phone Gradle's downloaded aapt2 fails with "Exec format error". Fetch native arm64 builds.
 mkdir -p $ANDROID_HOME/arin
 A2=$ANDROID_HOME/arin/aapt2
 AIDL=$ANDROID_HOME/arin/aidl
@@ -46,7 +46,7 @@ ZA=$ANDROID_HOME/arin/zipalign
 # Fetch if ANY of the three is missing (so an existing install that only has aapt2 still gains aidl/zipalign).
 NEED=0
 if [ "$ARCH" != "x86_64" ]; then
-  "$A2" version >/dev/null 2>&1 || NEED=1
+  TZ= "$A2" version >/dev/null 2>&1 || NEED=1
   [ -x "$AIDL" ] || NEED=1
   [ -x "$ZA" ] || NEED=1
 fi
@@ -63,9 +63,9 @@ if [ "$NEED" = 1 ]; then
       F=$(find /tmp/a2 -type f -name "$T" | head -1)
       [ -n "$F" ] && { cp "$F" "$ANDROID_HOME/arin/$T"; chmod +x "$ANDROID_HOME/arin/$T"; }
     done
-    "$A2" version >/dev/null 2>&1 && [ -x "$AIDL" ] && [ -x "$ZA" ] && { echo "native tools from $REPO"; break; }
+    TZ= "$A2" version >/dev/null 2>&1 && [ -x "$AIDL" ] && [ -x "$ZA" ] && { echo "native tools from $REPO"; break; }
   done
-  if ! "$A2" version >/dev/null 2>&1; then
+  if ! TZ= "$A2" version >/dev/null 2>&1; then
     echo "Trying Ubuntu's aapt2…"
     apt-get install -y --no-install-recommends aapt >/dev/null 2>&1 || true
     command -v aapt2 >/dev/null 2>&1 && ln -sf "$(command -v aapt2)" "$A2"
@@ -95,7 +95,7 @@ mkdir -p /root/.gradle
   echo "org.gradle.workers.max=2"
   echo "kotlin.compiler.execution.strategy=in-process"
   echo "android.builder.sdkDownload=true"
-  if [ "$ARCH" != "x86_64" ] && "$A2" version >/dev/null 2>&1; then echo "android.aapt2FromMavenOverride=$A2"; fi
+  if [ "$ARCH" != "x86_64" ] && TZ= "$A2" version >/dev/null 2>&1; then echo "android.aapt2FromMavenOverride=$A2"; fi
 } > /root/.gradle/gradle.properties
 cat > /etc/profile.d/arin-android.sh <<'P'
 export ANDROID_HOME=/opt/android-sdk
@@ -103,30 +103,93 @@ export ANDROID_SDK_ROOT=/opt/android-sdk
 export PATH=$PATH:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools
 P
 
-# 6. arin-build: compiles a project folder into a debug APK, after checking every tool is present.
+# 6. arin-build: self-healing compiler for Android projects (auto-installs missing tools/SDK platforms and retries env errors).
 cat > /usr/local/bin/arin-build <<'B'
 #!/bin/bash
 # Usage: arin-build /path/to/project  — builds a debug APK and prints ARIN_APK=<path> when it works.
 set -o pipefail
-. /etc/profile.d/arin-android.sh
+[ -f /etc/profile.d/arin-android.sh ] && . /etc/profile.d/arin-android.sh
+export ANDROID_HOME="${ANDROID_HOME:-/opt/android-sdk}"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export UV_USE_IO_URING=0 GLIBC_TUNABLES=glibc.pthread.rseq=0
 ARCH=$(uname -m)
-# Preflight: fail early with a precise message if any build tool is missing.
-miss=""
-command -v javac >/dev/null 2>&1 || miss="$miss JDK(javac)"
-[ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ] || miss="$miss SDK-cmdline-tools"
-ls "$ANDROID_HOME"/platforms/android-* >/dev/null 2>&1 || miss="$miss Android-platform"
-ls "$ANDROID_HOME"/build-tools/*/ >/dev/null 2>&1 || miss="$miss build-tools"
-if [ "$ARCH" != "x86_64" ]; then "$ANDROID_HOME/arin/aapt2" version >/dev/null 2>&1 || miss="$miss aapt2($ARCH)"; fi
+
+# Preflight: auto-install any missing build tool instead of giving up.
+check_missing(){
+  local m=""
+  command -v javac >/dev/null 2>&1 || m="$m JDK(javac)"
+  [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ] || m="$m SDK-cmdline-tools"
+  ls "$ANDROID_HOME"/platforms/android-* >/dev/null 2>&1 || m="$m Android-platform"
+  ls "$ANDROID_HOME"/build-tools/*/ >/dev/null 2>&1 || m="$m build-tools"
+  if [ "$ARCH" != "x86_64" ]; then TZ= "$ANDROID_HOME/arin/aapt2" version >/dev/null 2>&1 || m="$m aapt2($ARCH)"; fi
+  echo "$m"
+}
+
+miss=$(check_missing)
+if [ -n "$miss" ] && [ -f /root/.arin/setup-android-build.sh ]; then
+  echo "Auto-installing missing build tools:$miss…"
+  [ -f /root/.arin/dpkg-repair.sh ] && bash /root/.arin/dpkg-repair.sh || true
+  bash /root/.arin/setup-android-build.sh || true
+  [ -f /etc/profile.d/arin-android.sh ] && . /etc/profile.d/arin-android.sh
+  miss=$(check_missing)
+fi
 if [ -n "$miss" ]; then echo "Missing build tools:$miss — run Settings → Linux → Install Android build tools."; exit 3; fi
+
 cd "${1:-.}" || { echo "No such folder: $1"; exit 2; }
 if ! { [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; } && ! command -v gradle >/dev/null 2>&1; then
   echo "No Gradle: this project has no ./gradlew wrapper and system gradle is missing."; exit 3
 fi
+
+# Auto-install the project's exact compileSdk platform if missing, and accept SDK licenses.
+SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+if [ -x "$SDKM" ]; then
+  req_sdk=$(grep -hEo 'compileSdk(Version)?[[:space:]=]+([0-9]{2})' app/build.gradle* build.gradle* 2>/dev/null | grep -oE '[0-9]{2}' | sort -u | tail -1 || true)
+  if [ -n "$req_sdk" ] && [ ! -d "$ANDROID_HOME/platforms/android-$req_sdk" ]; then
+    echo "Installing Android SDK platform android-$req_sdk for this project…"
+    yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+    "$SDKM" --sdk_root="$ANDROID_HOME" "platforms;android-$req_sdk" "build-tools;${req_sdk}.0.0" 2>&1 | grep -v '^\[' | tail -3 || true
+  fi
+fi
+
+# Ensure Gradle uses native ARM aapt2 on non-x86_64 phones.
+if [ "$ARCH" != "x86_64" ] && TZ= "$ANDROID_HOME/arin/aapt2" version >/dev/null 2>&1; then
+  mkdir -p /root/.gradle
+  if ! grep -q '^android\.aapt2FromMavenOverride=' /root/.gradle/gradle.properties 2>/dev/null; then
+    echo "android.aapt2FromMavenOverride=$ANDROID_HOME/arin/aapt2" >> /root/.gradle/gradle.properties
+  fi
+fi
+
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 if [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then GR=./gradlew; else GR=gradle; fi
-$GR assembleDebug --console=plain --stacktrace 2>&1 | tee build.log | grep -E --line-buffered '^> Task|^e: |error:|BUILD|FAILURE|What went wrong|^w: ' | grep -v ' UP-TO-DATE$\| NO-SOURCE$\| SKIPPED$'
-code=${PIPESTATUS[0]}
+
+run_gradle(){
+  $GR assembleDebug --console=plain --stacktrace 2>&1 | tee build.log \
+    | grep -E --line-buffered '^> Task|^e: |error:|BUILD|FAILURE|What went wrong|^w: ' \
+    | grep -v ' UP-TO-DATE$\| NO-SOURCE$\| SKIPPED$'
+  return ${PIPESTATUS[0]}
+}
+
+run_gradle
+code=$?
+
+# Self-healing retry once on environment / SDK / aapt2 / corrupt-cache errors.
+if [ "$code" != 0 ] && grep -qiE 'Exec format error|cannot execute binary|licen[cs]e|Failed to install the following Android SDK|zip END header not found|Could not open init generic class cache|No such file or directory: .*aapt2' build.log 2>/dev/null; then
+  echo "Detected build environment issue — auto-repairing and retrying once…"
+  if grep -qiE 'licen[cs]e|Failed to install the following Android SDK' build.log 2>/dev/null && [ -x "$SDKM" ]; then
+    yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+    miss_pkg=$(grep -oE '(platforms;android-[0-9]+|build-tools;[0-9.]+)' build.log | sort -u | tr '\n' ' ' || true)
+    [ -n "$miss_pkg" ] && "$SDKM" --sdk_root="$ANDROID_HOME" $miss_pkg 2>&1 | grep -v '^\[' | tail -5 || true
+  fi
+  if grep -qiE 'Exec format error|cannot execute binary|No such file or directory: .*aapt2' build.log 2>/dev/null && [ -f /root/.arin/setup-android-build.sh ]; then
+    bash /root/.arin/setup-android-build.sh || true
+  fi
+  if grep -qiE 'zip END header not found|Could not open init generic class cache' build.log 2>/dev/null; then
+    rm -rf /root/.gradle/caches/transforms-* /root/.gradle/wrapper/dists 2>/dev/null || true
+  fi
+  run_gradle
+  code=$?
+fi
+
 if [ "$code" = 0 ]; then
   APK=$(find . -path '*/build/outputs/apk/*' -name '*.apk' -newer local.properties | head -1)
   [ -n "$APK" ] || APK=$(find . -path '*/build/outputs/apk/*' -name '*.apk' | head -1)
@@ -146,8 +209,8 @@ gradle --version 2>/dev/null | grep -m1 Gradle
 echo "Platforms: $(ls $ANDROID_HOME/platforms 2>/dev/null | tr '\n' ' ')"
 echo "Build-tools: $(ls $ANDROID_HOME/build-tools 2>/dev/null | tr '\n' ' ')"
 if [ "$ARCH" != "x86_64" ]; then
-  "$A2" version >/dev/null 2>&1 && echo "aapt2: $("$A2" version 2>/dev/null | head -1)" || echo "aapt2: MISSING for $ARCH"
+  TZ= "$A2" version >/dev/null 2>&1 && echo "aapt2: $(TZ= "$A2" version 2>/dev/null | head -1)" || echo "aapt2: MISSING for $ARCH"
   [ -x "$AIDL" ] && echo "aidl: native $ARCH" || echo "aidl: not replaced (only needed for AIDL projects)"
 fi
 [ -f "$KS" ] && echo "debug keystore: ready"
-if [ "$ARCH" = "x86_64" ] || "$A2" version >/dev/null 2>&1; then echo "ANDROID_BUILD_READY"; else echo "aapt2 for $ARCH is missing: apps will still build on GitHub."; fi
+if [ "$ARCH" = "x86_64" ] || TZ= "$A2" version >/dev/null 2>&1; then echo "ANDROID_BUILD_READY"; else echo "aapt2 for $ARCH is missing: apps will still build on GitHub."; fi

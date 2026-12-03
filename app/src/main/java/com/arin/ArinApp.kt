@@ -18,6 +18,7 @@ class ArinApp : Application() {
         super.onCreate()
         runCatching { com.arin.settings.ArinFolder.ensure(this) } // the one Arin folder (remade if it went missing)
         instance = this
+        runCatching { com.arin.data.Features.load(this) } // parts of Arin the owner removed (no rebuild needed)
         CrashLog.install(this)
         CrashLog.checkExitReasons(this)
         // ARIN-PROTECTED: rule-integrity — the running app's model instructions are compared with the owner-approved ones.
