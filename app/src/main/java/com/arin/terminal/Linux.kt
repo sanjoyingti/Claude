@@ -643,6 +643,7 @@ object Linux {
             !File(root, DPKG_REPAIR_SCRIPT.removePrefix("/")).exists()
         ) runCatching { configure(context) }
         val id = UUID.randomUUID().toString().replace("-", "").take(12)
+        val startedAt = System.currentTimeMillis()
         val done = "__ARIN_DONE_${id}__"
         // The command goes in a script file, so no quoting is needed. Its exit code is printed on a
         // marker line, so background jobs it leaves running don't keep us waiting.
@@ -732,7 +733,13 @@ object Linux {
                 runCatching { script.delete() }; runCatching { cwdFile.delete() }
                 return@withContext Linux.run(context, command, timeoutMs, workDir, onOutput)
             }
-            Termux.Result(out.toString(), err.toString(), code, null, cwd = cwd)
+            // The memory guard stopped part of this command so Android wouldn't close Arin: say so plainly.
+            val stopped = com.arin.MemoryWatch.lastStop?.takeIf { it.time >= startedAt }
+            val errText = err.toString() + (stopped?.let {
+                "\n[Arin stopped \"${it.what.take(120)}\" — it was using ${it.mb} MB and the phone was almost out of memory, so Android " +
+                    "would have closed Arin. Do this in smaller steps, with smaller files, or with less memory.]\n"
+            } ?: "")
+            Termux.Result(out.toString(), errText, code, null, cwd = cwd)
         } catch (e: TimeoutCancellationException) {
             kill(process)
             Termux.Result(out.toString(), err.toString(), null, "Stopped after ${timeoutMs / 60_000} min without finishing.")

@@ -39,6 +39,52 @@ object MemoryWatch {
                 delay(30_000)
             }
         }
+        // Memory guard: a command in Arin's Linux that eats the phone's memory is stopped before Android closes Arin.
+        ArinApp.scope.launch(Dispatchers.IO) {
+            while (true) {
+                runCatching { guard(app) }
+                delay(2_000)
+            }
+        }
+    }
+
+    /** A Linux command Arin stopped to keep itself alive: when, what, how much memory. */
+    class Stop(val time: Long, val what: String, val mb: Long)
+
+    @Volatile var lastStop: Stop? = null
+        private set
+
+    /**
+     * The owner's crash (2026-12-04): a command in Arin's Linux grew to 5.8 GB, the phone fell to 593 MB free and Android
+     * closed Arin itself. Now, when the phone gets that low, the biggest of Arin's own Linux processes is stopped instead
+     * (the command fails with a note saying why), so Arin keeps running.
+     */
+    private fun guard(c: Context) {
+        val am = c.getSystemService(ActivityManager::class.java)
+        val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val limit = maxOf(900L * 1_048_576, mi.threshold + 300L * 1_048_576)
+        if (mi.availMem > limit) return
+        val me = android.os.Process.myPid()
+        val uid = android.os.Process.myUid()
+        var best = -1
+        var bestKb = 0L
+        File("/proc").listFiles()?.forEach { d ->
+            val pid = d.name.toIntOrNull() ?: return@forEach
+            if (pid == me) return@forEach
+            val status = runCatching { File(d, "status").readText() }.getOrNull() ?: return@forEach
+            if (Regex("""(?m)^Uid:\s+(\d+)""").find(status)?.groupValues?.get(1)?.toIntOrNull() != uid) return@forEach
+            val kb = Regex("""(?m)^VmRSS:\s+(\d+)""").find(status)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            if (kb > bestKb) { bestKb = kb; best = pid }
+        }
+        if (best <= 0 || bestKb < 300L * 1024) return
+        val what = runCatching { File("/proc/$best/cmdline").readText().replace('\u0000', ' ').trim() }.getOrDefault("").ifBlank { "pid $best" }
+        android.os.Process.sendSignal(best, android.os.Process.SIGNAL_KILL)
+        val stop = Stop(System.currentTimeMillis(), what.take(200), bestKb / 1024)
+        lastStop = stop
+        runCatching {
+            val f = notesFile(c)
+            f.appendText("${time()} | STOPPED a Linux command using ${stop.mb} MB (phone free ${mi.availMem / 1_048_576} MB): ${stop.what}\n")
+        }
     }
 
     /** One line: time, on screen or not, what's running, Arin's memory, Linux's memory, the phone's free memory. */
