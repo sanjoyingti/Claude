@@ -1051,7 +1051,9 @@ class BuildAgent(
                     is LocalBuild.Outcome.Skipped -> {
                         if (localOnly) {
                             saveProject(repo, null)
-                            return BuildResult(false, "The phone couldn't run the build: ${out.reason.take(200)}", log = out.reason)
+                            return BuildResult(false, "The phone couldn't run the build: ${out.reason.take(200)}. Your app's code wasn't " +
+                                "changed. Settings → Linux → Install Android build tools repairs this phone's tools; or say " +
+                                "\"build on github\" to build it there.", log = out.reason)
                         }
                         step(BuildEvent.Kind.STEP, "Couldn't build on this phone (${out.reason.take(120)}); GitHub will build it")
                         useLocal = false

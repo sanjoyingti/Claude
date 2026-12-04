@@ -71,7 +71,7 @@ object LocalBuild {
     private val envError = Regex("""(OutOfMemoryError|Java heap space|Could not resolve|Could not GET|Could not download|UnknownHost|timed out|Connection reset|daemon disappeared|Killed|Bad system call|cannot execute binary|Exec format error|No such file or directory: .*aapt2|SDK location not found|licen[cs]e)""", RegexOption.IGNORE_CASE)
 
     private val autoRepairError = Regex(
-        "(?i)(Missing build tools|Exec format error|cannot execute binary|No such file or directory: .*aapt2|SDK location not found|licen[cs]e|arin-build:.*not found|No Gradle)"
+        "(?i)(ARIN_TOOLS_MISSING|Missing build tools|Exec format error|cannot execute binary|No such file or directory: .*aapt2|SDK location not found|licen[cs]e|arin-build:.*not found|No Gradle)"
     )
 
     /** Runs the build and sorts the result into compiled / code errors / couldn't build here. */
@@ -102,6 +102,16 @@ object LocalBuild {
             return withContext(Dispatchers.IO) { save(context, apk, appName) }
         }
         if (r.error != null) return Outcome.Skipped(r.error)
+        // Owner's request (2026-12-04): a build that never reached Gradle (tools still missing, setup output only) is a
+        // problem with this phone's build tools, never with the app's code — so no model is asked to "fix" the code.
+        out.lines().firstOrNull { it.startsWith("Flutter apps can't be compiled") }?.let { return Outcome.Skipped(it.trim()) }
+        if (out.contains("ARIN_TOOLS_MISSING") || out.contains("Missing build tools") ||
+            !Regex("""(?m)^> Task |BUILD FAILED|^e: |FAILURE: """).containsMatchIn(out)) {
+            val why = out.lines().firstOrNull { it.contains("ARIN_TOOLS_MISSING") }?.substringAfter("ARIN_TOOLS_MISSING:")?.trim()
+                ?: out.lines().lastOrNull { it.isNotBlank() && !it.startsWith("Auto-installing") && !it.startsWith("Downloading") }?.trim()
+                ?: "the build tools didn't start"
+            return Outcome.Skipped("This phone's Android build tools aren't ready (${why.take(160)}) — not a problem in the app's code")
+        }
         val errors = GitHubClient.extractErrors(out.substringAfter("---- errors ----", out).lines())
             .ifBlank { out.lines().filter { it.isNotBlank() }.takeLast(30).joinToString("\n") }
         return if (codeError.containsMatchIn(errors) && !envError.containsMatchIn(errors.lines().take(6).joinToString("\n"))) {

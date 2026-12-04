@@ -31,11 +31,85 @@ if [ ! -x $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager ]; then
 fi
 SDKM=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
 yes | $SDKM --sdk_root=$ANDROID_HOME --licenses >/dev/null 2>&1 || true
+# Android SDK packages one at a time (owner's request, 2026-12-04): sdkmanager first; if it can't (an exact version that
+# doesn't exist, a broken sdkmanager, a bad network moment), Arin reads Google's repository list itself, picks the
+# package — or the newest release of that line (build-tools;37.0.0 → newest 37.x) — and downloads it directly.
+mkdir -p /usr/local/lib
+cat > /usr/local/lib/arin-sdk-url.py <<'PY'
+import sys, re, urllib.request, xml.etree.ElementTree as ET
+want = sys.argv[1]
+base = "https://dl.google.com/android/repository/"
+xml = urllib.request.urlopen(base + "repository2-3.xml", timeout=60).read()
+root = ET.fromstring(xml)
+def local(t): return t.rsplit('}', 1)[-1]
+pkgs = {}
+for p in root.iter():
+    if local(p.tag) != "remotePackage": continue
+    path = p.get("path", "")
+    ch = ""
+    url = None
+    for e in p.iter():
+        n = local(e.tag)
+        if n == "channelRef": ch = e.get("ref", "")
+        if n == "archive":
+            host = None; u = None
+            for a in e.iter():
+                if local(a.tag) == "host-os": host = (a.text or "").strip()
+                if local(a.tag) == "url" and u is None: u = (a.text or "").strip()
+            if host in (None, "", "linux") and u: url = u
+    if url and ch in ("", "channel-0"): pkgs[path] = url
+def vkey(p): return [int(x) for x in re.findall(r"\d+", p)]
+if want in pkgs:
+    print(want, base + pkgs[want]); sys.exit(0)
+m = re.match(r"platforms;android-(\d+)$", want)
+if m:
+    # Since Android 36.1 Google names platforms with a minor version: android-37 is "android-37.0" (else the newest 37.x).
+    n = m.group(1)
+    if "platforms;android-%s.0" % n in pkgs:
+        print("platforms;android-%s.0" % n, base + pkgs["platforms;android-%s.0" % n]); sys.exit(0)
+    c = sorted([p for p in pkgs if re.match(r"platforms;android-%s\.\d+$" % n, p)], key=vkey)
+    if c: print(c[-1], base + pkgs[c[-1]]); sys.exit(0)
+m = re.match(r"build-tools;(\d+)", want)
+if m:
+    c = sorted([p for p in pkgs if re.match(r"build-tools;%s\.\d+\.\d+$" % m.group(1), p)], key=vkey)
+    if c: print(c[-1], base + pkgs[c[-1]]); sys.exit(0)
+sys.exit(1)
+PY
+cat > /usr/local/bin/arin-sdk-get <<'G'
+#!/bin/bash
+# Usage: arin-sdk-get "platforms;android-37" "build-tools;37.0.0" …  — installs each Android SDK package that's missing.
+export ANDROID_HOME="${ANDROID_HOME:-/opt/android-sdk}"
+SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+fetch(){ if command -v arin-fetch >/dev/null 2>&1; then arin-fetch "$@"; else curl -fL --retry 5 -sS -o "$2" "$1"; fi; }
+have(){ local d="$ANDROID_HOME/$(echo "$1" | tr ';' '/')"; [ -f "$d/source.properties" ] || [ -f "$d/package.xml" ]; }
+rc=0
+for P in "$@"; do
+  have "$P" && continue
+  if [ -x "$SDKM" ]; then yes | "$SDKM" --sdk_root="$ANDROID_HOME" "$P" 2>&1 | grep -v '^\[' | tail -2; fi
+  have "$P" && continue
+  # build-tools;X.0.0 that doesn't exist: the newest X.y.z already here is enough.
+  case "$P" in build-tools\;*) M=${P#build-tools;}; M=${M%%.*}; ls -d "$ANDROID_HOME/build-tools/$M".*/ >/dev/null 2>&1 && continue ;; esac
+  L=$(python3 /usr/local/lib/arin-sdk-url.py "$P" 2>/dev/null) || { echo "Android SDK: $P isn't in Google's list"; rc=1; continue; }
+  REAL=${L%% *}; URL=${L#* }
+  have "$REAL" && continue
+  echo "Downloading $REAL directly from Google…"
+  rm -rf /tmp/sdkpkg && mkdir -p /tmp/sdkpkg
+  if fetch "$URL" /tmp/sdkpkg/pkg.zip "$REAL" && unzip -q /tmp/sdkpkg/pkg.zip -d /tmp/sdkpkg/x; then
+    TOPD=$(find /tmp/sdkpkg/x -mindepth 1 -maxdepth 1 -type d | head -1)
+    DEST="$ANDROID_HOME/$(echo "$REAL" | tr ';' '/')"
+    if [ -n "$TOPD" ]; then mkdir -p "$(dirname "$DEST")"; rm -rf "$DEST"; mv "$TOPD" "$DEST"; echo "Installed $REAL"; else rc=1; fi
+  else
+    echo "Couldn't download $REAL"; rc=1
+  fi
+  rm -rf /tmp/sdkpkg
+done
+exit $rc
+G
+chmod +x /usr/local/bin/arin-sdk-get
 echo "Installing Android platform @@SDK@@ + build-tools + platform-tools…"
-$SDKM --sdk_root=$ANDROID_HOME "platforms;android-@@SDK@@" "build-tools;@@SDK@@.0.0" "platform-tools" 2>&1 | grep -v '^\[' | tail -3 || true
-# If this phone's exact build-tools revision isn't X.0.0, grab whatever the platform pulls in; and keep a
-# fallback platform + build-tools so projects with a lower compileSdk also build. Gradle fetches the rest.
-$SDKM --sdk_root=$ANDROID_HOME "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
+# One package at a time: one version that doesn't exist no longer stops the others. A fallback platform + build-tools
+# too, so projects with a lower compileSdk also build. Gradle fetches the rest.
+arin-sdk-get "platforms;android-@@SDK@@" "build-tools;@@SDK@@.0.0" "platform-tools" "platforms;android-35" "build-tools;35.0.0" || true
 
 # 3. Native host tools for this CPU. Google ships aapt2/aidl/zipalign as x86-64 Linux binaries only, so on
 #    an ARM phone Gradle's downloaded aapt2 fails with "Exec format error". Fetch native arm64 builds.
@@ -223,7 +297,7 @@ if [ -n "$miss" ] && [ -f /root/.arin/setup-android-build.sh ]; then
   [ -f /etc/profile.d/arin-android.sh ] && . /etc/profile.d/arin-android.sh
   miss=$(check_missing)
 fi
-if [ -n "$miss" ]; then echo "Missing build tools:$miss — run Settings → Linux → Install Android build tools."; exit 3; fi
+if [ -n "$miss" ]; then echo "ARIN_TOOLS_MISSING: this phone's Android build tools aren't complete ($miss) — not a problem in the app's code. Settings → Linux → Install Android build tools repairs them."; exit 3; fi
 
 cd "${1:-.}" || { echo "No such folder: $1"; exit 2; }
 TOP=$(pwd)
@@ -266,10 +340,10 @@ fi
 SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 if [ -x "$SDKM" ]; then
   req_sdk=$(grep -rhEo 'compileSdk(Version)?[[:space:]=]+([0-9]{2})' --include='build.gradle*' . 2>/dev/null | grep -oE '[0-9]{2}' | sort -u | tail -1 || true)
-  if [ -n "$req_sdk" ] && [ ! -d "$ANDROID_HOME/platforms/android-$req_sdk" ]; then
+  if [ -n "$req_sdk" ] && ! ls -d "$ANDROID_HOME/platforms/android-$req_sdk" "$ANDROID_HOME/platforms/android-$req_sdk".* >/dev/null 2>&1; then
     echo "Installing Android SDK platform android-$req_sdk for this project…"
     yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
-    "$SDKM" --sdk_root="$ANDROID_HOME" "platforms;android-$req_sdk" "build-tools;${req_sdk}.0.0" 2>&1 | grep -v '^\[' | tail -3 || true
+    arin-sdk-get "platforms;android-$req_sdk" "build-tools;${req_sdk}.0.0" || true
   fi
 fi
 
@@ -324,7 +398,7 @@ if [ "$code" != 0 ] && grep -qiE 'Exec format error|cannot execute binary|licen[
   if grep -qiE 'licen[cs]e|Failed to install the following Android SDK' build.log 2>/dev/null && [ -x "$SDKM" ]; then
     yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
     miss_pkg=$(grep -oE '(platforms;android-[0-9]+|build-tools;[0-9.]+)' build.log | sort -u | tr '\n' ' ' || true)
-    [ -n "$miss_pkg" ] && "$SDKM" --sdk_root="$ANDROID_HOME" $miss_pkg 2>&1 | grep -v '^\[' | tail -5 || true
+    [ -n "$miss_pkg" ] && arin-sdk-get $miss_pkg || true
   fi
   if grep -qiE 'Exec format error|cannot execute binary|No such file or directory: .*aapt2' build.log 2>/dev/null && [ -f /root/.arin/setup-android-build.sh ]; then
     bash /root/.arin/setup-android-build.sh || true
