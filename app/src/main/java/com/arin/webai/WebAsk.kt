@@ -121,7 +121,18 @@ object WebAsk {
     suspend fun ask(chat: String, site: WebAiSite, request: String, files: List<FileToGive> = emptyList(), newConversation: Boolean = false, onStage: (String) -> Unit = {}): Reply {
         val p = Pending(chat, site, request, files, onStage, newConversation)
         pending[chat] = p
+        // Background (owner's request, 2026-12-04): the hidden pages run inside Arin's window. With Arin closed, a
+        // notification asks the owner to open it; the request then goes on by itself.
+        if (!hostOpen) notifyOwner(chat, "Arin needs to ask ${site.name}", "Tap to open Arin — it asks ${site.name} and carries on by itself.")
         return try { p.result.await() } finally { if (pending[chat] === p) pending.remove(chat) }
+    }
+
+    /** True while Arin's window is open (even behind other apps), so the hidden Web AI pages can run. */
+    @Volatile var hostOpen = false
+
+    /** A notification that opens Arin (Arin may be in the background or closed). */
+    fun notifyOwner(chat: String, title: String, text: String) {
+        runCatching { com.arin.app.ReplyService.notifyReply(com.arin.ArinApp.instance, chat, title, text) }
     }
 
     /** The owner's answer from the sheet (or null: closed without one); also ends a background ask (the reply was stopped). */

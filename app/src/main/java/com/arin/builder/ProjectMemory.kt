@@ -107,6 +107,13 @@ class ProjectMemory private constructor(private val file: java.io.File, private 
         if (t.length() > 0 && o.optString("fixedBy").isBlank()) { o.put("fixedBy", t.getString(t.length() - 1)); save() }
     }
 
+    /** The fix that worked for error [fp] in this project, and the error's line ("" if none yet). */
+    fun fixedBy(fp: String): Pair<String, String> {
+        val e = arr("errors")
+        val o = (0 until e.length()).map { e.getJSONObject(it) }.firstOrNull { it.optString("fp") == fp } ?: return "" to ""
+        return o.optString("fixedBy") to o.optString("line")
+    }
+
     /** What this project already knows about error [fp]: earlier tries (didn't work) and the fix that worked. */
     fun knownAbout(fp: String): String {
         val e = arr("errors")

@@ -61,6 +61,8 @@ object WebAskPages {
  */
 @Composable
 fun WebAskBackground() {
+    // The hidden pages live in Arin's window: while it's open (even behind other apps) requests run here.
+    DisposableEffect(Unit) { WebAsk.hostOpen = true; onDispose { WebAsk.hostOpen = false } }
     WebAskPages.pages.values.toList().forEach { pg -> key(pg.key) { HiddenPage(pg) } }
     WebAsk.pending.values.filter { !it.manual }.forEach { p -> key(p) { AskRunner(p) } }
     // Idle pages close after a while.
@@ -118,6 +120,8 @@ private fun AskRunner(p: WebAsk.Pending) {
     fun handOver(why: String) {
         p.onStage("Over to you: $why Finish it on $name, then tap \"Use this answer\".")
         p.manual = true
+        // Arin may be in the background (owner's request, 2026-12-04): a notification says it needs the owner.
+        WebAsk.notifyOwner(p.chat, "Arin needs you on $name", "$why Tap to open Arin and finish it there.")
     }
 
     LaunchedEffect(p) {

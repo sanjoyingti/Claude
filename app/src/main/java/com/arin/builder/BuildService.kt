@@ -132,7 +132,9 @@ class BuildService : Service() {
                         description = request.description + "\n\nTHE OWNER'S DIRECTIONS ADDED WHILE WORKING:\n" + more,
                         project = null, resume = false,
                     ) else request.copy(
-                        description = more, project = session.project ?: request.project, resume = false, stopAfterWriting = false,
+                        description = more, project = session.project ?: request.project, resume = false,
+                        // Owner's strict rule (2026-12-04): new coding is written first, then the owner is asked where to build.
+                        stopAfterWriting = true,
                         requirements = "", retryHint = "",
                     )
                     continue

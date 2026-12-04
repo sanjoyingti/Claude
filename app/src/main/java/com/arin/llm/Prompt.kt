@@ -359,6 +359,18 @@ object Prompt {
         return followUpFix.containsMatchIn(t) && !newWorkAsk.containsMatchIn(t)
     }
 
+    /**
+     * The owner's own words ask for the Web AI ("ask the web AI", "check with ChatGPT" when that's one of their sites):
+     * with Helper Mode and Ask web off, the main model works alone unless the owner asks like this (owner's rule, 2026-12-04).
+     */
+    fun asksWebAi(text: String, sites: List<String>): Boolean {
+        val t = text.lowercase()
+        if (Regex("""\b(ask|check with|consult|use)\s+(the\s+|a\s+)?web\s*-?\s*ai\b""").containsMatchIn(t)) return true
+        return sites.any { s ->
+            s.isNotBlank() && Regex("""\b(ask|check with|consult)\s+(the\s+)?""" + Regex.escape(s.lowercase()) + """\b""").containsMatchIn(t)
+        }
+    }
+
     private val followUpFix = Regex("""(?i)\b(fix\s+(it|this|that|them|these|those|the\s+(errors?|issues?|problems?|bugs?|build|crash(es)?|app))|try\s+(it\s+)?again|retry|continue|carry\s+on|go\s+on|keep\s+going|resume|still\s+(not\s+working|fail(s|ing)?|broken|crash(es|ing)?|the\s+same|(getting|gives?|giving|shows?|showing)\s+(an?\s+|the\s+)?(same\s+)?errors?)|failed|didn'?t\s+work|did\s+not\s+work|not\s+working|isn'?t\s+working|doesn'?t\s+work|does\s+not\s+work|same\s+errors?)\b""")
     private val newWorkAsk = Regex("""(?i)\b(add|adding|change|changing|create|update|remove|delete|replace|rename|implement|redesign)\b""")
 

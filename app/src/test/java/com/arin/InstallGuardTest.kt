@@ -216,4 +216,31 @@ class QuickQuestionTest {
         assertFalse(com.arin.webai.WebAsk.looksRefused("Use a spoon: scoop the food and bring it to your mouth.", hasCode = false))
         assertFalse(com.arin.webai.WebAsk.looksRefused("I can't see your files, but here is the fix:", hasCode = true))
     }
+
+    // Error doctor (owner's request, 2026-12-04): a library the code imports but the project lacks is found and added.
+    @Test fun missingLibrariesAreFound() {
+        val files = mapOf("app/src/main/java/a/LookStore.kt" to "package a\nimport androidx.datastore.preferences.preferencesDataStore\nimport androidx.datastore.preferences.core.edit\n")
+        val need = com.arin.builder.KotlinLibraries.needed(files, setOf("androidx.core:core-ktx"))
+        assertTrue(need.any { it.startsWith("androidx.datastore:datastore-preferences:") })
+        assertTrue(com.arin.builder.KotlinLibraries.needed(files, setOf("androidx.datastore:datastore-preferences")).isEmpty())
+        val g = com.arin.builder.KotlinLibraries.addToGradle("android {}\ndependencies {\n    implementation(\"x:y:1\")\n}\n", listOf("androidx.datastore:datastore-preferences:1.1.7"), kts = true)!!
+        assertTrue(g.contains("implementation(\"androidx.datastore:datastore-preferences:1.1.7\")"))
+        assertTrue("androidx.datastore:datastore-preferences" in com.arin.builder.KotlinLibraries.inGradle(g))
+    }
+
+    @Test fun dataStoreImportsAreAdded() {
+        val text = "package a\n\nval Context.dataStore by preferencesDataStore(name = \"s\")\nval K = stringPreferencesKey(\"k\")\n"
+        val (out, _) = com.arin.builder.KotlinImports.fix("a/LookStore.kt", text, emptySet())
+        assertTrue(out.contains("import androidx.datastore.preferences.preferencesDataStore"))
+        assertTrue(out.contains("import androidx.datastore.preferences.core.stringPreferencesKey"))
+        val prefs = "package a\nfun f(p: android.content.SharedPreferences) { p.edit { putString(\"a\", \"b\") } }\n"
+        assertFalse(com.arin.builder.KotlinImports.fix("a/P.kt", prefs, emptySet(), setOf("edit")).first.contains("androidx.datastore"))
+    }
+
+    // Owner's rule (2026-12-04): with Helper Mode off, the Web AI only when the owner asks for it in words (or Ask web is on).
+    @Test fun ownerAskingForTheWebAiIsSeen() {
+        assertTrue(com.arin.llm.Prompt.asksWebAi("ask the web AI how to fix this", emptyList()))
+        assertTrue(com.arin.llm.Prompt.asksWebAi("check with ChatGPT first", listOf("ChatGPT")))
+        assertFalse(com.arin.llm.Prompt.asksWebAi("fix the login screen", listOf("ChatGPT")))
+    }
 }

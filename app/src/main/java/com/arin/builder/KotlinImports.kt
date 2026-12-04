@@ -90,6 +90,13 @@ object KotlinImports {
         a("androidx.room", ::type, "RoomDatabase", "Room", "OnConflictStrategy")
         a("androidx.navigation.compose", ::call, "NavHost", "composable", "rememberNavController")
         a("androidx.navigation", ::type, "NavHostController", "NavController")
+        // DataStore (error doctor, 2026-12-04): the import is added here; KotlinLibraries adds the library itself.
+        a("androidx.datastore.preferences", ::call, "preferencesDataStore")
+        a("androidx.datastore.preferences.core", ::call, "stringPreferencesKey", "intPreferencesKey", "booleanPreferencesKey",
+            "longPreferencesKey", "floatPreferencesKey", "doublePreferencesKey", "stringSetPreferencesKey")
+        add(Sym("Preferences", "androidx.datastore.preferences.core.Preferences", false, Regex("""DataStore<\s*Preferences\s*>|:\s*Preferences\b|<\s*Preferences\s*>""")))
+        add(Sym("edit", "androidx.datastore.preferences.core.edit", false, Regex("""\.edit\s*\{\s*(\w+\s*->|it\s*\[)""")))
+        a("androidx.datastore.core", ::type, "DataStore")
     }
     private val byName = table.groupBy { it.name }
 
@@ -164,6 +171,7 @@ object KotlinImports {
             // only names the compiler itself reported missing are added then.
             if (wildcard && s.name !in mustHave) continue
             if (s.import.startsWith("androidx.room.") && !room && s.name !in mustHave) continue
+            if (s.import.startsWith("androidx.datastore.") && !text.contains("datastore", ignoreCase = true)) continue
             if (s.name in mustHave || s.use.containsMatchIn(code)) add += s.import
         }
         // Icons.Default.Add / Icons.Filled.X / Icons.Outlined.X / Icons.AutoMirrored.Filled.X → their own imports.

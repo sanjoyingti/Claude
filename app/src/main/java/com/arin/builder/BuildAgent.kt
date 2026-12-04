@@ -898,6 +898,8 @@ class BuildAgent(
             if (!self) runCatching { syntaxGuard() }
             if (!self) runCatching { importGuard() }
             if (!self) runCatching { duplicateGuard() }
+            // Error doctor (owner's request, 2026-12-04): libraries the code uses but the project lacks — added before upload.
+            if (!self) runCatching { libraryGuard() }
             if (depsChanged) {
                 val gradle = ProjectTemplate.files(appName, packageName, deps.toList())
                 pendingFiles["app/build.gradle.kts"] = gradle.getValue("app/build.gradle.kts").toByteArray()
@@ -1007,13 +1009,30 @@ class BuildAgent(
                     is LocalBuild.Outcome.Errors -> {
                         if (localRounds < (if (localOnly) maxFixRounds else baseFixRounds)) {
                             localRounds++
+                            // Owner's rule (2026-12-04), on the phone too: the same error 3 times → the Web AI once (if
+                            // allowed), 5 times → rewrite only the broken files fresh, 8 times → stop and explain plainly.
+                            val localSig = com.arin.selffix.CreditSaver.signature(out.log).ifBlank { realErrorLine(out.log).take(160) }
+                            val localSame = (sameErrors[localSig] ?: 0) + 1
+                            sameErrors[localSig] = localSame
+                            stuck = localSame
+                            if (localSame >= STOP_AFTER_SAME) {
+                                saveProject(repo, null)
+                                return BuildResult(
+                                    false,
+                                    "I stopped: the same build error came back $localSame times on the phone and I couldn't fix it. In plain " +
+                                        "words: ${plainError(out.log)}. Nothing else was lost. Say \"try again\" to keep going from here, or " +
+                                        "switch to a stronger model first.",
+                                    log = out.log,
+                                )
+                            }
                             val query = mainError(out.log)
                             val web = researchFirst(query, out.log) // ARIN-PROTECTED: research the internet before every fix
                             val count = out.log.lines().count { it.startsWith("e: ") || it.contains("error:", true) }.coerceAtLeast(1)
                             step(BuildEvent.Kind.ERROR, "Phone build failed with $count error${if (count == 1) "" else "s"}: ${plainError(out.log)}. Fixing on the phone (${com.arin.selffix.AutoFix.roundText(localRounds, if (localOnly) maxFixRounds else baseFixRounds)})")
                             notes = if (quickFix(out.log)) notes else {
                                 val left = remainingErrors ?: out.log
-                                val guideLocal = listOf(apiIndex(left), web).filter { it.isNotBlank() }.joinToString("\n\n")
+                                val webAiLocal = if (localSame == 3) askWebAiOnce(left) else ""
+                                val guideLocal = listOf(apiIndex(left), web, webAiLocal).filter { it.isNotBlank() }.joinToString("\n\n")
                                 if (workerOn()) privateFix(left, notes, guideLocal) else apply(ask(fixPrompt(left, notes, guideLocal)))
                             }
                             continue
@@ -1097,7 +1116,7 @@ class BuildAgent(
             ledger("Build on GitHub", if (run.conclusion == "success") "COMPLETED" else "IN PROGRESS — fixing errors")
             mem?.recordBuild(run.number, run.conclusion == "success", "")
             if (run.conclusion == "success") {
-                lastFingerprint?.let { mem?.markFixed(it) }
+                lastFingerprint?.let { markFixedEverywhere(it) }
                 mem?.setAllRequirements(ProjectMemory.Status.IMPLEMENTED, setOf(ProjectMemory.Status.PENDING, ProjectMemory.Status.IN_PROGRESS))
             }
             if (run.conclusion == "success") {
@@ -1223,10 +1242,24 @@ class BuildAgent(
             if (crashLog != null) step(BuildEvent.Kind.ERROR, "Fixing the crash (${com.arin.selffix.AutoFix.roundText(round, maxFixRounds)}), then building and testing again")
             else step(BuildEvent.Kind.ERROR, "Build failed with $count error${if (count == 1) "" else "s"}: ${plainError(errors)}. Fixing (${com.arin.selffix.AutoFix.roundText(round, maxFixRounds)})")
             if (same >= 3) step(BuildEvent.Kind.THINKING, "The same error came back $same times — trying a completely different method this time")
+            if (same == 5) step(BuildEvent.Kind.THINKING, "The same error came back 5 times — rewriting only the broken files fresh, every feature kept")
+            // Owner's rule (2026-12-04): the same error 8 times — stop and explain plainly, even with "keep fixing until fixed"
+            // on, so it never runs on forever. "Try again" carries on from here.
+            if (same >= STOP_AFTER_SAME) {
+                return BuildResult(
+                    false,
+                    "I stopped: the same build error came back $same times and I couldn't fix it. In plain words: " +
+                        plainError(errors) + ". Nothing else was lost. Say \"try again\" to keep going from here, or switch to a " +
+                        "stronger model first.",
+                    repo.url,
+                    log = errors,
+                    runUrl = run.url,
+                )
+            }
             // Fingerprint compared with last round's: progress, or the same problem back again?
             lastFingerprint?.let { prev ->
                 if (prev != sig) {
-                    mem?.markFixed(prev)
+                    markFixedEverywhere(prev)
                     ledger("Fixing build errors", "IN PROGRESS")
                     step(BuildEvent.Kind.DONE, "Progress: the previous error is fixed — now a different one: ${plainError(errors).take(100)}")
                 }
@@ -1239,12 +1272,18 @@ class BuildAgent(
             val quick = quickFix(errors)
             val left = remainingErrors ?: errors
             val consult = if (quick) "" else consultHelper(left, same)
-            val known = mem?.knownAbout(sig).orEmpty()
-            if (known.contains("WAS FIXED BEFORE")) step(BuildEvent.Kind.DONE, "This project hit this exact error before — reusing the fix that worked then")
+            val ownKnown = mem?.knownAbout(sig).orEmpty()
+            if (ownKnown.contains("WAS FIXED BEFORE")) step(BuildEvent.Kind.DONE, "This project hit this exact error before — reusing the fix that worked then")
+            // Shared fix notebook (owner's request, 2026-12-04): a fix that worked in another of the owner's projects.
+            val shared = if (ownKnown.contains("WAS FIXED BEFORE")) "" else context?.let { FixNotebook.knownAbout(it, sig) }.orEmpty()
+            if (shared.isNotBlank()) step(BuildEvent.Kind.DONE, "Another of your projects had this exact error — reusing the fix that worked there")
+            val known = listOf(ownKnown, shared).filter { it.isNotBlank() }.joinToString("\n")
+            // The same error a 3rd time (owner's rule): the Web AI once, if allowed.
+            val webAi = if (same == 3 && !quick) askWebAiOnce(left) else ""
             val impact = relatedFiles(errorFiles(errors)).takeIf { it.isNotEmpty() }?.let {
                 "FILES THAT USE THE BROKEN CODE (check and change them together if needed):\n" + it.joinToString("\n")
             }.orEmpty()
-            val guide = listOf(known, impact, if (quick) "" else apiIndex(left), web, consult).filter { it.isNotBlank() }.joinToString("\n\n")
+            val guide = listOf(known, impact, if (quick) "" else apiIndex(left), web, webAi, consult).filter { it.isNotBlank() }.joinToString("\n\n")
             val before = files.toMap()
             notes = if (quick) notes else if (workerOn() && same < 2) privateFix(left, notes, guide) else apply(ask(fixPrompt(left, notes, guide)))
             // Remember what this round changed, so the next round doesn't repeat a fix that didn't work.
@@ -1988,11 +2027,20 @@ class BuildAgent(
         val imp = runCatching { importGuard(errors) }.getOrDefault(0)
         val dups = runCatching { duplicateGuard(errors) }.getOrDefault(0)
         changed += imp + dups
+        // Error doctor (owner's request, 2026-12-04): missing libraries and build-settings errors, fixed without AI.
+        val libs = runCatching { libraryGuard() }.getOrDefault(0)
+        val doc = runCatching { errorDoctor(errors) }.getOrDefault(0)
+        changed += libs + doc
+        if (doc > 0 && errs.isEmpty()) {
+            step(BuildEvent.Kind.DONE, "Arin fixed the build settings itself — building again, no AI used")
+            return true
+        }
         val fixedRaw = r?.fixed?.map { it.raw }.orEmpty().toSet()
         val touched = (r?.fixed?.map { it.file }.orEmpty() + if (imp + dups > 0) errs.map { it.file } else emptyList()).toSet()
         fun covered(e: KotlinFixes.Err): Boolean =
             e.raw in fixedRaw ||
                 (dups > 0 && (KotlinDuplicates.isDuplicateError(e.msg) || e.msg.contains("ambiguity", true))) ||
+                (libs > 0 && e.msg.startsWith("Unresolved reference")) ||
                 (imp > 0 && Regex("""^Unresolved reference:?\s*'?`?(\w+)`?'?\.?$""").find(e.msg)?.groupValues?.get(1)?.let { KotlinImports.knows(it) } == true) ||
                 (imp > 0 && (e.msg.contains("ExperimentalMaterial3Api") || e.msg.contains("material API is experimental") ||
                     e.msg.contains("getValue") || e.msg.contains("setValue"))) ||
@@ -2520,6 +2568,123 @@ class BuildAgent(
             .replace(Regex("""\s+"""), " ").trim().take(150)
     }
 
+    /** Error [fp] is gone: this project's memory and the shared fix notebook keep what fixed it. */
+    private fun markFixedEverywhere(fp: String) {
+        mem?.markFixed(fp)
+        val c = context ?: return
+        mem?.fixedBy(fp)?.let { (fix, line) -> if (fix.isNotBlank()) runCatching { FixNotebook.save(c, fp, line, fix) } }
+    }
+
+    /**
+     * Error doctor — missing libraries (owner's request, 2026-12-04): libraries the code imports but the project never
+     * added are added by Arin itself (no AI, newest stable release), before every build and when a build fails.
+     */
+    private suspend fun libraryGuard(): Int {
+        if (self) return 0
+        val gradlePath = listOf("app/build.gradle.kts", "app/build.gradle").firstOrNull { files[it] != null }
+        val have = if (imported) KotlinLibraries.inGradle(files[gradlePath ?: return 0].orEmpty())
+            else KotlinLibraries.inGradle(ProjectTemplate.files(appName, packageName, deps.toList()).getValue("app/build.gradle.kts")) +
+                deps.map { KotlinLibraries.key(it) }
+        var need = KotlinLibraries.needed(files, have)
+        if (imported) need = need.filter { !it.startsWith("ksp:") || files[gradlePath].orEmpty().contains("com.google.devtools.ksp") }
+        if (need.isEmpty()) return 0
+        val resolved = need.map { d ->
+            val ksp = d.startsWith("ksp:")
+            val c = d.removePrefix("ksp:")
+            val r = runCatching { resolveDependency(c.substringBeforeLast(':') + ":latest") }.getOrNull() ?: c
+            if (ksp) "ksp:$r" else r
+        }
+        if (imported) {
+            val p = gradlePath ?: return 0
+            val t = KotlinLibraries.addToGradle(files[p].orEmpty(), resolved, p.endsWith(".kts")) ?: return 0
+            files[p] = t; pendingFiles[p] = t.toByteArray()
+        } else {
+            resolved.forEach { deps += it }
+            if (resolved.any { it.startsWith("ksp:") } && deps.none { it.startsWith("plugin:com.google.devtools.ksp:") }) {
+                deps += "plugin:com.google.devtools.ksp:" + ProjectTemplate.KSP
+            }
+            depsChanged = true
+        }
+        val names = resolved.joinToString { it.removePrefix("ksp:").split(":").getOrElse(1) { _ -> it } }
+        step(BuildEvent.Kind.LIBRARY, "Arin added ${resolved.size} missing librar${if (resolved.size == 1) "y" else "ies"} the code uses: $names (no AI needed)")
+        ledger("Libraries", "ADDED by Arin — $names")
+        return resolved.size
+    }
+
+    /**
+     * Error doctor (owner's request, 2026-12-04): common Android build-settings errors fixed by Arin itself (no AI) —
+     * minSdk or compileSdk lower than a library needs, Java and Kotlin set to different JVM versions.
+     */
+    private fun errorDoctor(errors: String): Int {
+        if (self) return 0
+        val fixes = mutableListOf<String>()
+        val gradles = files.keys.filter { it.endsWith(".gradle.kts") || it.endsWith(".gradle") }
+        fun patch(desc: String, f: (String) -> String) = gradles.forEach { p ->
+            val o = files[p] ?: return@forEach
+            val t = f(o)
+            if (t != o) { files[p] = t; pendingFiles[p] = t.toByteArray(); if (desc !in fixes) fixes += desc }
+        }
+        if (imported) {
+            Regex("""minSdkVersion\s+(\d+)\s+cannot be smaller than version\s+(\d+)""").find(errors)?.let { m ->
+                val want = m.groupValues[2].toInt()
+                patch("minSdk raised to $want (a library needs it)") { t ->
+                    Regex("""(minSdk(?:Version)?\s*=?\s*)(\d+)""").replace(t) { if (it.groupValues[2].toInt() < want) it.groupValues[1] + want else it.value }
+                }
+            }
+            Regex("""compile against version\s+(\d+)\s+or later""").find(errors)?.let { m ->
+                val want = m.groupValues[1].toInt()
+                patch("compileSdk raised to $want (a library needs it)") { t ->
+                    Regex("""(compileSdk(?:Version)?\s*=?\s*)(\d+)""").replace(t) { if (it.groupValues[2].toInt() < want) it.groupValues[1] + want else it.value }
+                }
+            }
+        }
+        if (Regex("""Inconsistent JVM[- ]target compatibility""", RegexOption.IGNORE_CASE).containsMatchIn(errors)) {
+            patch("Java and Kotlin both set to JVM 17") { t ->
+                t.replace(Regex("""JavaVersion\.VERSION_(1_8|11|1_7)"""), "JavaVersion.VERSION_17")
+                    .replace(Regex("""jvmTarget\s*=\s*["'](1\.8|11)["']"""), "jvmTarget = \"17\"")
+                    .replace(Regex("""JvmTarget\.JVM_(1_8|11)"""), "JvmTarget.JVM_17")
+            }
+        }
+        if (fixes.isEmpty()) return 0
+        step(BuildEvent.Kind.LIBRARY, "Error doctor fixed it itself: " + fixes.joinToString("; ") + " (no AI needed)")
+        ledger("Error doctor", "FIXED by Arin — " + fixes.joinToString("; "))
+        return fixes.size
+    }
+
+    /** The Web AI was asked in this build already (owner's rule: once, when the same error came back 3 times). */
+    private var webAiAsked = false
+
+    /**
+     * The same error came back 3 times (owner's rule, 2026-12-04): ask a Web AI site once for the fix; the model compares
+     * it with its own and uses the better one. With Helper Mode off, only when the owner allowed it (Ask web on).
+     */
+    private suspend fun askWebAiOnce(errors: String): String {
+        val c = context ?: return ""
+        if (webAiAsked || self) return ""
+        if (!(com.arin.selffix.HelperMode.on(c) || com.arin.data.Settings(c).askWeb)) return ""
+        val site = runCatching { com.arin.webai.WebAiStore.all(c).firstOrNull() }.getOrNull() ?: return ""
+        webAiAsked = true
+        val code = errorFiles(errors).mapNotNull { f ->
+            files.keys.firstOrNull { it.endsWith("/$f") || it == f }?.let { p -> "FILE $p:\n```\n" + files[p].orEmpty().take(6_000) + "\n```" }
+        }.distinct().take(2).joinToString("\n\n")
+        val request = "An Android app (Kotlin ${ProjectTemplate.KOTLIN}, Jetpack Compose) fails to build, and the same error came back after " +
+            "3 fixes. What is the root cause, and what is the exact fix (the code, and any library line for build.gradle.kts)?\n\n" +
+            "Build errors:\n" + errors.take(4_000) + (if (code.isNotBlank()) "\n\n$code" else "") +
+            (if (tried.isNotEmpty()) "\n\nAlready tried (didn't work):\n" + tried.takeLast(4).joinToString("\n") else "")
+        step(BuildEvent.Kind.STEP, "The same error came back 3 times — asking ${site.name} (Web AI) once for the fix")
+        val r = kotlinx.coroutines.withTimeoutOrNull(6 * 60_000L) {
+            com.arin.webai.WebAsk.ask("build:" + appName, site, request)
+        }
+        val text = r?.text?.takeIf { it.isNotBlank() }
+        if (text == null) {
+            step(BuildEvent.Kind.STEP, "${site.name} didn't answer — carrying on without it")
+            return ""
+        }
+        step(BuildEvent.Kind.DONE, "${site.name} answered — the model compares its fix with its own and uses the better one")
+        return "A WEB AI'S SUGGESTION (${site.name}) — another model's output: check it, compare it with your own fix and use the better one:\n" +
+            text.take(8_000) + r.codes.joinToString("") { "\n```${it.first}\n" + it.second.take(4_000) + "\n```" }
+    }
+
     private var lastFingerprint: String? = null
     /** Consultations the helper declined or couldn't answer (by error fingerprint): never sent again. */
     private val declined = mutableSetOf<String>()
@@ -2666,6 +2831,20 @@ class BuildAgent(
         appendLine("FIX ONLY WHAT FAILED — RESUME, DON'T RESTART: change only the files and lines these errors point to. Keep every " +
             "file and step already done; do not start the project or the build over from the beginning, and do not rewrite files that " +
             "already build cleanly. The owner asked to fix the errors, not to rebuild from scratch.")
+        // Root cause first (owner's request, 2026-12-04): one real mistake often causes many follow-on errors.
+        realErrorLine(errors).takeIf { it.isNotBlank() }?.let { first ->
+            appendLine()
+            appendLine("ROOT CAUSE FIRST: the first real error is the one to understand: \"${first.take(300)}\". Many of the others are " +
+                "often caused by it (a missing library, import or name makes every line that uses it fail). Fix that cause first, then " +
+                "the other errors that are still real.")
+        }
+        // The same error a 5th time (owner's rule, 2026-12-04): rewrite only the broken files, fresh.
+        if (stuck >= 5) {
+            appendLine()
+            appendLine("REWRITE FRESH — the owner's rule: this error survived ${stuck - 1} fixes. Write the file(s) the error is in again " +
+                "from scratch — complete files, every feature kept, correct imports and libraries — instead of patching them. Only " +
+                "those files; never the rest of the project.")
+        }
         if (errors.contains("AarMetadata", true) || errors.contains("compileSdk", true) && errors.contains("depend", true)) {
             appendLine()
             appendLine("HOW TO FIX THIS KIND OF ERROR: a library needs a newer compileSdk than this project (compileSdk ${ProjectTemplate.SDK}). Do NOT raise " +
@@ -2947,6 +3126,8 @@ class BuildAgent(
         const val SELF_WORKFLOW = "build-apk.yml"
         /** Result message when the code is written and the owner must choose where to build ("CODE_READY:" + changed files). */
         const val CODE_READY = "CODE_READY:"
+        /** The same build error this many times: stop and explain plainly (owner's rule, 2026-12-04). */
+        const val STOP_AFTER_SAME = 8
         const val SELF_TAG_PREFIX = "arin-"
         /** Owner name used for projects that live only on the phone (no GitHub). */
         const val LOCAL_OWNER = "phone"
