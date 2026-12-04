@@ -193,4 +193,27 @@ class QuickQuestionTest {
         assertFalse(q("change the app language to plain English"))
         assertFalse(q("build the app in a simple way"))
     }
+
+    // Web AI (owner's rule, 2026-12-04): "fix it" on the earlier work is not a new start; asking for something new is.
+    @Test fun fixItFollowUpsAreNotANewStart() {
+        val f = { t: String -> com.arin.llm.Prompt.isFollowUpFix(t, earlierWork = true) }
+        assertTrue(f("fix it"))
+        assertTrue(f("Fix it however the app shouldnwork as ibrequested..and then build"))
+        assertTrue(f("try again"))
+        assertTrue(f("it still fails"))
+        assertTrue(f("the build failed, fix the errors"))
+        assertTrue(f("still getting the same error"))
+        assertTrue(f("continue"))
+        assertFalse(f("fix it and add a logout button"))
+        assertFalse(f("change the logo of the app"))
+        assertFalse(f("fix the login screen so it remembers me"))
+        assertFalse(com.arin.llm.Prompt.isFollowUpFix("fix it", earlierWork = false))
+    }
+
+    @Test fun aDeclinedWebAnswerIsSpotted() {
+        assertTrue(com.arin.webai.WebAsk.looksRefused("I'm sorry, but I can't help with that.", hasCode = false))
+        assertTrue(com.arin.webai.WebAsk.looksRefused("I can't assist with this request.", hasCode = false))
+        assertFalse(com.arin.webai.WebAsk.looksRefused("Use a spoon: scoop the food and bring it to your mouth.", hasCode = false))
+        assertFalse(com.arin.webai.WebAsk.looksRefused("I can't see your files, but here is the fix:", hasCode = true))
+    }
 }

@@ -139,6 +139,16 @@ private fun AskRunner(p: WebAsk.Pending) {
                 while (!pg.loaded && t0 < 15_000) { delay(250); t0 += 250 }
                 if (PageJs.newChat(w) == "ok") delay(1_200)
                 pg.fresh = false
+            } else if (p.newConversation) {
+                // The second question at the start (owner's rule, 2026-12-04): a new conversation, so the site's answer
+                // stands on its own instead of leaning on its first one — its "New chat" button, else its start page again.
+                if (PageJs.newChat(w) == "ok") delay(1_200)
+                else {
+                    pg.loaded = false
+                    w.loadUrl(p.site.url)
+                    var t1 = 0
+                    while (!pg.loaded && t1 < 15_000) { delay(250); t1 += 250 }
+                }
             }
 
             // 1. The request into the chat box — tried at once and every 250 ms while the page builds (up to 30 s).

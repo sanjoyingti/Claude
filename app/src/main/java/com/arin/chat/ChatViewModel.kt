@@ -84,6 +84,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         var webAsks = 0
         /** How often this reply was sent back for skipping the Web AI site (Ask web on; at most twice). */
         var webNudges = 0
+        /** Web AI (owner's rule, 2026-12-04): the questions asked at the start (two) and for an error the model was stuck on (one). */
+        var webStartAsks = 0
+        var webErrorAsks = 0
+        /** Sent back once for skipping the second question at the start. */
+        var webNudges2 = 0
+        /** A site gave no answer or declined: it isn't asked again in this task (not in other words either). */
+        var webStopped = false
+        /** Code was written or handed to the helpers: the start is over (later, a site only when stuck on an error). */
+        var codeStarted = false
+        /** Failed tries per error in this reply: the same error 3 times (or 3 failed steps in a row) = stuck. */
+        val errorTries = mutableMapOf<String, Int>()
+        var stuckOnError = false
+        var webErrorNoted = false
+        /** Questions over the limits that went back to the model with a note (at most two; after that they're ignored, as before). */
+        var webBounces = 0
+        /** The owner only asks to fix or retry the earlier work ("fix it", "try again"): not a new start for the Web AI. */
+        val followUp: Boolean by lazy {
+            val last = base.lastOrNull { it.fromUser }
+            last != null && Prompt.isFollowUpFix(last.text, base.any { !it.fromUser && it.commands.isNotEmpty() })
+        }
+        /** A failed step: counts toward "stuck on this error" (the error's line, with numbers left out). */
+        fun noteFail(error: String, inARow: Int) {
+            val key = error.lowercase().replace(Regex("""\d+"""), "#").trim()
+            val n = (errorTries[key] ?: 0) + 1
+            errorTries[key] = n
+            if (n >= 3 || inARow >= 3) stuckOnError = true
+        }
         /** This task's own retry limits (never shared with another chat's run). */
         val retries = com.arin.terminal.RetryGuard()
         /** Strict 2-try cap on phone installs / adb pairing / adb install in this task (edits don't reset it). */
@@ -3373,10 +3400,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         reply()
     }
 
-    /** web-ask (kept out of the reply loop so that loop stays small): Arin asks the site in the background (the owner only if it needs them). */
-    private suspend fun webAskStep(run: Run, webAsk: com.arin.webai.WebAsk.Ask, bossName: String): Pair<String, com.arin.data.CommandRun?> {
+    /**
+     * web-ask (kept out of the reply loop so that loop stays small): Arin asks the site in the background (the owner only if it needs them).
+     * [slot] (owner's rule, 2026-12-04): 1 and 2 = the two questions at the start of a code change (the second in a new
+     * conversation on the site, so its answer stands on its own); 0 = help with an error the model is stuck on.
+     */
+    private suspend fun webAskStep(run: Run, webAsk: com.arin.webai.WebAsk.Ask, bossName: String, slot: Int = 0): Pair<String, com.arin.data.CommandRun?> {
         val site = com.arin.webai.WebAsk.site(getApplication<Application>(), webAsk.site)
             ?: return "[There's no Web AI site called \"${webAsk.site}\" set up. Continue the task without it.]" to null
+        if (slot == 0) run.webErrorAsks++ else run.webStartAsks++
+        run.webAsks++
         // The chat files the model named (attach="…"; "all" = every one), as the original files.
         val chatFiles = run.base.flatMap { it.attachments }.filter { it.original.isNotEmpty() || it.path.isNotEmpty() }
         val all = webAsk.attach.any { it.equals("all", true) }
@@ -3387,9 +3420,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         run.liveText = ""
         run.who = site.name
         run.status = "Asking ${site.name} in the background…"
-        val r = com.arin.webai.WebAsk.ask(run.chat, site, webAsk.request, files) { run.status = it }
+        val r = com.arin.webai.WebAsk.ask(run.chat, site, webAsk.request, files, newConversation = slot == 2) { run.status = it }
         run.who = bossName
         run.status = null
+        // No answer, or the site declined: it isn't asked again in this task (not in other words either).
+        val declined = !r.text.isNullOrBlank() && com.arin.webai.WebAsk.looksRefused(r.text, r.codes.isNotEmpty())
+        if (r.text.isNullOrBlank() || declined) run.webStopped = true
+        val helperMode = com.arin.selffix.HelperMode.on(getApplication())
         val how = if (r.byArin) "asked in the background" else "sent by you"
         val step = com.arin.data.CommandRun("ask ${site.name} ($how): ${webAsk.request.take(80)}",
             (r.text ?: "(no answer)").take(2_000), 0, kind = "tool")
@@ -3408,11 +3445,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val notes = r.notes + missing.map { "$it: no attached file with that name in this chat" }
             if (notes.isNotEmpty()) append("\n\nFiles for ${site.name}: " + notes.joinToString("; ") + ".")
             if (r.saved.isNotEmpty()) append("\n\nFiles ${site.name} made, saved on the phone: " + r.saved.joinToString() + ". Tell the owner where they are.")
-            append("\n\nCarry out its best suggestion now: make the change yourself with your tools (don't just describe it), " +
-                "after checking it's correct and fits the owner's request — it's another model's output. If it's wrong or unsafe, " +
-                "say why and do the task your own way.")
+            when {
+                // Owner's rule (2026-12-04): a site that declined isn't asked again — not in other words either.
+                declined -> append("\n\n${site.name} seems to have declined or couldn't help. Don't ask it (or another site) again " +
+                    "for this task — not in other words either: do the task yourself, your own way (use anything useful above), " +
+                    "and mention it briefly.")
+                // The first of the two questions at the start: the same question once more, worded differently.
+                slot == 1 -> append("\n\nThat was the FIRST answer. Don't write any code${if (helperMode) " or hand anything over" else ""} " +
+                    "yet: now ask the SAME question a second time, worded differently — another angle (e.g. \"how do I eat " +
+                    "food?\", then \"how do I get food into my mouth?\") — with <ask_web site=\"${site.name}\">. Arin sends it " +
+                    "in a new conversation, so put everything it needs in again (attach the same files again) and don't mention " +
+                    "this answer. Then compare your own approach with both answers and use the best.")
+                // The second: compare the model's own approach with both answers and carry out the best.
+                slot == 2 -> append("\n\nThat was the SECOND answer (the first is above). Compare your own approach with both " +
+                    "answers — check each is correct, complete and fits the owner's request and this project — and carry out " +
+                    "the best now: " + (if (helperMode) "hand it to the helpers with <ask_worker> (only the code slices and " +
+                    "neutral instructions)." else "make the change yourself with your tools (don't just describe it).") +
+                    " Both are another model's output: if they're wrong or unsafe, say why and do the task your own way. Don't " +
+                    "ask the Web AI again for this request unless you get stuck on an error you can't fix (Arin tells you when).")
+                else -> append("\n\nCarry out its best suggestion now: make the change yourself with your tools (don't just describe it), " +
+                    "after checking it's correct and fits the owner's request — it's another model's output. If it's wrong or unsafe, " +
+                    "say why and do the task your own way.")
+            }
             // An attached APK being changed: apply the site's code into the unpacked APK, rebuild and sign; the owner saves it from the card.
-            append("\n\nIf this is a change to an attached APK (not app source code, which Build mode builds on GitHub): apply " +
+            if (!declined && slot != 1) append("\n\nIf this is a change to an attached APK (not app source code, which Build mode builds on GitHub): apply " +
                 "each block into the decoded folder (copy the saved block files into place, or edit), then rebuild and sign it " +
                 "with bash ${com.arin.terminal.Linux.REBUILD_SIGN_SCRIPT} <decoded folder>. Arin saves the signed APK to the " +
                 "phone's Download folder by itself and shows it on a card — don't copy it anywhere yourself.")
@@ -3627,12 +3683,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (useTerminal) system += SELF_NOTE
                 }
                 // web-ask: the owner's Web AI sites (the owner sends and brings answers back). For a code change the main model asks
-                // one FIRST, once per request, and applies its best result; a plain question never goes to a site (and gets no
-                // web-ask lines). Helper Mode has its own wording, where the helpers do the coding, so these lines aren't added.
+                // one FIRST — twice, the second time worded differently — then only when stuck on an error, once; it applies the
+                // best of its own approach and the answers. A plain question never goes to a site (and gets no web-ask lines).
+                // Helper Mode has its own wording, where the helpers do the coding, so these lines aren't added.
                 if (!offline && askWeb && !run.quick && !com.arin.selffix.HelperMode.on(app)) com.arin.webai.WebAsk.note(app)?.let { system += it }
                 // Helper Mode: strict helper-first, full-power boss, owner's intent walled off (see HelperMode). A plain question
                 // is never delegated, so it doesn't carry these instructions (less for the main model to read, same answer).
                 if (!offline && com.arin.selffix.HelperMode.on(app) && !godmodeGateway && !run.quick) system += com.arin.selffix.HelperMode.bossDirective(app)
+                // Web AI (owner's rule, 2026-12-04): "fix it" / "try again" on the earlier work is not a new start — no questions
+                // to a site at the start; one only if the model gets stuck on an error.
+                if (!offline && !run.quick && run.followUp && (askWeb || com.arin.selffix.HelperMode.on(app)) &&
+                    com.arin.webai.WebAiStore.all(app).isNotEmpty()) system += com.arin.webai.WebAsk.FOLLOW_UP_NOTE
                 var recalls = 0
                 var claudeAsks = 0
                 // A model that writes broken tool calls: retried with plain tags, then the AI helper does that step.
@@ -3927,10 +3988,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     // the terminal is switched off: the person is asked once, and Arin's Linux is set up if it's missing.
                     val action = if (underLimit && !run.quick) Prompt.agentAction(full) else null
                     val cmd = if (underLimit && !run.quick && action == null) Prompt.command(full) else null
-                    // Ask web (owner's rule): for a code change the Web AI is asked first, so the first write or edit before any
-                    // site answered is sent back once (see webAskGate).
+                    // Ask web (owner's rule): for a code change the Web AI is asked first — twice — so a write or edit before
+                    // those two questions is sent back once for each (see webAskGate).
                     val codeGate = if (action is Prompt.AgentAction.Write || action is Prompt.AgentAction.Edit) webAskGate(run, true, offline) else null
                     if (codeGate != null) { turns += Turn(false, full); turns += Turn(true, codeGate); run.liveText = ""; continue }
+                    // The first code written ends the start: later, a Web AI site only when stuck on an error (owner's rule).
+                    if (action is Prompt.AgentAction.Write || action is Prompt.AgentAction.Edit) run.codeStarted = true
                     if (action != null || cmd != null) {
                         run.liveText = ""
                         val label = when (action) {
@@ -4001,6 +4064,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         turns += Turn(false, bossView ?: full)
                         val failed = step.ran && step.exitCode != 0
                         failStreak = if (failed) failStreak + 1 else 0
+                        if (failed) run.noteFail(Prompt.errorQuery(step.output, label), failStreak)
                         // ARIN-PROTECTED: team-work in every tab — Arin (no AI) shrinks the result before the boss reads it.
                         val forBoss = if (team) com.arin.selffix.TeamWork.shrink(step.output, if (action is Prompt.AgentAction.Read) 8_000 else 3_500) else step.output
                         val shownLabel = if (action is Prompt.AgentAction.Write && bossView != null) "write ${action.path}" else label
@@ -4012,7 +4076,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                     (if (team) "Continue: give the worker the next direction if needed, or answer when you're done."
                                     else "Continue the task: run the next command if needed, or answer when you're done.")
                                 else -> "Command FAILED (exit code ${step.exitCode ?: "unknown"}). Output:\n```\n$forBoss\n```\n" +
-                                    fixAdvice(failStreak, Prompt.errorQuery(step.output, label), sources, if (team) bossName else null)
+                                    fixAdvice(failStreak, Prompt.errorQuery(step.output, label), sources, if (team) bossName else null) +
+                                    webErrorNote(run, offline)
                             },
                         )
                         // Bounded tries (owner's rule): too many failed steps in a row → stop and tell the owner plainly what failed
@@ -4050,8 +4115,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             if (!step.ran) "I didn't allow that tool call. Continue without it, or suggest another way."
                             else if (step.exitCode != 0) {
                                 failStreak++
+                                run.noteFail(Prompt.errorQuery(step.output, name), failStreak)
                                 "Result of $name (FAILED):\n```\n${if (team) com.arin.selffix.TeamWork.shrink(step.output) else step.output}\n```\n" +
-                                    fixAdvice(failStreak, Prompt.errorQuery(step.output, name), sources, if (team) bossName else null)
+                                    fixAdvice(failStreak, Prompt.errorQuery(step.output, name), sources, if (team) bossName else null) +
+                                    webErrorNote(run, offline)
                             } else {
                                 failStreak = 0
                                 "Result of $name:\n```\n${if (team) com.arin.selffix.TeamWork.shrink(step.output, 6_000) else step.output}\n```\n" +
@@ -4063,17 +4130,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     // web-ask: the main model asked one of the owner's Web AI sites. Arin asks it in the background (with the
                     // chat files the model named) and the reply waits for the answer; the owner steps in only if the site needs them.
-                    // Owner's rule (normal mode and Helper Mode): for a code change the Web AI is asked first, at most once per request
+                    // Owner's rule (normal mode and Helper Mode, 2026-12-04): for a code change the Web AI is asked twice at the start
+                    // (the second time the same question worded differently), then only when the model is stuck on an error — once
                     // (it is costly); never for a plain question. In Helper Mode it may be asked even with Ask web off (it's part of it).
                     val helperModeOn = com.arin.selffix.HelperMode.on(app)
-                    val maxWebAsks = com.arin.webai.WebAsk.MAX_ASKS
-                    val webAsk = if ((askWeb || helperModeOn) && !run.quick && run.webAsks < maxWebAsks) com.arin.webai.WebAsk.parse(full) else null
-                    if (webAsk != null) {
-                        run.webAsks++
+                    val webAsk = if ((askWeb || helperModeOn) && !run.quick) com.arin.webai.WebAsk.parse(full) else null
+                    val webSlot = if (webAsk != null) webAskSlot(run) else null
+                    if (webAsk != null && webSlot != null) {
                         turns += Turn(false, full)
-                        val (reply, step) = webAskStep(run, webAsk, bossName)
+                        val (reply, step) = webAskStep(run, webAsk, bossName, webSlot)
                         if (step != null) { ran += step; run.liveCommands += step }
                         turns += Turn(true, reply)
+                        continue
+                    }
+                    // Over the limits: told why (at most twice), so the model carries on by itself.
+                    if (webAsk != null && run.webBounces < 2) {
+                        run.webBounces++
+                        turns += Turn(false, full)
+                        turns += Turn(true, webAskLimitNote(run))
+                        run.liveText = ""
                         continue
                     }
                     // AI helper: any model can ask the chosen helper (Claude, ChatGPT, Gemini or a Custom API model) for help.
@@ -4097,18 +4172,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     // ARIN-PROTECTED: worker-mode — the boss hands heavy work to the worker and inspects what comes back.
                     val workerTask = if (!run.quick && workerAsks < (if (godmodeGateway) GODMODE_MAX_CORRECTIONS + 1 else 4) && com.arin.selffix.Worker.on(app)) com.arin.selffix.Worker.task(full) else null // never for a plain question
-                    // Helper Mode (owner's rule): for a code change, the main model asks the Web AI for the solution FIRST — before
-                    // anything goes to the helpers — once per request. One reminder at most; never for a plain question.
-                    if (workerTask != null && com.arin.selffix.HelperMode.on(app) && !offline && run.webAsks == 0 &&
-                        run.webNudges < 1 && com.arin.webai.WebAiStore.all(app).isNotEmpty()) {
-                        run.webNudges++
+                    // Helper Mode (owner's rule, 2026-12-04): for a code change, the main model asks the Web AI for the solution FIRST
+                    // — before anything goes to the helpers — twice (the second time worded differently). One reminder for each at
+                    // most; never for a plain question or a "fix it" follow-up.
+                    val helperWebNudge = if (workerTask != null && com.arin.selffix.HelperMode.on(app) && !offline) webStartNudge(run, helper = true) else null
+                    if (helperWebNudge != null) {
                         turns += Turn(false, full)
-                        turns += Turn(true, "[Not handed over yet. Helper Mode — the owner's rule: for a code change, first ask the Web AI " +
-                            "for the solution with <ask_web> (once — the owner's request, your analysis and the code it needs). Then " +
-                            "pass its best result to the helpers.]")
+                        turns += Turn(true, helperWebNudge)
                         run.liveText = ""
                         continue
                     }
+                    if (workerTask != null) run.codeStarted = true
                     if (workerTask != null) {
                         workerAsks++
                         run.liveText = ""
@@ -5811,18 +5885,71 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Ask web — the owner's rule (updated 2026-12-04): for a code change the main model reads the files, then asks a Web AI
-     * site for the solution FIRST — before writing any code — once per request, and applies its best result. So the first
-     * code write before any site answered is sent back once with this note. An answer or a plain question is never held
-     * back (questions never go to a site). Helper Mode has its own reminder, before the hand-over to the helpers.
+     * site for the solution FIRST — before writing any code — twice (the second time the same question worded differently),
+     * and applies the best of its own approach and both answers. So a code write before those two questions is sent back
+     * once for each with a note. An answer or a plain question is never held back (questions never go to a site). Helper
+     * Mode has its own reminder, before the hand-over to the helpers.
      */
     private fun webAskGate(run: Run, codeWrite: Boolean, offline: Boolean): String? {
         if (!codeWrite || run.quick) return null
         if (com.arin.selffix.HelperMode.on(getApplication())) return null
-        if (!askWeb || offline || run.webAsks > 0 || run.webNudges >= 1) return null
+        if (!askWeb || offline) return null
+        return webStartNudge(run, helper = false)
+    }
+
+    /**
+     * The start of a code change without its two Web AI questions (owner's rule, 2026-12-04): sent back once for each.
+     * Not for a "fix it" follow-up, after a site gave no answer or declined, or once code was written or handed over.
+     */
+    private fun webStartNudge(run: Run, helper: Boolean): String? {
+        if (run.quick || run.followUp || run.webStopped || run.codeStarted) return null
         if (com.arin.webai.WebAiStore.all(getApplication()).isEmpty()) return null
-        run.webNudges++
-        return "[Not written yet. The owner's rule: for a code change, first ask a Web AI site for the solution with <ask_web> " +
-            "(once — the owner's request, your analysis and the code it needs), then apply its best result.]"
+        val held = if (helper) "Not handed over yet. Helper Mode —" else "Not written yet."
+        val then = if (helper) "pass the best to the helpers" else "apply the best"
+        return when {
+            run.webStartAsks == 0 && run.webNudges < 1 -> {
+                run.webNudges++
+                "[$held The owner's rule: for a code change, first ask a Web AI site for the solution with <ask_web> (the " +
+                    "owner's request, your analysis and the code it needs) — then the same question once more, worded " +
+                    "differently. Then compare your own approach with both answers and $then.]"
+            }
+            run.webStartAsks == 1 && run.webNudges2 < 1 -> {
+                run.webNudges2++
+                "[$held The owner's rule: first ask the Web AI the SAME question a second time, worded differently, with " +
+                    "<ask_web> (a new conversation: everything it needs again, attach the same files again, and don't mention " +
+                    "the first answer). Then compare your own approach with both answers and $then.]"
+            }
+            else -> null
+        }
+    }
+
+    /** Which Web AI question this would be (owner's rule, 2026-12-04): 1 or 2 at the start, 0 for an error; null = over the limits. */
+    private fun webAskSlot(run: Run): Int? = when {
+        run.webStopped -> null
+        !run.followUp && !run.codeStarted && run.webStartAsks == 1 -> 2
+        run.stuckOnError && run.webErrorAsks < com.arin.webai.WebAsk.ERROR_ASKS -> 0
+        !run.followUp && !run.codeStarted && run.webStartAsks < com.arin.webai.WebAsk.START_ASKS -> run.webStartAsks + 1
+        else -> null
+    }
+
+    /** Why a Web AI question wasn't sent (over the owner's limits). */
+    private fun webAskLimitNote(run: Run): String =
+        if (run.webStopped) "[Not sent: the Web AI gave no answer or declined for this task, so it isn't asked again (not in " +
+            "other words either). Carry on yourself.]"
+        else if (run.followUp) "[Not sent: this message only asks to fix or retry earlier work, so the Web AI isn't asked at " +
+            "the start — only once if you get stuck on an error you couldn't fix after 3 tries (Arin tells you when). Carry on yourself.]"
+        else "[Not sent: the Web AI is costly, so it's only asked at the start of a code change (twice) and once when you're " +
+            "stuck on an error you couldn't fix after 3 tries. Carry on yourself.]"
+
+    /** Stuck on an error (owner's rule, 2026-12-04): the main model may now ask a Web AI site about it — once. */
+    private fun webErrorNote(run: Run, offline: Boolean): String {
+        if (offline || run.quick || run.webStopped || run.webErrorNoted || !run.stuckOnError) return ""
+        if (run.webErrorAsks >= com.arin.webai.WebAsk.ERROR_ASKS) return ""
+        val app = getApplication<Application>()
+        if (!(askWeb || com.arin.selffix.HelperMode.on(app)) || com.arin.webai.WebAiStore.all(app).isEmpty()) return ""
+        run.webErrorNoted = true
+        return "\n\n[Web AI: this has failed 3 times. If you still can't fix it yourself, you may now ask a Web AI site about " +
+            "this error — ONCE, with <ask_web> (the error, the code involved and what you've tried). It's costly, so only if you need it.]"
     }
 
     /** The start of a web-ask request, with the site it's for. */

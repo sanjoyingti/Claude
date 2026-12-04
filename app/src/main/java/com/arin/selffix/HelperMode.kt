@@ -169,16 +169,24 @@ object HelperMode {
 
     fun clearConnected(chat: String) { connected.remove(chat) }
 
-    /** How the main model reaches the Web AI in Helper Mode: first, for a code change, once per request; never for a question. */
+    /**
+     * How the main model reaches the Web AI in Helper Mode (owner's rule, 2026-12-04): for a code change, twice at the
+     * start (the second time the same question worded differently), then only when stuck on an error — once; never for
+     * a question.
+     */
     private fun webStep(c: Context): String {
         val sites = runCatching { com.arin.webai.WebAiStore.all(c).map { it.name } }.getOrDefault(emptyList())
         if (sites.isEmpty()) return "2) (No Web AI site is set up, so skip this step.)\n"
         return "2) Web AI FIRST: for a code change, after reading the files and BEFORE anything is written or handed to the " +
-            "helpers, ask a site for the solution ONCE with <ask_web site=\"NAME\">the owner's request, your analysis and the " +
+            "helpers, ask a site for the solution with <ask_web site=\"NAME\">the owner's request, your analysis and the " +
             "code it needs</ask_web> and stop — Arin brings its answer back (sites: ${sites.joinToString()}). The site doesn't " +
-            "see this chat, so put everything it needs into the request. Read its answer, check it is correct, complete and " +
-            "fits the owner's request and this project, and take its best result — that is what the helpers implement. Never " +
-            "ask more than once per request (it is costly), and never for a plain question.\n"
+            "see this chat, so put everything it needs into the request. Then ask the SAME question a second time, worded " +
+            "differently (another angle; Arin sends it in a new conversation, so put everything in again and don't mention " +
+            "the first answer). Compare your own approach with both answers — check each is correct, complete and fits the " +
+            "owner's request and this project — and take the best: that is what the helpers implement. Those two are the only " +
+            "questions at the start (asking is costly). After that, ask a site again only when you're stuck on an error you " +
+            "couldn't fix (Arin tells you when) — once. A follow-up like \"fix it\" or \"try again\" is not a new start. Never " +
+            "ask for a plain question, and if a site gives no answer or declines, don't ask it again (not in other words either).\n"
     }
 
     /** Added to the main model's system prompt while Helper Mode is on (not for plain questions). */

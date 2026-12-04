@@ -348,6 +348,20 @@ object Prompt {
         "found or did — never redo the work or build again. If it genuinely can't be known from the conversation, say so " +
         "briefly and ask whether to check."
 
+    /**
+     * Web AI (owner's rule, 2026-12-04): a short message that only asks to fix or retry the earlier work in this chat
+     * ("fix it", "try again", "it still fails") is not a new start — no questions to the Web AI at the start; a site is
+     * asked only if the model gets stuck on an error. A message that also asks for something new is a new start.
+     */
+    fun isFollowUpFix(text: String, earlierWork: Boolean): Boolean {
+        val t = text.trim()
+        if (!earlierWork || t.isEmpty() || t.length > 200 || t.count { it == '\n' } > 2) return false
+        return followUpFix.containsMatchIn(t) && !newWorkAsk.containsMatchIn(t)
+    }
+
+    private val followUpFix = Regex("""(?i)\b(fix\s+(it|this|that|them|these|those|the\s+(errors?|issues?|problems?|bugs?|build|crash(es)?|app))|try\s+(it\s+)?again|retry|continue|carry\s+on|go\s+on|keep\s+going|resume|still\s+(not\s+working|fail(s|ing)?|broken|crash(es|ing)?|the\s+same|(getting|gives?|giving|shows?|showing)\s+(an?\s+|the\s+)?(same\s+)?errors?)|failed|didn'?t\s+work|did\s+not\s+work|not\s+working|isn'?t\s+working|doesn'?t\s+work|does\s+not\s+work|same\s+errors?)\b""")
+    private val newWorkAsk = Regex("""(?i)\b(add|adding|change|changing|create|update|remove|delete|replace|rename|implement|redesign)\b""")
+
     /** True when [reply] contains a tool call in a format Arin couldn't run (so nothing ran). */
     fun hasUnreadToolCall(reply: String): Boolean = wireMarker.containsMatchIn(reply)
 
