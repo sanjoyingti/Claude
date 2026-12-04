@@ -221,6 +221,30 @@ object Linux {
         return r
     }
 
+    private fun threeDMarker(context: Context) = File(base(context), "3d-kit-ready")
+
+    /** True when the 3D kit (Godot converter, obj2gltf, glTF-Transform, Assimp, arin-3d) is installed. */
+    fun threeDKitReady(context: Context): Boolean = installed(context) && threeDMarker(context).exists()
+
+    /**
+     * The 3D kit (owner's request, 2026-12-04): turns a downloaded 3D model (FBX, OBJ, glTF/GLB) into a phone-ready GLB
+     * with its skeleton, face shapes, animations and textures (`arin-3d`), and adds Arin's Avatar3D kit to an app.
+     */
+    suspend fun installThreeDKit(context: Context, update: Boolean, log: (String) -> Unit): Termux.Result {
+        log(if (update) "Updating the 3D kit…" else "Installing the 3D kit: Godot (3D converter), obj2gltf, glTF-Transform and Assimp…")
+        configure(context)
+        val root = rootfs(context)
+        val dir = File(root, "opt/arin-3d").apply { mkdirs() }
+        for ((asset, name) in listOf("kits/inspect3d.py" to "inspect3d.py", "kits/convert3d.gd" to "convert3d.gd", "kits/Avatar3D.kt.txt" to "Avatar3D.kt.txt")) {
+            context.assets.open(asset).use { input -> File(dir, name).outputStream().use { input.copyTo(it) } }
+        }
+        val script = context.assets.open("3d-kit-setup.sh").bufferedReader().use { it.readText() }
+        File(root, "root/.arin/setup-3d-kit.sh").writeText(script)
+        val r = run(context, DPKG_REPAIR + "bash /root/.arin/setup-3d-kit.sh" + (if (update) " update" else ""), timeoutMs = 60 * 60_000L, onOutput = log)
+        if (r.combined().contains("THREE_D_KIT_READY")) threeDMarker(context).writeText("ok")
+        return r
+    }
+
     /** Free space for Linux and its tools (bytes). */
     fun freeBytes(context: Context): Long = runCatching { android.os.StatFs(base(context).path).availableBytes }.getOrDefault(0L)
     private fun toolkitMarker(context: Context) = File(base(context), "apk-toolkit-ready")
@@ -281,7 +305,12 @@ object Linux {
         "APK engineering (apktool 3.x + Apktool-patched ARM aapt2, apkeditor, bundletool, uber-apk-signer, proguard, retrace, " +
         "smali/baksmali 3.0.9, jadx, vineflower, cfr, dex2jar, androguard, readelf/patchelf, ripgrep), " +
         "`bash /root/.arin/rebuild-sign.sh <decoded dir|apk|aab|apks> [out.apk]` (self-healing rebuild + sign), and " +
-        "`arin-verify-apk <apk>` (ZIP/manifest/DEX/16KB ELF/signature check). Use these built-in tools directly."
+        "`arin-verify-apk <apk>` (ZIP/manifest/DEX/16KB ELF/signature check). " +
+        "3D MODELS FOR APPS (Settings → Linux → 3D kit; never Blender, which has no ARM build): `arin-3d prepare <model|folder|zip> " +
+        "[out.glb]` turns a downloaded FBX/OBJ/glTF model (textures in or beside it) into one phone-ready GLB with its skeleton, " +
+        "face shapes and animations, and prints a plain report of what it can do; `arin-3d inspect <glb>`; `arin-3d kit <project " +
+        "dir>` adds Arin's Avatar3D kit (SceneView: turn/zoom, animations, blinking, expressions, lip sync with text-to-speech) " +
+        "to an app — put the GLB in app/src/main/assets/models/. Never write your own 3D converter. Use these built-in tools directly."
 
     /** Script (inside Linux) that installs what REA needs to analyse APKs. */
     const val ANDROID_TOOLS_SCRIPT = "/root/.arin/setup-android-tools.sh"
@@ -300,6 +329,8 @@ object Linux {
         # Arin needs none of them (it uses the headless JDK and the Android SDK's own apksigner), so this removes
         # the unfinished ones, blocks them from coming back, and finishes the rest.
         export DEBIAN_FRONTEND=noninteractive
+        # Packages for another processor or from another release, forced in earlier: healed first (apt-heal.sh).
+        [ -f /root/.arin/apt-heal.sh ] && bash /root/.arin/apt-heal.sh
         mkdir -p /etc/apt/preferences.d
         cat > /etc/apt/preferences.d/arin-no-desktop <<'PIN'
         Package: apksigner default-jre openjdk-*-jre dbus-user-session libgtk-3-0t64 libgtk-3-bin libgtk-3-common libdecor-0-plugin-1-gtk systemd-resolved networkd-dispatcher
@@ -397,6 +428,7 @@ object Linux {
         JAVA("Java 21, Kotlin & Gradle", "Compile Java and Kotlin programs"),
         ANDROID_SDK("Android SDK & build tools", "Compile apps into APKs on this phone (aapt2, d8, apksigner, arin-build)"),
         APK_TOOLKIT("APK toolkit", "jadx, apktool, APKEditor, dex2jar, bundletool, uber-apk-signer, androguard"),
+        THREE_D_KIT("3D kit: models for apps", "arin-3d: FBX, OBJ, glTF → phone-ready GLB with skeleton, face shapes & animations (Godot, obj2gltf, glTF-Transform, Assimp) + Avatar3D for 3D assistants"),
         BUILD_KIT("Build kit: every Java, C/C++ & app types", "Java 17, 21, 25, 27, Android NDK, CMake, Ninja, React Native / Expo / Capacitor / Cordova tools — Arin also gets any of these by itself when a project needs it"),
     }
 
@@ -405,6 +437,7 @@ object Linux {
         Tool.ANDROID_SDK -> androidBuildReady(context)
         Tool.APK_TOOLKIT -> apkToolkitReady(context)
         Tool.BUILD_KIT -> buildKitReady(context)
+        Tool.THREE_D_KIT -> threeDKitReady(context)
     }
 
     /** Removes one tool from Linux (Linux itself and the other tools stay). */
@@ -432,6 +465,11 @@ object Linux {
                 pip3 uninstall -y --break-system-packages androguard >/dev/null 2>&1 || pip3 uninstall -y androguard >/dev/null 2>&1 || true
                 echo "Removed the APK toolkit (apktool stays: REA uses it)."
             """.trimIndent()
+            Tool.THREE_D_KIT -> """
+                rm -rf /opt/arin-3d /usr/local/bin/arin-3d
+                npm uninstall -g obj2gltf @gltf-transform/cli >/dev/null 2>&1 || true
+                echo "Removed the 3D kit."
+            """.trimIndent()
             Tool.BUILD_KIT -> """
                 find /opt/arin-jdks -mindepth 1 -maxdepth 1 ! -type l -exec rm -rf {} + 2>/dev/null
                 rm -rf /opt/arin-ndk; find /opt/android-sdk/ndk -maxdepth 1 -type l -delete 2>/dev/null
@@ -446,6 +484,7 @@ object Linux {
             Tool.ANDROID_SDK -> { androidBuildMarker(context).delete(); toolkitMarker(context).delete(); buildKitMarker(context).delete() }
             Tool.APK_TOOLKIT -> toolkitMarker(context).delete()
             Tool.BUILD_KIT -> buildKitMarker(context).delete()
+            Tool.THREE_D_KIT -> threeDMarker(context).delete()
         }
         return r
     }
@@ -540,6 +579,7 @@ object Linux {
             "APT::Install-Recommends \"0\";\nAPT::Install-Suggests \"0\";\n",
         )
         File(root, DPKG_REPAIR_SCRIPT.removePrefix("/")).apply { parentFile?.mkdirs() }.writeText(dpkgRepairScript)
+        runCatching { context.assets.open("apt-heal.sh").bufferedReader().use { File(root, "root/.arin/apt-heal.sh").writeText(it.readText()) } }
         File(root, "etc/profile.d").mkdirs()
         File(root, "etc/profile.d/arin.sh").writeText(
             "# Set by Arin: PRoot can't translate io_uring or handle glibc's rseq; both can crash Node/npm.\n" +

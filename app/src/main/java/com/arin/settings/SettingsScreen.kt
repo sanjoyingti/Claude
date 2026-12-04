@@ -572,7 +572,7 @@ private fun LinuxSettings(vm: ChatViewModel) {
             val on = vm.toolInstalled(tool)
             ToolRow(tool.label, tool.detail, on) {
                 if (on) TextButton(onClick = { vm.uninstallTool(tool) }) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }
-                else OutlinedButton(onClick = { vm.installDevTools(everything = tool == com.arin.terminal.Linux.Tool.BUILD_KIT) }) { Text("Install") }
+                else OutlinedButton(onClick = { vm.installDevTools(everything = tool == com.arin.terminal.Linux.Tool.BUILD_KIT || tool == com.arin.terminal.Linux.Tool.THREE_D_KIT) }) { Text("Install") }
             }
         }
         // Install everything (owner's request, 2026-12-04): the whole kit in one go, after showing its size and the free space.
@@ -581,7 +581,7 @@ private fun LinuxSettings(vm: ChatViewModel) {
         }
         if (!allTools.all { vm.toolInstalled(it) }) {
             var askAll by remember { mutableStateOf(false) }
-            androidx.compose.material3.Button(onClick = { askAll = true }) { Text("Install everything (about 5 GB)") }
+            androidx.compose.material3.Button(onClick = { askAll = true }) { Text("Install everything (about 5.5 GB)") }
             if (askAll) {
                 val freeGb = com.arin.terminal.Linux.freeBytes(vm.getApplication<android.app.Application>()) / 1_073_741_824.0
                 androidx.compose.material3.AlertDialog(
@@ -589,9 +589,10 @@ private fun LinuxSettings(vm: ChatViewModel) {
                     title = { Text("Install everything?") },
                     text = {
                         Text("Linux, Java 17, 21, 25 and 27, Kotlin, Gradle, the Android SDK, the APK tools, the Android NDK with CMake and " +
-                            "Ninja, and the tools for React Native, Expo, Capacitor and Cordova apps.\n\nAbout 5 GB to download and store. " +
+                            "Ninja, the tools for React Native, Expo, Capacitor and Cordova apps, and the 3D kit for 3D characters and " +
+                            "assistants.\n\nAbout 5.5 GB to download and store. " +
                             "Free space now: ${"%.1f".format(freeGb)} GB." +
-                            (if (freeGb < 6.0) "\n\nThat's tight: free some space first, or install only what a project needs (Arin " +
+                            (if (freeGb < 6.5) "\n\nThat's tight: free some space first, or install only what a project needs (Arin " +
                                 "downloads a missing tool by itself when a build needs it)." else "") +
                             "\n\nYou can leave this screen; if it stops, tapping it again carries on.")
                     },
@@ -606,7 +607,7 @@ private fun LinuxSettings(vm: ChatViewModel) {
                 TextButton(onClick = { vm.uninstallRea() }) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }
             } else OutlinedButton(onClick = { vm.setUpRea() }) { Text("Install") }
         }
-        if (vm.linuxReady && com.arin.terminal.Linux.Tool.entries.filter { it != com.arin.terminal.Linux.Tool.BUILD_KIT }.all { vm.toolInstalled(it) }) {
+        if (vm.linuxReady && com.arin.terminal.Linux.Tool.entries.filter { it != com.arin.terminal.Linux.Tool.BUILD_KIT && it != com.arin.terminal.Linux.Tool.THREE_D_KIT }.all { vm.toolInstalled(it) }) {
             OutlinedButton(onClick = { vm.installDevTools() }) { Text("Update all APK & build tools (newest)") }
         }
         if (vm.linuxReady) {

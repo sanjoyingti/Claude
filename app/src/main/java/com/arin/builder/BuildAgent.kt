@@ -899,6 +899,7 @@ class BuildAgent(
             if (!self) runCatching { importGuard() }
             if (!self) runCatching { duplicateGuard() }
             // Error doctor (owner's request, 2026-12-04): libraries the code uses but the project lacks — added before upload.
+            if (!self) runCatching { avatarGuard() }
             if (!self) runCatching { libraryGuard() }
             if (depsChanged) {
                 val gradle = ProjectTemplate.files(appName, packageName, deps.toList())
@@ -2575,6 +2576,26 @@ class BuildAgent(
         mem?.markFixed(fp)
         val c = context ?: return
         mem?.fixedBy(fp)?.let { (fix, line) -> if (fix.isNotBlank()) runCatching { FixNotebook.save(c, fp, line, fix) } }
+    }
+
+    /**
+     * 3D assistant kit (owner's request, 2026-12-04): code that uses Avatar3D / AvatarController / rememberAvatarVoice
+     * gets Arin's ready kit (app/src/main/java/<package>/avatar/Avatar3D.kt); libraryGuard then adds SceneView.
+     */
+    private fun avatarGuard(): Int {
+        if (self) return 0
+        val c = context ?: return 0
+        val uses = files.any { (p, t) -> p.endsWith(".kt") && !p.endsWith("/Avatar3D.kt") &&
+            Regex("""\b(Avatar3D|AvatarController|rememberAvatarVoice|AvatarVoice)\b""").containsMatchIn(t) }
+        if (!uses || files.values.any { Regex("""fun\s+Avatar3D\s*\(""").containsMatchIn(it) }) return 0
+        val pkg = packageName?.takeIf { it.isNotBlank() } ?: return 0
+        val text = runCatching { c.assets.open("kits/Avatar3D.kt.txt").bufferedReader().use { it.readText() } }.getOrNull() ?: return 0
+        val path = "app/src/main/java/${pkg.replace('.', '/')}/avatar/Avatar3D.kt"
+        val body = text.replace("@@PACKAGE@@", pkg)
+        files[path] = body; pendingFiles[path] = body.toByteArray()
+        step(BuildEvent.Kind.LIBRARY, "Arin added its 3D assistant kit (Avatar3D: turn/zoom, animations, blinking, expressions, lip sync)")
+        ledger("3D kit", "ADDED by Arin — $path")
+        return 1
     }
 
     /**

@@ -52,6 +52,8 @@ object KotlinLibraries {
         "com.google.mlkit.vision.text" to listOf("com.google.mlkit:text-recognition:16.0.1"),
         "com.google.zxing" to listOf("com.google.zxing:core:3.5.3"),
         "org.jsoup" to listOf("org.jsoup:jsoup:1.21.1"),
+        // 3D characters and assistants (Arin's Avatar3D kit): SceneView on Google's Filament.
+        "io.github.sceneview" to listOf("io.github.sceneview:sceneview:4.79.0"),
         "kotlinx.coroutines" to listOf("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"),
     )
 

@@ -719,6 +719,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // "Update all" once it's there.
                 val kitBefore = com.arin.terminal.Linux.buildKitReady(app)
                 if (androidBuildReady && (everything || kitBefore)) com.arin.terminal.Linux.installBuildKit(app, update = kitBefore) { logLine(it) }
+                val threeDBefore = com.arin.terminal.Linux.threeDKitReady(app)
+                if (everything || threeDBefore) com.arin.terminal.Linux.installThreeDKit(app, update = threeDBefore) { logLine(it) }
                 toggleTerminal(true)
                 notice = if (androidBuildReady) "Java, Kotlin, Gradle and the Android SDK are installed: apps now build on this phone too"
                     else "Java, Kotlin and Gradle are installed, but the Android SDK part didn't finish: " +

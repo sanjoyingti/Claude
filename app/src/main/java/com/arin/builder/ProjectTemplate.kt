@@ -583,6 +583,12 @@ report PASS ""
           (home-screen widgets), com.google.mlkit libraries (on-device text recognition, barcode scanning, translation),
           org.osmdroid:osmdroid-android (maps without an API key). Don't use Hilt, Dagger, kapt, Glide or Firebase: pass
           dependencies by hand (a small AppContainer object) instead.
+        - 3D characters and assistants: use Arin's ready kit — don't write a 3D engine or converter. Put the model (a .glb; Arin
+          turns FBX/OBJ/glTF into .glb) in app/src/main/assets/models/ and call these from package $packageName.avatar (Arin adds
+          that file and the SceneView library for you): `val avatar = remember { AvatarController() }`,
+          `Avatar3D("models/NAME.glb", avatar, Modifier.fillMaxSize())` (turn with one finger, pinch to zoom, idle animation,
+          blinking), `val voice = rememberAvatarVoice(avatar); voice.speak("…")` (text-to-speech with lip sync),
+          `avatar.play("ANIMATION")`, `avatar.animations`, `avatar.expression("smile" | "sad" | "surprise" | "wink" | "angry", 0f..1f)`.
         - $SIZE_RULE
         - If you write AndroidManifest.xml, keep MainActivity as the launcher activity.
         - Right before each file, write ONE line explaining it in plain English for someone who doesn't code (no code words), e.g.
