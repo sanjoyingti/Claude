@@ -43,7 +43,7 @@ object MemoryWatch {
         ArinApp.scope.launch(Dispatchers.IO) {
             while (true) {
                 runCatching { guard(app) }
-                delay(2_000)
+                delay(1_000)
             }
         }
     }
@@ -62,8 +62,10 @@ object MemoryWatch {
     private fun guard(c: Context) {
         val am = c.getSystemService(ActivityManager::class.java)
         val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        val limit = maxOf(900L * 1_048_576, mi.threshold + 300L * 1_048_576)
-        if (mi.availMem > limit) return
+        // Full power: Linux commands may use all the memory the phone has; Arin steps in only at the last moment,
+        // when Android itself is about to start closing apps.
+        val limit = maxOf(500L * 1_048_576, mi.threshold + 200L * 1_048_576)
+        if (mi.availMem > limit && !mi.lowMemory) return
         val me = android.os.Process.myPid()
         val uid = android.os.Process.myUid()
         var best = -1
