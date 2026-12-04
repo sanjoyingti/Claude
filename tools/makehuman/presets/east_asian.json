@@ -1,0 +1,1 @@
+{"phenotype": {"gender": 0.0, "age": 0.45, "muscle": 0.5, "weight": 0.45, "proportions": 1.0, "height": 0.55, "cupsize": 0.62, "firmness": 0.75, "race": {"asian": 0.95, "caucasian": 0.05, "african": 0.0}}, "skin": "young_asian_female/young_asian_female.mhmat", "hair": "bob01/bob01.mhclo", "clothes": ["female_elegantsuit01/female_elegantsuit01.mhclo", "shoes06/shoes06.mhclo"]}

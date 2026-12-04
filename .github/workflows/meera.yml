@@ -1,0 +1,117 @@
+name: Build Meera APK
+
+on:
+  push:
+    branches: [meera]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Add the offline wake-word model ("Meera")
+        run: |
+          set -e
+          curl -sSL -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -q vosk.zip
+          mkdir -p app/src/main/assets/model-en
+          cp -r vosk-model-small-en-us-0.15/* app/src/main/assets/model-en/
+          echo "vosk-model-small-en-us-0.15" > app/src/main/assets/model-en/uuid
+          rm -rf vosk.zip vosk-model-small-en-us-0.15
+
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee build.log
+
+      - name: Report compile errors
+        if: failure()
+        run: grep -E "^e: |error:|What went wrong" -A3 build.log | head -60
+
+      - name: Name the APK and the source zip
+        id: ver
+        run: |
+          V=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -1 | cut -d'"' -f2)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "Meera-v${V}-build${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk Meera-latest.apk
+          git archive --format=zip -o Meera-source.zip HEAD
+          cp Meera-source.zip "Meera-source-v${V}-build${{ github.run_number }}.zip"
+
+      - name: Publish this build
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: meera-${{ github.run_number }}
+          name: Meera v${{ steps.ver.outputs.version }} (build ${{ github.run_number }})
+          files: |
+            Meera-v*.apk
+            Meera-source-v*.zip
+          prerelease: true
+          make_latest: false
+
+      # Fixed links that always give the newest build:
+      # https://github.com/<owner>/<repo>/releases/download/latest-meera/Meera-latest.apk  (and Meera-source.zip)
+      - name: Update the fixed download links
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-meera
+          name: Latest Meera — always the newest build
+          files: |
+            Meera-latest.apk
+            Meera-source.zip
+          prerelease: true
+          make_latest: false
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "meera-${{ github.run_number }}" --pattern 'Meera-v*.apk' --output app.apk --clobber
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Open Meera on an Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash .github/meera-test.sh app.apk
+      - name: Make sure there is a report
+        if: always()
+        run: '[ -f meera-test-report.txt ] || echo "RESULT: NO_TEST" > meera-test-report.txt'
+      - uses: softprops/action-gh-release@v2
+        if: always()
+        with:
+          tag_name: meera-${{ github.run_number }}
+          files: |
+            meera-test-report.txt
+            meera-screen-1.png
+            meera-screen-2.png
+          fail_on_unmatched_files: false

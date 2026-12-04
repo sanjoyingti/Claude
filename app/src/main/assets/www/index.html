@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Meera</title>
+<style>
+  :root { --pink:#ff6fae; --violet:#8b6cff; --ink:#f6f1ff; --glass:rgba(24,18,40,.62); }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; overflow:hidden; font-family:system-ui,-apple-system,Roboto,sans-serif; color:var(--ink);
+    background: radial-gradient(120% 80% at 50% 20%, #3b2a63 0%, #1b1430 55%, #0e0a1a 100%); }
+  #stage { position:fixed; inset:0; width:100%; height:100%; touch-action:none; }
+  header { position:fixed; top:0; left:0; right:0; padding:calc(env(safe-area-inset-top) + 12px) 16px 10px; display:flex; align-items:center; gap:10px;
+    background:linear-gradient(#0e0a1acc, transparent); pointer-events:none; }
+  header * { pointer-events:auto; }
+  #name { font-size:22px; font-weight:700; letter-spacing:.5px; background:linear-gradient(90deg,var(--pink),var(--violet)); -webkit-background-clip:text; color:transparent; }
+  #status { font-size:12.5px; opacity:.8; flex:1; }
+  body[data-state=listening] #status, body[data-state=wake] #status { color:#9effc8; opacity:1; }
+  .icon { width:40px; height:40px; border-radius:20px; border:0; background:var(--glass); color:var(--ink); font-size:19px; backdrop-filter:blur(8px); }
+  #bubble { position:fixed; left:50%; top:calc(env(safe-area-inset-top) + 64px); transform:translate(-50%,-8px); max-width:86%; padding:12px 16px; border-radius:18px;
+    background:rgba(255,255,255,.93); color:#24163d; font-size:15.5px; line-height:1.4; box-shadow:0 8px 30px #0006; opacity:0; transition:.25s; pointer-events:none; }
+  #bubble.show { opacity:1; transform:translate(-50%,0); }
+  #heard { position:fixed; left:50%; bottom:150px; transform:translateX(-50%); max-width:86%; padding:8px 14px; border-radius:14px; background:var(--glass);
+    font-size:13.5px; opacity:0; transition:.25s; pointer-events:none; }
+  #heard.show { opacity:.95; }
+  #moves { position:fixed; left:0; right:0; bottom:calc(env(safe-area-inset-bottom) + 84px); display:none; gap:8px; overflow-x:auto; padding:6px 12px; scrollbar-width:none; }
+  #moves.show { display:flex; }
+  #moves button { flex:none; border:0; border-radius:16px; padding:8px 13px; background:var(--glass); color:var(--ink); font-size:13.5px; backdrop-filter:blur(8px); }
+  footer { position:fixed; left:0; right:0; bottom:0; padding:10px 12px calc(env(safe-area-inset-bottom) + 14px); display:flex; gap:8px; align-items:center;
+    background:linear-gradient(transparent, #0e0a1ad9 40%); }
+  #text { flex:1; height:46px; border-radius:23px; border:1px solid #ffffff22; background:var(--glass); color:var(--ink); padding:0 16px; font-size:15px; outline:none; }
+  #mic { width:56px; height:56px; border-radius:28px; border:0; font-size:24px; color:white; background:linear-gradient(135deg,var(--pink),var(--violet)); box-shadow:0 6px 22px #ff6fae55; }
+  body[data-state=listening] #mic { animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { box-shadow:0 0 0 12px #ff6fae33; } }
+  #send { display:none; }
+  .sheet { position:fixed; inset:0; background:#0e0a1af2; overflow-y:auto; padding:calc(env(safe-area-inset-top) + 14px) 18px 40px; transform:translateY(100%); transition:.3s; z-index:10; }
+  .sheet.show { transform:none; }
+  .sheet h2 { margin:6px 0 14px; display:flex; justify-content:space-between; align-items:center; font-size:20px; }
+  .sheet h3 { margin:22px 0 8px; font-size:14px; text-transform:uppercase; letter-spacing:1px; color:var(--pink); }
+  .sheet label { display:block; font-size:13px; opacity:.85; margin:10px 0 4px; }
+  .sheet input[type=text], .sheet input[type=password], .sheet select, .sheet textarea { width:100%; padding:11px 12px; border-radius:12px; border:1px solid #ffffff22;
+    background:#ffffff10; color:var(--ink); font-size:14.5px; }
+  .sheet select option { background:#1b1430; }
+  .row { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  .btn { border:0; border-radius:12px; padding:11px 14px; background:#ffffff18; color:var(--ink); font-size:14px; }
+  .btn.main { background:linear-gradient(135deg,var(--pink),var(--violet)); font-weight:600; }
+  .help { font-size:12px; opacity:.65; margin-top:4px; }
+  .slider { display:flex !important; align-items:center; gap:10px; }
+  .slider span { width:120px; flex:none; }
+  .slider input { flex:1; accent-color:var(--pink); }
+  .color { display:flex !important; align-items:center; justify-content:space-between; }
+  .color input { width:54px; height:34px; border:0; background:none; }
+  #toast { position:fixed; left:50%; bottom:120px; transform:translateX(-50%); background:#000c; padding:10px 16px; border-radius:12px; font-size:13.5px;
+    opacity:0; transition:.25s; z-index:20; pointer-events:none; max-width:90%; text-align:center; }
+  #toast.show { opacity:1; }
+  #loading { position:fixed; inset:0; display:none; align-items:center; justify-content:center; font-size:15px; opacity:.8; }
+  #loading.show { display:flex; }
+</style>
+</head>
+<body data-state="idle">
+<canvas id="stage"></canvas>
+<div id="loading" class="show">Meera is getting ready…</div>
+<header>
+  <div id="name">Meera</div>
+  <div id="status">Say “Meera” or tap the mic</div>
+  <button class="icon" id="outfitBtn" title="Outfit from a photo">👗</button>
+  <button class="icon" id="lookBtn" title="Figure and look">✨</button>
+  <button class="icon" id="movesBtn" title="Moves">💃</button>
+  <button class="icon" id="gear" title="Settings">⚙︎</button>
+</header>
+<div id="bubble"></div>
+<div id="heard"></div>
+<div id="moves"></div>
+<footer>
+  <input id="text" placeholder="Type to Meera…" autocomplete="off">
+  <button class="icon" id="send">➤</button>
+  <button id="mic">🎤</button>
+</footer>
+
+<div class="sheet" id="appearance">
+  <h2>Figure & look <button class="btn" id="closeAppearance">Done</button></h2>
+  <div class="row"><button class="btn main" id="figurePhoto">📷 Figure & outfit from a photo</button></div>
+  <div class="help">Meera copies the body shape (slim, curvy, plus-size, height) and the outfit from the photo. Faces are not copied.</div>
+  <h3>Figure</h3>
+  <div id="figureSliders"></div>
+  <h3>Her look</h3>
+  <label class="color">Skin tone <input type="color" id="look_skin" value="#f1c7a8"></label>
+  <label class="color">Hair colour <input type="color" id="look_hair" value="#3a2418"></label>
+  <label class="color">Eye colour <input type="color" id="look_eyes" value="#5a3a22"></label>
+  <div class="row"><button class="btn" id="outfitReset">Original outfit</button><button class="btn" id="figureReset">Reset all</button></div>
+  <h3>3D model</h3>
+  <label>Built-in Meera</label><select id="presetSel"></select>
+  <div class="help" style="margin-top:10px">Or load your own adult character: .glb, .gltf, .vrm or .fbx (put the model and its textures in one .zip if they are separate files). Models with a standard skeleton can dance; models with face shapes can talk and smile.</div>
+  <div class="row"><button class="btn" id="modelPick">Load a model file</button><button class="btn" id="modelReset">Default Meera</button></div>
+  <div class="help" style="margin-top:14px">Built-in characters made with MakeHuman (CC0).</div>
+</div>
+
+<div class="sheet" id="settings">
+  <h2>Settings <button class="btn" id="closeSettings">Close</button></h2>
+  <div class="row"><button class="btn main" id="perms">Set up permissions</button></div>
+  <div class="help">Microphone, phone control, display over other apps, brightness and more. Run this once.</div>
+
+  <h3>Brain (AI)</h3>
+  <label>Provider</label><select id="brainProvider"></select>
+  <div id="brainStd">
+    <label>API key</label><input type="password" id="brainKey" placeholder="paste key">
+    <div class="help" id="keyHelp"></div>
+    <label>Model</label><input type="text" id="brainModel">
+  </div>
+  <div id="brainCustom">
+    <label>Base URL</label><input type="text" id="cBase" placeholder="https://api.example.com/v1">
+    <label>API key</label><input type="password" id="cKey">
+    <label>Model</label><input type="text" id="cModel">
+    <label>Format</label>
+    <select id="cFormat"><option value="openai">OpenAI-compatible (/chat/completions)</option>
+      <option value="anthropic">Anthropic (/v1/messages)</option><option value="gemini">Gemini (generateContent)</option></select>
+  </div>
+  <div class="row"><button class="btn" id="testBrain">Test brain</button></div>
+
+  <h3>Voice</h3>
+  <label>Voice</label><select id="voiceProvider"></select>
+  <div><label>Base URL</label><input type="text" id="vBase"></div>
+  <div><label>API key</label><input type="password" id="vKey"></div>
+  <div><label>Model</label><input type="text" id="vModel"></div>
+  <div><label>Voice name / ID</label><input type="text" id="vVoice"></div>
+  <div class="row"><button class="btn" id="testVoice">Test voice</button></div>
+
+  <h3>Listening</h3>
+  <label class="color">Always listen for “Meera” <input type="checkbox" id="wake" style="width:24px;height:24px"></label>
+  <label>Language you speak</label>
+  <select id="lang"><option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option><option value="en-US">English (US)</option>
+    <option value="en-GB">English (UK)</option><option value="bn-IN">Bengali</option><option value="ta-IN">Tamil</option><option value="te-IN">Telugu</option>
+    <option value="mr-IN">Marathi</option></select>
+
+  <h3>About you</h3>
+  <label>What should Meera call you?</label><input type="text" id="userName">
+  <label>Anything Meera should know or how she should behave</label><textarea id="extra" rows="3"></textarea>
+
+  <div class="row"><button class="btn main" id="save">Save</button></div>
+</div>
+<div id="toast"></div>
+<script src="meera.js"></script>
+</body>
+</html>
