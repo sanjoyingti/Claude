@@ -38,7 +38,9 @@ object Worker {
         }
     }
 
-    fun on(c: Context?): Boolean = c != null && Team.on(c) && (
+    fun on(c: Context?): Boolean = c != null && Team.on(c) &&
+        // Owner's rule (2026-12-05): with the AI helper off in a chat, its model works alone — nothing is handed to helpers.
+        com.arin.chat.ChatEnv.active.get()?.aiHelper != false && (
         Team.godmode(c) ||
             (CreditSaver.on(c) && CreditSaver.workerMode(c) && CreditSaver.workers(c).isNotEmpty())
         )

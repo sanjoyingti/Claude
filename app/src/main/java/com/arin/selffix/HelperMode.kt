@@ -219,6 +219,9 @@ object HelperMode {
     private fun webStep(c: Context): String {
         val sites = runCatching { com.arin.webai.WebAiStore.all(c).map { it.name } }.getOrDefault(emptyList())
         if (sites.isEmpty()) return "2) (No Web AI site is set up, so skip this step.)\n"
+        // Owner's rule (2026-12-05): the Web AI only while Ask web is on.
+        if (!(com.arin.chat.ChatEnv.active.get()?.askWeb ?: com.arin.data.Settings(c).askWeb))
+            return "2) (Ask web is off, so don't ask a Web AI site: work it out yourself.)\n"
         return "2) Web AI FIRST: for a code change, after reading the files and BEFORE anything is written or handed to the " +
             "helpers, ask a site for the solution with <ask_web site=\"NAME\">the owner's request, your analysis and the " +
             "code it needs</ask_web> and stop — Arin brings its answer back (sites: ${sites.joinToString()}). The site doesn't " +

@@ -3777,10 +3777,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 system += helperOffNotes(run, userSaid, offline)
                 // Helper Mode: strict helper-first, full-power boss, owner's intent walled off (see HelperMode). A plain question
                 // is never delegated, so it doesn't carry these instructions (less for the main model to read, same answer).
-                if (!offline && com.arin.selffix.HelperMode.on(app) && !godmodeGateway && !run.quick) system += com.arin.selffix.HelperMode.bossDirective(app)
+                // With the AI helper off in this chat the model works alone (owner's rule, 2026-12-05): no hand-over rules.
+                if (!offline && com.arin.selffix.HelperMode.on(app) && claudeHelperOn && !godmodeGateway && !run.quick) system += com.arin.selffix.HelperMode.bossDirective(app)
                 // Web AI (owner's rule, 2026-12-04): "fix it" / "try again" on the earlier work is not a new start — no questions
                 // to a site at the start; one only if the model gets stuck on an error.
-                if (!offline && !run.quick && run.followUp && (askWebNow || com.arin.selffix.HelperMode.on(app)) &&
+                if (!offline && !run.quick && run.followUp && askWebNow &&
                     com.arin.webai.WebAiStore.all(app).isNotEmpty()) system += com.arin.webai.WebAsk.FOLLOW_UP_NOTE
                 var recalls = 0
                 var claudeAsks = 0
@@ -5974,8 +5975,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * plain question. Over the limits, the model is told why (at most twice). True = handled (the loop goes on).
      */
     private suspend fun webAskTurn(run: Run, full: String, bossName: String, turns: MutableList<Turn>, ran: MutableList<com.arin.data.CommandRun>): Boolean {
-        val helperModeOn = com.arin.selffix.HelperMode.on(getApplication())
-        val webAsk = (if ((askWebNow || helperModeOn) && !run.quick || run.userAskedWeb) com.arin.webai.WebAsk.parse(full) else null) ?: return false
+        // Owner's rule (2026-12-05): the Web AI is asked only while Ask web is on in this chat — otherwise the model works alone.
+        val webAsk = (if (askWebNow && !run.quick) com.arin.webai.WebAsk.parse(full) else null) ?: return false
         val webSlot = webAskSlot(run)
         if (webSlot != null) {
             turns += Turn(false, full)
@@ -5994,7 +5995,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Helper Mode's reminder before the hand-over: the two Web AI questions first (see webStartNudge). */
     private fun webStartNudgeHelper(run: Run): String? =
-        if (com.arin.selffix.HelperMode.on(getApplication())) webStartNudge(run, helper = true) else null
+        if (askWebNow && com.arin.selffix.HelperMode.on(getApplication())) webStartNudge(run, helper = true) else null
 
     /**
      * Owner's rule (2026-12-04): with Helper Mode off, the main model works alone — the Web AI only when Ask web is on or
@@ -6005,10 +6006,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val helperMode = com.arin.selffix.HelperMode.on(app)
         run.userAskedWeb = !offline && Prompt.asksWebAi(userSaid, com.arin.webai.WebAiStore.all(app).map { it.name })
         var out = ""
-        if (!helperMode && Regex("""(?i)\b(ask|check with|consult|use)\s+(the\s+|my\s+|an?\s+)?(ai\s+)?helper\b""").containsMatchIn(userSaid))
-            out += "\n\nTHE OWNER ASKED FOR THE AI HELPER, but Helper Mode is off, so no helper is connected: do the work yourself, " +
-                "and tell the owner in one line that turning on Helper Mode (⋮ menu) connects their helpers."
-        if (!offline && (askWebNow && !run.quick || run.userAskedWeb) && !helperMode) com.arin.webai.WebAsk.note(app)?.let { out += it }
+        // Owner's rule (2026-12-05): with Ask web and the AI helper off, the model works alone — it asks neither. A request
+        // for one in the message gets a one-line pointer to the switch, nothing more.
+        if (!(helperMode && claudeHelperOn) && Regex("""(?i)\b(ask|check with|consult|use)\s+(the\s+|my\s+|an?\s+)?(ai\s+)?helper\b""").containsMatchIn(userSaid))
+            out += "\n\nTHE OWNER ASKED FOR THE AI HELPER, but it is off in this chat, so no helper is connected: do the work yourself, " +
+                "and tell the owner in one line that turning on Helper Mode and the AI helper (⋮ menu) connects their helpers."
+        if (run.userAskedWeb && !askWebNow)
+            out += "\n\nTHE OWNER ASKED FOR THE WEB AI, but Ask web is off in this chat: don't ask a site — do the work yourself, " +
+                "and tell the owner in one line that turning on Ask web (⋮ menu) lets you ask it."
+        if (!offline && askWebNow && !run.quick && !helperMode) com.arin.webai.WebAsk.note(app)?.let { out += it }
         return out
     }
 
@@ -6114,7 +6120,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (offline || run.quick || run.webStopped || run.webErrorNoted || !run.stuckOnError) return ""
         if (run.webErrorAsks >= com.arin.webai.WebAsk.ERROR_ASKS) return ""
         val app = getApplication<Application>()
-        if (!(askWebNow || com.arin.selffix.HelperMode.on(app)) || com.arin.webai.WebAiStore.all(app).isEmpty()) return ""
+        if (!askWebNow || com.arin.webai.WebAiStore.all(app).isEmpty()) return ""
         run.webErrorNoted = true
         return "\n\n[Web AI: this has failed 3 times. If you still can't fix it yourself, you may now ask a Web AI site about " +
             "this error — ONCE, with <ask_web> (the error, the code involved and what you've tried). It's costly, so only if you need it.]"

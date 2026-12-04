@@ -2686,7 +2686,8 @@ class BuildAgent(
     private suspend fun askWebAiOnce(errors: String): String {
         val c = context ?: return ""
         if (webAiAsked || self) return ""
-        if (!(com.arin.selffix.HelperMode.on(c) || com.arin.data.Settings(c).askWeb)) return ""
+        // Only while Ask web is on (the chat's own switch for a build started from a chat) — owner's rule, 2026-12-05.
+        if (!(com.arin.chat.ChatEnv.active.get()?.askWeb ?: com.arin.data.Settings(c).askWeb)) return ""
         val site = runCatching { com.arin.webai.WebAiStore.all(c).firstOrNull() }.getOrNull() ?: return ""
         webAiAsked = true
         val code = errorFiles(errors).mapNotNull { f ->
