@@ -82,6 +82,9 @@ class ReplyService : Service() {
         /** How many replies/tasks are running: the background notification stays until the LAST one ends. */
         private val replies = java.util.concurrent.atomic.AtomicInteger(0)
 
+        /** What is running right now, for the bug report and memory notes ("reply ×2, build"). */
+        fun running(): String = synchronized(holders) { holders.toList() }.joinToString { if (it == "reply") "reply ×${replies.get()}" else it }
+
         fun start(context: Context) { replies.incrementAndGet(); hold(context, "reply") }
 
         fun stop(context: Context) {

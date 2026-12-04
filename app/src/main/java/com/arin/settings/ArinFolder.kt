@@ -116,7 +116,7 @@ object ArinFolder {
 
     /** A new file in the phone's Download folder (Android 10+, through MediaStore). */
     @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
-    private fun newDownload(c: Context, name: String): java.io.OutputStream? {
+    fun newDownload(c: Context, name: String): java.io.OutputStream? {
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
             put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download")

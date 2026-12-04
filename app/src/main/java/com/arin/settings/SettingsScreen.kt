@@ -344,6 +344,9 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit, openClaudeCode: Boolea
                     }
                 }
             }
+            // Report a problem (owner's request, 2026-12-04): the full error report in one place — every recent shutdown
+            // with its details, what Arin was doing, saved errors and Arin's own system log — to copy or save.
+            FoldSection("Report a problem", "The full error report, to copy or save") { BugReportSection() }
             Section("Your data") {
                 OutlinedButton(onClick = { confirmClear = true }) { Text("Delete all chats and projects") }
             }
@@ -1115,6 +1118,39 @@ private fun KeyRow(vm: ChatViewModel, p: Provider, title: String = p.label, rese
                 TextButton(onClick = { vm.saveKey(p, value); saved = value.isNotBlank(); editing = false }) { Text("Save") }
                 if (saved) TextButton(onClick = { vm.saveKey(p, ""); saved = false; editing = false }) { Text("Remove key") }
             }
+        }
+    }
+}
+
+@Composable
+private fun BugReportSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var report by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Collects every recent time Arin closed (the reason, whether it was on screen, its memory), what it was doing " +
+                "just before, all saved errors and Arin's own system log.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(enabled = !busy, onClick = {
+            busy = true; note = ""
+            scope.launch {
+                report = runCatching { com.arin.BugReport.build(context) }.getOrElse { "Couldn't make the report: ${it.message}" }
+                busy = false
+            }
+        }) { Text(if (busy) "Making the report…" else if (report == null) "Make the report" else "Make it again") }
+        report?.let { r ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(r)); note = "Copied — paste it in the chat." }) { Text("Copy") }
+                OutlinedButton(onClick = { scope.launch { note = com.arin.BugReport.save(context, r) } }) { Text("Save to Download") }
+            }
+            if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.bodySmall)
+            Text(r.take(3_000) + if (r.length > 3_000) "\n… (${r.length} characters in all — Copy or Save takes all of it)" else "",
+                style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
         }
     }
 }

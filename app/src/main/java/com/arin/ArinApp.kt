@@ -21,6 +21,7 @@ class ArinApp : Application() {
         runCatching { com.arin.data.Features.load(this) } // parts of Arin the owner removed (no rebuild needed)
         CrashLog.install(this)
         CrashLog.checkExitReasons(this)
+        MemoryWatch.start(this) // notes for the bug report: what Arin was doing when Android closed it
         // ARIN-PROTECTED: rule-integrity — the running app's model instructions are compared with the owner-approved ones.
         Thread { runCatching { com.arin.selffix.RuleIntegrity.checkApp(this) } }.apply { isDaemon = true; start() }
         val nm = getSystemService(NotificationManager::class.java)
@@ -43,6 +44,13 @@ class ArinApp : Application() {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
         })
+    }
+
+    /** The phone is low on memory: free what Arin can (idle hidden Web AI pages) so Android doesn't close Arin. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) MemoryWatch.trim()
     }
 
     companion object {

@@ -56,7 +56,16 @@ object CrashLog {
                 val raw = runCatching { r.traceInputStream?.use { it.readBytes() } }.getOrNull()
                 val trace = (if (r.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) raw?.let { Tombstone.read(it) } else null)
                     ?: raw?.let { b -> String(b, Charsets.UTF_8).filter { it == '\n' || it == '\t' || !it.isISOControl() && it != '\uFFFD' } }?.take(10_000).orEmpty()
-                val details = "When: ${java.util.Date(r.timestamp)}\nDescription: ${r.description ?: "-"}\nMemory used: ${r.pss / 1024} MB\n\n${trace.take(14_000)}"
+                // Full details (owner's request, 2026-12-04): where Arin was, both memory numbers, what it was doing (memory
+                // notes) and Arin's own system log from that run — an "Out of memory" shutdown leaves no error otherwise.
+                val notes = runCatching { java.io.File(context.filesDir, "memory-notes.txt").readLines().takeLast(10).joinToString("\n") }.getOrDefault("")
+                val log = if (r.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) "" else MemoryWatch.logcat(r.pid, 150)
+                val details = "When: ${java.util.Date(r.timestamp)}\nDescription: ${r.description ?: "-"}\n" +
+                    "Arin was: ${BugReport.importanceText(r.importance)}\n" +
+                    "Memory used: ${r.pss / 1024} MB proportional, ${r.rss / 1024} MB resident\n" +
+                    (if (notes.isNotBlank()) "\nWhat Arin was doing (notes every 30 s, last one is just before):\n$notes\n" else "") +
+                    (if (log.isNotBlank()) "\nArin's log from that run (last lines):\n$log\n" else "") +
+                    "\n${trace.take(14_000)}"
                 save(context, "Crash", "$kind: ${r.description ?: ""}".take(160), header(context) + "\n" + details)
                 if (!lastCrash(context).exists()) lastCrash(context).writeText("$kind\n$details".take(6_000))
             }
