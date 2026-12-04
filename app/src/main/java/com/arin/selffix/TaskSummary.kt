@@ -79,13 +79,17 @@ object TaskSummary {
         "EVERY process, with NO exception. This covers any task where you ran commands, used tools, changed files, built, " +
         "rebuilt or installed something — and it applies however the process ended: it SUCCEEDED, it FAILED, the owner STOPPED " +
         "it, or it was cut off (the app closed, a crash, the phone restarted). You must NEVER end silently and NEVER just stop " +
-        "without a word. END your final reply with two short sections in plain English:\n**Summary — what I did:** the main " +
+        "without a word. END your final reply with two short sections in PLAIN ENGLISH ONLY — written for someone who is " +
+        "not a programmer: no code, no commands, no file names, paths or function names, and no technical words (if one " +
+        "can't be avoided, say in everyday words what it does):\n**Summary — what I did:** the main " +
         "things done and their result, including what failed or how far it got if it didn't finish.\n**What to do next:** the " +
         "next step(s) for the owner (if work was left unfinished, say it can be resumed from where it stopped).\n" +
         "AND whenever you wrote or changed code (ARIN-PROTECTED: explain-after-coding), BEFORE the summary add:\n" +
         "**What I made — in plain English:** a detailed explanation for someone who is not a programmer: what the code " +
-        "does for the person using it, each part and feature, and how it works in simple everyday words (no jargon).\n" +
-        "**Suggestions:** 3 to 6 numbered ideas to change, improve or update it, then offer to make them or to build it.\n"
+        "does for the person using it, each part and feature, and how it works in simple everyday words (no jargon, no code).\n" +
+        "**Suggestions:** 3 to 6 numbered ideas to change, improve or update it, then offer to make them or to build it.\n" +
+        "If the owner then asks you to say it again in plain English (or more simply), just re-explain what you already did " +
+        "or found — never redo the work, ask the Web AI or the helpers, or build again.\n"
 
     private val has = Regex("(?is)(summary|what i did).{0,4000}(what to do next|next step|next:)")
 
@@ -113,8 +117,8 @@ object TaskSummary {
     fun plain(cmd: String): String {
         val c = cmd.removePrefix("$").trim()
         val first = c.substringBefore(' ').substringAfterLast('/').lowercase()
-        val arg = c.split(Regex("\\s+")).drop(1).lastOrNull { !it.startsWith("-") && it.length > 1 }?.trim('\'', '"')?.substringAfterLast('/')?.take(40).orEmpty()
-        val on = if (arg.isNotBlank()) " ($arg)" else ""
+        // Plain English only (owner's rule): no file names, commands or other code words in what the owner reads.
+        val on = ""
         return when {
             c.isBlank() -> ""
             first in setOf("apkeditor", "apktool") && Regex("\\b(d|decode)\\b").containsMatchIn(c) -> "Unpacked the app so it could be edited$on"
@@ -132,7 +136,7 @@ object TaskSummary {
             first in setOf("unzip", "zip", "tar", "7z") -> "Packed or unpacked files$on"
             first in setOf("jadx", "d2j-dex2jar", "androguard", "dexdump") -> "Read the app's code$on"
             first in setOf("cp", "mv", "mkdir", "rm") -> "Moved or tidied files$on"
-            else -> "Ran: ${c.take(70)}"
+            else -> "Did another step it needed"
         }
     }
 

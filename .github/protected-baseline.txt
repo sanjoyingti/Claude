@@ -239,5 +239,5 @@ terminal/RetryGuard.kt|bounded-retry|0c854381189a
 terminal/TerminalSelfTest.kt|terminal-self-test|f880982b7fc3
 voice/VoiceScreen.kt|ai-helper in every tab|fc42063188ae
 webai/WebAiScreen.kt|web-ai|d6faa514d64b
-webai/WebAsk.kt|web-ask|f92a31ee2bb0
+webai/WebAsk.kt|web-ask|f06e5fc1bf9a
 webai/WebAskSheet.kt|web-ask|002d900ab22d

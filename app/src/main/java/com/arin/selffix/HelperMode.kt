@@ -12,8 +12,9 @@ import androidx.compose.ui.unit.dp
 
 /**
  * ARIN-PROTECTED: helper-mode — the owner's one-switch Helper Mode. When ON, Arin runs the full boss → Web-AI → helper
- * flow: the main model (the boss) first analyses the code and the owner's request itself, asks the owner's Web AI only if
- * it needs help (at most once, at the start — it is costly), then hands the HELPERS (the models the owner assigned, in order) only a sliced, neutral code task —
+ * flow: the main model (the boss) reads the code and the owner's request, asks the owner's Web AI for the solution FIRST
+ * (once per request — it is costly; never for a plain question), takes its best result, then hands the HELPERS (the
+ * models the owner assigned, in order) only a sliced, neutral code task —
  * never the owner's words, their intention, or why the change is wanted (the delegation-firewall and
  * owner-words-only-to-main rules enforce this on top of the boss's own briefs). If one helper declines or fails, the same
  * brief goes to the next one. The helpers do the heavy work to SAVE THE MAIN MODEL'S CREDIT; the main model stays FULL
@@ -168,15 +169,16 @@ object HelperMode {
 
     fun clearConnected(chat: String) { connected.remove(chat) }
 
-    /** How the main model may reach the Web AI in Helper Mode: only when it needs help, at most once per request. */
+    /** How the main model reaches the Web AI in Helper Mode: first, for a code change, once per request; never for a question. */
     private fun webStep(c: Context): String {
         val sites = runCatching { com.arin.webai.WebAiStore.all(c).map { it.name } }.getOrDefault(emptyList())
         if (sites.isEmpty()) return "2) (No Web AI site is set up, so skip this step.)\n"
-        return "2) Web AI — ONLY if you need help (asking it is costly): if your own analysis doesn't give you the right approach, " +
-            "ask a site ONCE, at the start, with <ask_web site=\"NAME\">the owner's request, your analysis and the code it " +
-            "needs</ask_web> and stop — Arin brings its answer back (sites: ${sites.joinToString()}). The site doesn't see " +
-            "this chat, so put everything it needs into the request. Take its best solution. If you can solve it yourself, " +
-            "don't ask; never ask more than once per request.\n"
+        return "2) Web AI FIRST: for a code change, after reading the files and BEFORE anything is written or handed to the " +
+            "helpers, ask a site for the solution ONCE with <ask_web site=\"NAME\">the owner's request, your analysis and the " +
+            "code it needs</ask_web> and stop — Arin brings its answer back (sites: ${sites.joinToString()}). The site doesn't " +
+            "see this chat, so put everything it needs into the request. Read its answer, check it is correct, complete and " +
+            "fits the owner's request and this project, and take its best result — that is what the helpers implement. Never " +
+            "ask more than once per request (it is costly), and never for a plain question.\n"
     }
 
     /** Added to the main model's system prompt while Helper Mode is on (not for plain questions). */
@@ -346,7 +348,7 @@ fun HelperModeSection(vm: com.arin.chat.ChatViewModel) {
         }
         androidx.compose.material3.TextButton(onClick = { enableAfterAdd = false; adding = true }) { androidx.compose.material3.Text("+ Add a helper") }
         androidx.compose.material3.Text(
-            "When on: the main model first analyses the code itself, asks your Web AI only if it needs help (at most once — it's costly), then sends the helpers only " +
+            "When on: the main model reads the code, asks your Web AI for the solution first (once — never for a plain question), takes its best result, then sends the helpers only " +
                 "a sliced, neutral code task (never your words or intention), checks every result and builds. If every helper " +
                 "fails it does that part itself, and if it is still stuck it stops and tells you what failed and why.",
             style = small, color = dim,

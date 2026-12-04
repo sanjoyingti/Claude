@@ -181,4 +181,16 @@ class QuickQuestionTest {
         assertFalse(q("carry on"))
         assertFalse(q("what " + "x".repeat(200) + "?"))
     }
+
+    // Owner's rule: asking for the last answer again in plain English must never start the work over.
+    @Test fun plainEnglishRequestsAreQuick() {
+        assertTrue(q("reply to me in plain english"))
+        assertTrue(q("Explain that in simple words"))
+        assertTrue(q("I didn't understand, say it again simply"))
+        assertTrue(q("tell me in plain English what you found"))
+        assertTrue(q("write it in plain english"))
+        assertFalse(q("fix it and explain in plain english"))
+        assertFalse(q("change the app language to plain English"))
+        assertFalse(q("build the app in a simple way"))
+    }
 }

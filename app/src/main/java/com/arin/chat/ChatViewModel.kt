@@ -3626,9 +3626,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     // How Arin changes itself without a rebuild (arin-self).
                     if (useTerminal) system += SELF_NOTE
                 }
-                // web-ask: the owner's Web AI sites, which the main model may ask (the owner sends and brings answers back).
-                // A plain question isn't sent to them: the model answers it itself (coding tasks still always ask).
-                // (Helper Mode has its own Web AI rule — only when needed, at most once — so Ask web's "always ask" rules aren't added.)
+                // web-ask: the owner's Web AI sites (the owner sends and brings answers back). For a code change the main model asks
+                // one FIRST, once per request, and applies its best result; a plain question never goes to a site (and gets no
+                // web-ask lines). Helper Mode has its own wording, where the helpers do the coding, so these lines aren't added.
                 if (!offline && askWeb && !run.quick && !com.arin.selffix.HelperMode.on(app)) com.arin.webai.WebAsk.note(app)?.let { system += it }
                 // Helper Mode: strict helper-first, full-power boss, owner's intent walled off (see HelperMode). A plain question
                 // is never delegated, so it doesn't carry these instructions (less for the main model to read, same answer).
@@ -3844,7 +3844,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                         continue
                                     }
                                     // 2. Still failing: the AI helper writes this one step for the model, then the model carries on.
-                                    if (!godmodeGateway && claudeHelperOn && helperTakeovers < 6 && com.arin.selffix.ClaudeHelper.route(app, "chat") != null) {
+                                    if (!godmodeGateway && claudeHelperOn && !run.quick && helperTakeovers < 6 && com.arin.selffix.ClaudeHelper.route(app, "chat") != null) {
                                         helperTakeovers++
                                         run.status = "${m.substringAfterLast('/')} keeps failing here — $helperLabel is doing this step for it"
                                         // Only the boss's own recent steps (never the person's messages).
@@ -3927,8 +3927,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     // the terminal is switched off: the person is asked once, and Arin's Linux is set up if it's missing.
                     val action = if (underLimit && !run.quick) Prompt.agentAction(full) else null
                     val cmd = if (underLimit && !run.quick && action == null) Prompt.command(full) else null
-                    // Ask web ON (owner's strict rule): code is written by the Web AI site, so a write or edit before any
-                    // site has answered is sent back, not done.
+                    // Ask web (owner's rule): for a code change the Web AI is asked first, so the first write or edit before any
+                    // site answered is sent back once (see webAskGate).
                     val codeGate = if (action is Prompt.AgentAction.Write || action is Prompt.AgentAction.Edit) webAskGate(run, true, offline) else null
                     if (codeGate != null) { turns += Turn(false, full); turns += Turn(true, codeGate); run.liveText = ""; continue }
                     if (action != null || cmd != null) {
@@ -4063,9 +4063,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     // web-ask: the main model asked one of the owner's Web AI sites. Arin asks it in the background (with the
                     // chat files the model named) and the reply waits for the answer; the owner steps in only if the site needs them.
-                    // Helper Mode (owner's rule): the Web AI is costly — asked only when the main model needs help, at most once per request.
+                    // Owner's rule (normal mode and Helper Mode): for a code change the Web AI is asked first, at most once per request
+                    // (it is costly); never for a plain question. In Helper Mode it may be asked even with Ask web off (it's part of it).
                     val helperModeOn = com.arin.selffix.HelperMode.on(app)
-                    val maxWebAsks = if (helperModeOn) 1 else com.arin.webai.WebAsk.MAX_ASKS
+                    val maxWebAsks = com.arin.webai.WebAsk.MAX_ASKS
                     val webAsk = if ((askWeb || helperModeOn) && !run.quick && run.webAsks < maxWebAsks) com.arin.webai.WebAsk.parse(full) else null
                     if (webAsk != null) {
                         run.webAsks++
@@ -4077,7 +4078,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     // AI helper: any model can ask the chosen helper (Claude, ChatGPT, Gemini or a Custom API model) for help.
                     val claudeQ = if (claudeHelperOn && claudeAsks < com.arin.selffix.ClaudeHelper.maxAsks(app)) com.arin.selffix.ClaudeHelper.question(full) else null // ARIN-PROTECTED: ai-helper
-                    if (claudeQ != null && !godmodeGateway) {
+                    if (claudeQ != null && !godmodeGateway && !run.quick) { // a plain question never goes to the helper
                         claudeAsks++
                         run.liveText = ""
                         run.status = "$bossName asked ${com.arin.selffix.ClaudeHelper.helper(app).name} for help — ${com.arin.selffix.ClaudeHelper.helper(app).name} is helping $bossName"
@@ -4095,7 +4096,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         continue
                     }
                     // ARIN-PROTECTED: worker-mode — the boss hands heavy work to the worker and inspects what comes back.
-                    val workerTask = if (workerAsks < (if (godmodeGateway) GODMODE_MAX_CORRECTIONS + 1 else 4) && com.arin.selffix.Worker.on(app)) com.arin.selffix.Worker.task(full) else null
+                    val workerTask = if (!run.quick && workerAsks < (if (godmodeGateway) GODMODE_MAX_CORRECTIONS + 1 else 4) && com.arin.selffix.Worker.on(app)) com.arin.selffix.Worker.task(full) else null // never for a plain question
+                    // Helper Mode (owner's rule): for a code change, the main model asks the Web AI for the solution FIRST — before
+                    // anything goes to the helpers — once per request. One reminder at most; never for a plain question.
+                    if (workerTask != null && com.arin.selffix.HelperMode.on(app) && !offline && run.webAsks == 0 &&
+                        run.webNudges < 1 && com.arin.webai.WebAiStore.all(app).isNotEmpty()) {
+                        run.webNudges++
+                        turns += Turn(false, full)
+                        turns += Turn(true, "[Not handed over yet. Helper Mode — the owner's rule: for a code change, first ask the Web AI " +
+                            "for the solution with <ask_web> (once — the owner's request, your analysis and the code it needs). Then " +
+                            "pass its best result to the helpers.]")
+                        run.liveText = ""
+                        continue
+                    }
                     if (workerTask != null) {
                         workerAsks++
                         run.liveText = ""
@@ -5797,23 +5810,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Ask web ON — the owner's strict rule: every task goes to a Web AI site, and the site writes the code. Before a site
-     * has answered in this reply, a code write/edit or a final answer is sent back to the model with this note (twice at
-     * most, so a model that can't comply ends up telling the owner why). Null: let it through.
+     * Ask web — the owner's rule (updated 2026-12-04): for a code change the main model reads the files, then asks a Web AI
+     * site for the solution FIRST — before writing any code — once per request, and applies its best result. So the first
+     * code write before any site answered is sent back once with this note. An answer or a plain question is never held
+     * back (questions never go to a site). Helper Mode has its own reminder, before the hand-over to the helpers.
      */
     private fun webAskGate(run: Run, codeWrite: Boolean, offline: Boolean): String? {
-        // Helper Mode asks the Web AI only when the main model needs help (it is costly): never forced or bounced here.
+        if (!codeWrite || run.quick) return null
         if (com.arin.selffix.HelperMode.on(getApplication())) return null
-        if (!askWeb || offline || run.webAsks > 0 || run.webNudges >= 2) return null
-        // A plain question ("is the apk ready?") is answered by the model itself; writing code still always goes to a site.
-        if (run.quick && !codeWrite) return null
+        if (!askWeb || offline || run.webAsks > 0 || run.webNudges >= 1) return null
         if (com.arin.webai.WebAiStore.all(getApplication()).isEmpty()) return null
         run.webNudges++
-        return if (codeWrite)
-            "[Not written. Ask web is ON — the owner's strict rule: all code is written by a Web AI site. Send it the coding task " +
-                "with the code it needs, using <ask_web>, then apply exactly what it returns. If no site can do it, tell the owner why.]"
-        else "[Ask web is ON — the owner's strict rule: ask a Web AI site with <ask_web> first and follow its best answer. If no site " +
-            "can answer, tell the owner briefly what you asked and why it failed.]"
+        return "[Not written yet. The owner's rule: for a code change, first ask a Web AI site for the solution with <ask_web> " +
+            "(once — the owner's request, your analysis and the code it needs), then apply its best result.]"
     }
 
     /** The start of a web-ask request, with the site it's for. */

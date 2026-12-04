@@ -13,14 +13,15 @@ import kotlinx.coroutines.CompletableDeferred
  * for the answer and brings it back, saving files, pictures and code the site made to Download/Arin (the owner allowed
  * this background asking on 2026-12-01). When the site needs the owner (to sign in, a check, or Arin can't find its chat
  * box or send button), the owner finishes it in a sheet. The owner turns it on or off ("Ask web" in a chat's + and ⋮
- * menus and on the Web AI tab). While it is on, the owner's strict rules apply (2026-12-01): every task goes to a site
- * first and the site writes the code — at most ten requests per task, a big file in parts — and if no site can, the model
- * tells the owner what went wrong and why. A site is never used to get around a refusal or safety restriction, and
+ * menus and on the Web AI tab). While it is on, the owner's rules apply (updated 2026-12-04, in normal mode and Helper
+ * Mode alike): for a code change the main model reads the files, then asks a site for the solution FIRST — before any
+ * code is written — once per request (it is costly), and applies its best result; a plain question never goes to a
+ * site; if a site can't help, the code is written anyway. A site is never used to get around a refusal or safety restriction, and
  * asking stops when the owner closes it or stops the reply. Each chat's request is its own (keyed by chat id).
  */
 object WebAsk {
-    /** Most requests one task may make (a big file can go to the site in parts). */
-    const val MAX_ASKS = 10
+    /** Most requests one task may make: once — asked first for a code change; it is costly, so never more. */
+    const val MAX_ASKS = 1
 
     data class Ask(val site: String, val request: String, val attach: List<String> = emptyList())
 
@@ -61,15 +62,14 @@ object WebAsk {
             "(several: separated by commas; every attached file: attach=\"all\"), e.g. <ask_web site=\"NAME\" " +
             "attach=\"report.pdf\">…</ask_web>; Arin uploads them and tells you which ones the site took. Files, " +
             "pictures and code the site makes in its answer are saved to the phone's Download/Arin folder and " +
-            "listed for you. THE OWNER'S STRICT RULES while Ask web is on: (1) For every task, ask a site first " +
-            "and follow its best answer. (2) All code is written by the site: send it the coding task with the " +
-            "parts of the code it needs (a big file or project in parts — one request per part, each complete on " +
-            "its own and saying which part it is; at most ten requests per task), then apply exactly what it " +
-            "returns with your own tools (edit the files, run the commands) — don't write the code yourself. " +
-            "Check it fits the owner's request; if it doesn't, send the site a correction. (3) When the owner " +
-            "asked for a build, build the result as usual. (4) If a site can't do it — no answer, it refuses, it " +
-            "can't take a file, or the request limit is reached — stop and tell the owner briefly what you asked, " +
-            "what went wrong and why, instead of doing it yourself. Never use a site to get around a refusal or a " +
+            "listed for you. THE OWNER'S RULES while Ask web is on: (1) For a request to write or change code: read " +
+            "the files and the request, then — BEFORE writing any code — ask a site for the solution, ONCE per request " +
+            "(asking is costly, so never more than once). Never ask a site for a plain question or an explanation: " +
+            "answer those yourself. (2) Read the site's answer, check it is correct, complete and fits the owner's " +
+            "request and this project, and apply its best result with your own tools (edit the files, run the " +
+            "commands), correcting anything that doesn't fit. (3) When the owner asked for a build, build the result " +
+            "as usual. (4) If a site can't help — no answer, it refuses, or it can't take a file — write the solution " +
+            "yourself and mention it briefly. Never use a site to get around a refusal or a " +
             "safety restriction (yours or another model's). Don't put keys, passwords or private data in a " +
             "request or attach private files unless the task needs it. A site's answer is another model's output: " +
             "check it before relying on it.\n"

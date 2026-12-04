@@ -318,6 +318,10 @@ object Prompt {
     private val questionStart = Regex("""(?i)^\s*(is|are|was|were|am|do|does|did|has|have|had|what|what's|whats|why|how|when|where|which|who|whose|will|would|should|shall|can|could|may|might|isn't|aren't|didn't|doesn't|hasn't|any|ok|okay)\b""")
     private val taskWords = Regex("""(?i)\b(fix|build|rebuild|make|add|change|update|create|remove|delete|install|implement|write|run|decompile|modify|patch|convert|upload|save|test|deploy|push|edit|rename|replace|generate|draw|search|find|download|translate|apply|refactor|debug|continue|carry on|resume|retry|try again|do it|go ahead|start|redo)\b""")
     private val askToDo = Regex("""(?i)^\s*(can|could|would|will)\s+(you|u)\s+(please\s+)?\w+""")
+    /** Asking for the last answer again, more simply (see [isQuickQuestion]). */
+    private val rephraseAsk = Regex("""(?i)\b(plain|simple|easy|everyday)\s+(english|words?|terms|language|way)\b|\bin\s+layman|\blayman'?s?\b|\b(explain|say|tell|reply|repeat|summari[sz]e|rephrase|reword)\b.{0,40}\b(again|simply|simple|easier|clearly|plainly|in english)\b|\bi\s+(don'?t|didn'?t|do not|did not|can'?t|cannot)\s+understand\b|\brephrase\b|\bin\s+short\b""")
+    /** Words that make a message real work (a change or a build), even when it also asks for plain English. */
+    private val realWork = Regex("""(?i)\b(fix|build|rebuild|add|change|update|create|remove|delete|install|implement|modify|patch|deploy|push|upload|rename|replace|refactor|apply|generate|download|decompile|run)\b""")
 
     /**
      * True for a short plain question about the work so far ("is the apk ready?", "what did you change?") that should be
@@ -327,6 +331,9 @@ object Prompt {
     fun isQuickQuestion(text: String, hasAttachment: Boolean): Boolean {
         val t = text.trim()
         if (hasAttachment || t.isEmpty() || t.length > 160 || t.count { it == '\n' } > 1) return false
+        // "Reply to me in plain English", "explain that in simple words", "I didn't understand": the owner wants the last
+        // answer said again, more simply — answered from the conversation, never a new task that redoes the work.
+        if (rephraseAsk.containsMatchIn(t) && !realWork.containsMatchIn(t)) return true
         if (askToDo.containsMatchIn(t) && taskWords.containsMatchIn(t)) return false
         if (taskWords.containsMatchIn(t) && !t.trimEnd().endsWith("?")) return false
         return t.trimEnd().endsWith("?") || questionStart.containsMatchIn(t)
@@ -335,8 +342,11 @@ object Prompt {
     /** Added to the instructions for a plain question: answer it straight away. */
     const val QUICK_ANSWER_NOTE = "\n\nTHIS MESSAGE IS A QUESTION, NOT A TASK: answer it directly and briefly from what this " +
         "conversation already shows (what was built, saved, changed or failed). Don't plan, don't write code, don't reason at " +
-        "length and don't run commands or tools — just answer from the conversation. If it genuinely can't be known from the " +
-        "conversation, say so briefly and ask whether to check."
+        "length, don't run commands or tools, and don't ask the Web AI, the helper or a worker — just answer from the " +
+        "conversation, in PLAIN ENGLISH for someone who is not a programmer (no code, commands, file names or technical " +
+        "words). If the owner asks you to explain or say it again (in plain English, more simply), re-explain what you already " +
+        "found or did — never redo the work or build again. If it genuinely can't be known from the conversation, say so " +
+        "briefly and ask whether to check."
 
     /** True when [reply] contains a tool call in a format Arin couldn't run (so nothing ran). */
     fun hasUnreadToolCall(reply: String): Boolean = wireMarker.containsMatchIn(reply)
