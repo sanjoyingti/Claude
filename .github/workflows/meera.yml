@@ -42,7 +42,8 @@ jobs:
 
       - name: Report compile errors
         if: failure()
-        run: grep -E "^e: |error:|What went wrong" -A3 build.log | head -60
+        run: |
+          grep -E "^e: |error:|What went wrong" -A3 build.log | head -60
 
       - name: Name the APK and the source zip
         id: ver
