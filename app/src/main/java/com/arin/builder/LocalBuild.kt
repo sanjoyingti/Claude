@@ -77,7 +77,8 @@ object LocalBuild {
     /** Runs the build and sorts the result into compiled / code errors / couldn't build here. */
     suspend fun build(context: Context, slug: String, appName: String, onLine: (String) -> Unit): Outcome {
         val arinBuild = File(Linux.rootfs(context), "usr/local/bin/arin-build")
-        if (!arinBuild.exists()) {
+        // Also when an older arin-build is there: the new one picks the right Java and installs missing tools itself.
+        if (!arinBuild.exists() || !Linux.androidBuildReady(context)) {
             onLine("Installing missing Android build tools automatically…")
             Linux.installAndroidBuild(context, onLine)
         }

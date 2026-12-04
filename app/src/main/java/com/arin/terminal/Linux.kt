@@ -170,8 +170,14 @@ object Linux {
 
     private fun androidBuildMarker(context: Context) = File(base(context), "android-build-ready")
 
+    /**
+     * Bumped when the build setup gains a tool, so an existing install re-runs once to get it (now: arin-jdk, arin-ndk and
+     * arin-build's tool doctor, project types and Java choice — owner's request, 2026-12-04).
+     */
+    private const val ANDROID_BUILD_VERSION = "2"
+
     /** True when apps can be compiled to APKs right here in Linux (JDK, Gradle, Android SDK, aapt2). */
-    fun androidBuildReady(context: Context): Boolean = installed(context) && androidBuildMarker(context).exists()
+    fun androidBuildReady(context: Context): Boolean = installed(context) && androidBuildMarker(context).readText2() == ANDROID_BUILD_VERSION
 
     /**
      * Installs everything needed to compile Android apps on the phone: JDK 21, Gradle, the Android SDK
@@ -187,13 +193,36 @@ object Linux {
         File(rootfs(context), "root/.arin/setup-android-build.sh").writeText(script)
         val r = run(context, DPKG_REPAIR + "bash /root/.arin/setup-android-build.sh", timeoutMs = 60 * 60_000L, onOutput = log)
         if (r.exitCode == 0 && r.error == null && r.combined().contains("ANDROID_BUILD_READY")) {
-            androidBuildMarker(context).writeText("ok")
+            androidBuildMarker(context).writeText(ANDROID_BUILD_VERSION)
             devMarker(context).writeText("ok")
         }
         return r
     }
 
     private fun File.readText2() = runCatching { if (exists()) readText().trim() else "" }.getOrDefault("")
+    private fun buildKitMarker(context: Context) = File(base(context), "build-kit-ready")
+
+    /** True when the full build kit (Java 17/21/25/27, NDK, CMake, Ninja, Node project tools) is installed. */
+    fun buildKitReady(context: Context): Boolean = installed(context) && buildKitMarker(context).exists()
+
+    /**
+     * The full build kit (owner's request, 2026-12-04): every Java version, the Android NDK with CMake and Ninja, and the
+     * tools for React Native, Expo, Capacitor and Cordova projects. [update]: fetch the newest release of each. Needs the
+     * Android build tools ([installAndroidBuild]), which install arin-jdk and arin-ndk.
+     */
+    suspend fun installBuildKit(context: Context, update: Boolean, log: (String) -> Unit): Termux.Result {
+        log(if (update) "Updating the build kit: every Java version, the NDK, CMake and the Node.js project tools…"
+            else "Installing the build kit: Java 17, 21, 25 and 27, the Android NDK, CMake, Ninja and the Node.js project tools…")
+        configure(context)
+        val script = context.assets.open("build-kit-setup.sh").bufferedReader().use { it.readText() }
+        File(rootfs(context), "root/.arin/setup-build-kit.sh").writeText(script)
+        val r = run(context, DPKG_REPAIR + "bash /root/.arin/setup-build-kit.sh" + (if (update) " update" else ""), timeoutMs = 90 * 60_000L, onOutput = log)
+        if (r.combined().contains("BUILD_KIT_READY")) buildKitMarker(context).writeText("ok")
+        return r
+    }
+
+    /** Free space for Linux and its tools (bytes). */
+    fun freeBytes(context: Context): Long = runCatching { android.os.StatFs(base(context).path).availableBytes }.getOrDefault(0L)
     private fun toolkitMarker(context: Context) = File(base(context), "apk-toolkit-ready")
     /** Bumped when the toolkit gains or changes a tool, so an existing install re-runs once to fetch it (now: smali/baksmali 3.0.9). */
     private const val TOOLKIT_VERSION = "4"
@@ -368,12 +397,14 @@ object Linux {
         JAVA("Java 21, Kotlin & Gradle", "Compile Java and Kotlin programs"),
         ANDROID_SDK("Android SDK & build tools", "Compile apps into APKs on this phone (aapt2, d8, apksigner, arin-build)"),
         APK_TOOLKIT("APK toolkit", "jadx, apktool, APKEditor, dex2jar, bundletool, uber-apk-signer, androguard"),
+        BUILD_KIT("Build kit: every Java, C/C++ & app types", "Java 17, 21, 25, 27, Android NDK, CMake, Ninja, React Native / Expo / Capacitor / Cordova tools — Arin also gets any of these by itself when a project needs it"),
     }
 
     fun toolInstalled(context: Context, tool: Tool): Boolean = when (tool) {
         Tool.JAVA -> devToolsReady(context)
         Tool.ANDROID_SDK -> androidBuildReady(context)
         Tool.APK_TOOLKIT -> apkToolkitReady(context)
+        Tool.BUILD_KIT -> buildKitReady(context)
     }
 
     /** Removes one tool from Linux (Linux itself and the other tools stay). */
@@ -401,12 +432,20 @@ object Linux {
                 pip3 uninstall -y --break-system-packages androguard >/dev/null 2>&1 || pip3 uninstall -y androguard >/dev/null 2>&1 || true
                 echo "Removed the APK toolkit (apktool stays: REA uses it)."
             """.trimIndent()
+            Tool.BUILD_KIT -> """
+                find /opt/arin-jdks -mindepth 1 -maxdepth 1 ! -type l -exec rm -rf {} + 2>/dev/null
+                rm -rf /opt/arin-ndk; find /opt/android-sdk/ndk -maxdepth 1 -type l -delete 2>/dev/null
+                npm uninstall -g cordova >/dev/null 2>&1 || true
+                arin-jdk 21 >/dev/null 2>&1 || true
+                echo "Removed the build kit (Java 21 stays: the Android build tools use it)."
+            """.trimIndent()
         }
         val r = run(context, script, timeoutMs = 15 * 60_000L, onOutput = log)
         if (r.exitCode == 0 && r.error == null) when (tool) {
-            Tool.JAVA -> { devMarker(context).delete(); androidBuildMarker(context).delete(); toolkitMarker(context).delete() }
-            Tool.ANDROID_SDK -> { androidBuildMarker(context).delete(); toolkitMarker(context).delete() }
+            Tool.JAVA -> { devMarker(context).delete(); androidBuildMarker(context).delete(); toolkitMarker(context).delete(); buildKitMarker(context).delete() }
+            Tool.ANDROID_SDK -> { androidBuildMarker(context).delete(); toolkitMarker(context).delete(); buildKitMarker(context).delete() }
             Tool.APK_TOOLKIT -> toolkitMarker(context).delete()
+            Tool.BUILD_KIT -> buildKitMarker(context).delete()
         }
         return r
     }

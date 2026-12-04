@@ -103,15 +103,105 @@ export ANDROID_SDK_ROOT=/opt/android-sdk
 export PATH=$PATH:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools
 P
 
-# 6. arin-build: self-healing compiler for Android projects (auto-installs missing tools/SDK platforms and retries env errors).
+# 6a. arin-jdk / arin-ndk: any Java version or an NDK, downloaded the first time a project needs it (owner's request, 2026-12-04).
+mkdir -p /opt/arin-jdks
+cat > /usr/local/bin/arin-jdk <<'J'
+#!/bin/bash
+# Usage: arin-jdk <17|21|25|27|11…>  — makes sure that Java (JDK) is installed and prints its folder (JAVA_HOME).
+# Newest Eclipse Temurin release for this CPU; falls back to Ubuntu's openjdk package.
+N="$1"; [ -n "$N" ] || { echo "Usage: arin-jdk 17|21|25|27" >&2; exit 2; }
+D=/opt/arin-jdks/$N
+fetch(){ if command -v arin-fetch >/dev/null 2>&1; then arin-fetch "$@" >&2; else curl -fL --retry 5 -sS -o "$2" "$1"; fi; }
+paths(){ mkdir -p /root/.gradle; P=/root/.gradle/gradle.properties; touch "$P"
+  L=$(ls -d /opt/arin-jdks/*/ 2>/dev/null | sed 's:/$::' | paste -sd, -)
+  grep -v '^org.gradle.java.installations.paths=' "$P" > "$P.tmp"; [ -n "$L" ] && echo "org.gradle.java.installations.paths=$L" >> "$P.tmp"; mv "$P.tmp" "$P"; }
+if [ "$2" = "--update" ] && [ -d "$D" ] && [ ! -L "$D" ]; then rm -rf "$D"; fi
+if [ -x "$D/bin/javac" ]; then paths; echo "$D"; exit 0; fi
+mkdir -p /opt/arin-jdks
+for c in /usr/lib/jvm/java-$N-openjdk-*; do [ -x "$c/bin/javac" ] && { ln -sfn "$c" "$D"; paths; echo "$D"; exit 0; }; done
+case "$(uname -m)" in aarch64|arm64) A=aarch64;; x86_64) A=x64;; *) A=$(uname -m);; esac
+echo "Downloading Java $N (Eclipse Temurin, newest release)…" >&2
+rm -rf /tmp/jdk$N && mkdir -p /tmp/jdk$N
+if fetch "https://api.adoptium.net/v3/binary/latest/$N/ga/linux/$A/jdk/hotspot/normal/eclipse" /tmp/jdk$N/pkg.tar.gz "Java $N" && tar -xzf /tmp/jdk$N/pkg.tar.gz -C /tmp/jdk$N 2>/dev/null; then
+  X=$(find /tmp/jdk$N -maxdepth 3 -path '*/bin/javac' | head -1)
+  [ -n "$X" ] && { rm -rf "$D"; mv "$(dirname "$(dirname "$X")")" "$D"; }
+fi
+rm -rf /tmp/jdk$N
+if [ ! -x "$D/bin/javac" ]; then
+  echo "Temurin $N isn't available — trying Ubuntu's openjdk-$N…" >&2
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get install -y --no-install-recommends openjdk-$N-jdk-headless >&2 2>&1 || { apt-get update >&2 2>&1; apt-get install -y --no-install-recommends openjdk-$N-jdk-headless >&2 2>&1; } || true
+  for c in /usr/lib/jvm/java-$N-openjdk-*; do [ -x "$c/bin/javac" ] && ln -sfn "$c" "$D"; done
+fi
+[ -x "$D/bin/javac" ] || { echo "Java $N couldn't be installed." >&2; exit 1; }
+paths; echo "$D"
+J
+chmod +x /usr/local/bin/arin-jdk
+
+cat > /usr/local/bin/arin-ndk <<'N'
+#!/bin/bash
+# Usage: arin-ndk [version]  — makes sure an Android NDK that runs on this phone is installed and prints its folder.
+# PCs (x86-64): Google's NDK through sdkmanager. ARM phones: Google makes the NDK for PCs only, so a community build of
+# the same NDK for ARM64 Linux is used; if none can be found, C/C++ projects build on GitHub instead.
+export ANDROID_HOME="${ANDROID_HOME:-/opt/android-sdk}"
+WANT="$1"
+fetch(){ if command -v arin-fetch >/dev/null 2>&1; then arin-fetch "$@" >&2; else curl -fL --retry 5 -sS -o "$2" "$1"; fi; }
+if [ "$(uname -m)" = x86_64 ]; then
+  V=${WANT:-29.0.14206865}
+  [ -d "$ANDROID_HOME/ndk/$V" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;$V" >&2
+  [ -d "$ANDROID_HOME/ndk/$V" ] && { echo "$ANDROID_HOME/ndk/$V"; exit 0; }
+  exit 1
+fi
+D=$(ls -d /opt/arin-ndk/*/ 2>/dev/null | sort -V | tail -1)
+if [ -z "$D" ] || [ "$2" = "--update" ]; then
+  echo "Downloading an Android NDK built for ARM64 Linux…" >&2
+  for REPO in HomuHomu833/android-ndk-custom SnowNF/ndk-aarch64-linux; do
+    URL=$( { curl -fsSL "https://api.github.com/repos/$REPO/releases" 2>/dev/null; curl -fsSL "https://github.com/$REPO/releases/expanded_assets/$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/$REPO/releases/latest 2>/dev/null | sed 's:.*/tag/::')" 2>/dev/null | sed 's:href=":\nhttps\://github.com:g'; } \
+      | grep -oE 'https://github\.com/[^" ]*/releases/download/[^" ]*\.(zip|tar\.xz|tar\.gz|tar\.zst|7z)' \
+      | grep -iE 'aarch64|arm64' | grep -iE 'linux' | grep -viE 'musl|windows|darwin|macos|termux|bionic|riscv|x86' | head -1 || true)
+    [ -n "$URL" ] || continue
+    rm -rf /tmp/ndk && mkdir -p /tmp/ndk
+    fetch "$URL" /tmp/ndk/pkg "Android NDK (ARM64)" || continue
+    case "$URL" in
+      *.zip) unzip -q /tmp/ndk/pkg -d /tmp/ndk ;;
+      *.7z) 7z x -o/tmp/ndk /tmp/ndk/pkg >/dev/null ;;
+      *.zst) tar --zstd -xf /tmp/ndk/pkg -C /tmp/ndk ;;
+      *) tar -xf /tmp/ndk/pkg -C /tmp/ndk ;;
+    esac
+    rm -f /tmp/ndk/pkg
+    SP=$(find /tmp/ndk -maxdepth 3 -name source.properties | head -1)
+    [ -n "$SP" ] || continue
+    S=$(dirname "$SP")
+    V=$(grep -oE 'Pkg.Revision *= *[0-9.]+' "$SP" | grep -oE '[0-9.]+$')
+    mkdir -p /opt/arin-ndk && rm -rf "/opt/arin-ndk/${V:-ndk}" && mv "$S" "/opt/arin-ndk/${V:-ndk}"
+    break
+  done
+  rm -rf /tmp/ndk
+  D=$(ls -d /opt/arin-ndk/*/ 2>/dev/null | sort -V | tail -1)
+fi
+[ -n "$D" ] || { echo "No Android NDK for ARM64 could be downloaded: apps with C/C++ code build on GitHub instead." >&2; exit 1; }
+D=${D%/}
+# Gradle looks for the NDK in the SDK's ndk/<version> folder: point it there too.
+V=$(basename "$D"); mkdir -p "$ANDROID_HOME/ndk"; [ -e "$ANDROID_HOME/ndk/$V" ] || ln -sfn "$D" "$ANDROID_HOME/ndk/$V"
+# CMake and Ninja that run on this CPU (Google's SDK copies are for PCs only).
+command -v cmake >/dev/null 2>&1 && command -v ninja >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake ninja-build >&2 2>&1 || true
+echo "$D"
+N
+chmod +x /usr/local/bin/arin-ndk
+arin-jdk 21 >/dev/null 2>&1 || true
+
+# 6. arin-build: self-healing compiler for Android projects (auto-installs missing tools/SDK platforms, Java versions, NDK
+#    and CMake, and retries env errors).
 cat > /usr/local/bin/arin-build <<'B'
 #!/bin/bash
 # Usage: arin-build /path/to/project  — builds a debug APK and prints ARIN_APK=<path> when it works.
+# Android Studio projects (Gradle, Kotlin/Java, C/C++), React Native / Expo, Capacitor and Cordova projects.
 set -o pipefail
 [ -f /etc/profile.d/arin-android.sh ] && . /etc/profile.d/arin-android.sh
 export ANDROID_HOME="${ANDROID_HOME:-/opt/android-sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export UV_USE_IO_URING=0 GLIBC_TUNABLES=glibc.pthread.rseq=0
+export DEBIAN_FRONTEND=noninteractive
 ARCH=$(uname -m)
 
 # Preflight: auto-install any missing build tool instead of giving up.
@@ -136,6 +226,38 @@ fi
 if [ -n "$miss" ]; then echo "Missing build tools:$miss — run Settings → Linux → Install Android build tools."; exit 3; fi
 
 cd "${1:-.}" || { echo "No such folder: $1"; exit 2; }
+TOP=$(pwd)
+
+# Project type (owner's request, 2026-12-04): Flutter, React Native / Expo, Capacitor and Cordova besides plain Gradle.
+if [ -f pubspec.yaml ] && grep -q 'flutter' pubspec.yaml; then
+  echo "Flutter apps can't be compiled on an ARM phone (Flutter makes no tools for ARM Linux) — Arin builds them on GitHub instead."
+  exit 4
+fi
+need_node(){ command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 || { apt-get update >/dev/null 2>&1; apt-get install -y --no-install-recommends nodejs npm 2>&1 | tail -1; }; }
+if [ -f package.json ] && [ ! -f settings.gradle ] && [ ! -f settings.gradle.kts ]; then
+  if grep -q '"@capacitor/core"' package.json; then
+    echo "Capacitor project: installing its packages and preparing the Android part…"; need_node
+    npm install --no-audit --no-fund 2>&1 | tail -2
+    if grep -q '"build"' package.json; then npm run build 2>&1 | tail -3; fi
+    [ -d android ] || npx --yes cap add android 2>&1 | tail -2
+    npx --yes cap sync android 2>&1 | tail -2
+    cd android || { echo "Capacitor didn't create the android folder."; exit 1; }
+  elif grep -q '"react-native"' package.json; then
+    echo "React Native project: installing its packages…"; need_node
+    { [ -f package-lock.json ] && npm ci --no-audit --no-fund; } 2>&1 | tail -2 || npm install --no-audit --no-fund 2>&1 | tail -2
+    [ -d node_modules ] || npm install --no-audit --no-fund 2>&1 | tail -2
+    if [ ! -d android ] && grep -q '"expo"' package.json; then echo "Expo project: creating its Android part…"; npx --yes expo prebuild --platform android --no-install 2>&1 | tail -3; fi
+    cd android || { echo "This React Native project has no android folder."; exit 1; }
+  elif grep -q '"cordova-android"' package.json || [ -f config.xml ]; then
+    echo "Cordova project: installing Cordova and preparing the Android part…"; need_node
+    npm install --no-audit --no-fund 2>&1 | tail -2
+    command -v cordova >/dev/null 2>&1 || npm install -g cordova --no-audit --no-fund 2>&1 | tail -1
+    [ -d platforms/android ] || cordova platform add android --nosave 2>&1 | tail -2
+    cordova prepare android 2>&1 | tail -2
+    cd platforms/android || { echo "Cordova didn't create platforms/android."; exit 1; }
+  fi
+fi
+
 if ! { [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; } && ! command -v gradle >/dev/null 2>&1; then
   echo "No Gradle: this project has no ./gradlew wrapper and system gradle is missing."; exit 3
 fi
@@ -143,7 +265,7 @@ fi
 # Auto-install the project's exact compileSdk platform if missing, and accept SDK licenses.
 SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 if [ -x "$SDKM" ]; then
-  req_sdk=$(grep -hEo 'compileSdk(Version)?[[:space:]=]+([0-9]{2})' app/build.gradle* build.gradle* 2>/dev/null | grep -oE '[0-9]{2}' | sort -u | tail -1 || true)
+  req_sdk=$(grep -rhEo 'compileSdk(Version)?[[:space:]=]+([0-9]{2})' --include='build.gradle*' . 2>/dev/null | grep -oE '[0-9]{2}' | sort -u | tail -1 || true)
   if [ -n "$req_sdk" ] && [ ! -d "$ANDROID_HOME/platforms/android-$req_sdk" ]; then
     echo "Installing Android SDK platform android-$req_sdk for this project…"
     yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
@@ -159,7 +281,31 @@ if [ "$ARCH" != "x86_64" ] && TZ= "$ANDROID_HOME/arin/aapt2" version >/dev/null 
   fi
 fi
 
-echo "sdk.dir=$ANDROID_HOME" > local.properties
+# The right Java for this project (owner's request, 2026-12-04): old Gradle needs old Java, new Gradle new Java.
+ver(){ printf '%s' "$1" | awk -F. '{ printf "%d%03d", $1, $2 }'; }
+GV=$(grep -o 'gradle-[0-9.]*-' gradle/wrapper/gradle-wrapper.properties 2>/dev/null | head -1 | sed 's/gradle-//; s/-$//')
+[ -n "$GV" ] || GV=$(gradle --version 2>/dev/null | grep -m1 -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
+JV=21
+if [ -n "$GV" ]; then
+  if [ "$(ver "$GV")" -lt "$(ver 7.3)" ]; then JV=11
+  elif [ "$(ver "$GV")" -lt "$(ver 8.5)" ]; then JV=17; fi
+fi
+use_java(){ local h; h=$(arin-jdk "$1" 2>/dev/null) || return 1; export JAVA_HOME="$h"; export PATH="$h/bin:$PATH"; JV=$1; echo "Using Java $1 for this project (Gradle ${GV:-?})"; }
+command -v arin-jdk >/dev/null 2>&1 && { use_java "$JV" || true; }
+
+# C/C++ code: an NDK, CMake and Ninja that run on this phone.
+LP=local.properties
+echo "sdk.dir=$ANDROID_HOME" > $LP
+need_ndk(){
+  local d; d=$(arin-ndk "$1" 2>/dev/null) || return 1
+  grep -v '^ndk.dir=' $LP > $LP.tmp; echo "ndk.dir=$d" >> $LP.tmp; mv $LP.tmp $LP
+  command -v cmake >/dev/null 2>&1 && { grep -v '^cmake.dir=' $LP > $LP.tmp; echo "cmake.dir=/usr" >> $LP.tmp; mv $LP.tmp $LP; }
+  echo "Using the Android NDK at $d"
+}
+if grep -rqsE 'externalNativeBuild|ndkVersion|ndkBuild|cmake *\{' --include='build.gradle*' . ; then
+  need_ndk "$(grep -rhoE 'ndkVersion *=? *"[0-9.]+"' --include='build.gradle*' . | grep -oE '[0-9.]+' | head -1)" || \
+    echo "This app has C/C++ code and no NDK could be installed on this phone — it may need GitHub's build."
+fi
 if [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then GR=./gradlew; else GR=gradle; fi
 
 run_gradle(){
@@ -189,6 +335,48 @@ if [ "$code" != 0 ] && grep -qiE 'Exec format error|cannot execute binary|licen[
   run_gradle
   code=$?
 fi
+
+# Tool doctor (owner's request, 2026-12-04): a missing tool, Java version, NDK or CMake is downloaded, installed and
+# the build tried again — at most 3 times, and never the same fix twice.
+done_fixes=" "
+for round in 1 2 3; do
+  [ "$code" = 0 ] && break
+  fix=""
+  L=$(grep -m1 -oE "Unsupported class file major version [0-9]+" build.log)
+  if [ -n "$L" ] && [ "$JV" -gt 11 ]; then
+    for n in 25 21 17 11; do [ "$n" -lt "$JV" ] && { fix="java-$n"; break; }; done
+  fi
+  N=$(grep -m1 -oiE "(requires Java|requires at least JVM runtime version|Android Gradle plugin requires Java|languageVersion=|JavaLanguageVersion\(|release version|invalid target release:|invalid source release:) *'?([0-9]+)" build.log | grep -oE '[0-9]+$' | head -1)
+  [ -z "$fix" ] && [ -n "$N" ] && [ "$N" -ge 8 ] && [ "$N" -le 40 ] && {
+    case "$N" in 8|9|10|11) N=11;; 12|13|14|15|16|17) N=17;; 18|19|20|21) N=21;; 22|23|24|25) N=25;; esac
+    fix="java-$N"; }
+  if [ -z "$fix" ] && grep -qiE 'class file has wrong version ([0-9]+)' build.log; then
+    M=$(grep -m1 -oiE 'class file has wrong version [0-9]+' build.log | grep -oE '[0-9]+$'); N=$((M-44))
+    for n in 11 17 21 25 27; do [ "$n" -ge "$N" ] && { fix="java-$n"; break; }; done
+  fi
+  if [ -z "$fix" ] && grep -qiE 'NDK (is )?not (installed|configured)|No version of NDK matched|CXX1101|NDK at .* did not have a source\.properties|ndk\.dir' build.log; then fix="ndk"; fi
+  if [ -z "$fix" ] && grep -qiE "CMake '?[0-9.]*'? (was )?not found|CXX1300|Failed to find CMake|cmake: (command )?not found|ninja: (command )?not found" build.log; then fix="cmake"; fi
+  if [ -z "$fix" ]; then
+    T=$(grep -m1 -oE "(Cannot run program \"[A-Za-z0-9_.+-]+\"|[A-Za-z0-9_.+-]+: (command )?not found)" build.log | sed -E 's/Cannot run program "([^"]+)"/\1/; s/: (command )?not found//')
+    [ -n "$T" ] && fix="pkg-$(basename "$T")"
+  fi
+  if [ -z "$fix" ] && grep -qiE 'Could not (GET|HEAD|download)|Read timed out|Connection reset|UnknownHostException|Could not resolve all (files|dependencies)' build.log && ! grep -qE '^e: ' build.log; then fix="network-$round"; fi
+  [ -n "$fix" ] || break
+  case "$done_fixes" in *" $fix "*) break;; esac
+  done_fixes="$done_fixes$fix "
+  echo "Tool doctor: $fix — installing what's missing and building again…"
+  case "$fix" in
+    java-*) use_java "${fix#java-}" || break ;;
+    ndk) need_ndk || break ;;
+    cmake) apt-get install -y --no-install-recommends cmake ninja-build 2>&1 | tail -1; grep -v '^cmake.dir=' $LP > $LP.tmp; echo "cmake.dir=/usr" >> $LP.tmp; mv $LP.tmp $LP ;;
+    pkg-*) P=${fix#pkg-}
+      case "$P" in node|npm|npx) P="nodejs npm";; python) P=python3;; ninja) P=ninja-build;; protoc) P=protobuf-compiler;; g++|c++) P=g++;; cc) P=gcc;; 7z) P=7zip;; esac
+      apt-get install -y --no-install-recommends $P 2>&1 | tail -1 || { apt-get update >/dev/null 2>&1; apt-get install -y --no-install-recommends $P 2>&1 | tail -1; } || break ;;
+    network-*) sleep 5 ;;
+  esac
+  run_gradle
+  code=$?
+done
 
 if [ "$code" = 0 ]; then
   APK=$(find . -path '*/build/outputs/apk/*' -name '*.apk' -newer local.properties | head -1)

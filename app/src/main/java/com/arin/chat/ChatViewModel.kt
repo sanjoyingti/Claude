@@ -695,8 +695,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var androidBuildReady by mutableStateOf(com.arin.terminal.Linux.androidBuildReady(app))
         private set
 
-    /** Installs Java, Kotlin, Gradle and the Android SDK in the built-in Linux. */
-    fun installDevTools() {
+    /** Installs Java, Kotlin, Gradle and the Android SDK in the built-in Linux. [everything]: the full build kit too. */
+    fun installDevTools(everything: Boolean = false) {
         if (linuxBusy) return
         val app = getApplication<Application>()
         linuxBusy = true
@@ -715,6 +715,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 androidBuildReady = com.arin.terminal.Linux.androidBuildReady(app)
                 // ARIN-PROTECTED: apk-toolkit — and every APK tool, in its newest version.
                 com.arin.terminal.Linux.installApkToolkit(app) { logLine(it) }
+                // The full build kit (owner's request, 2026-12-04): installed on "Install everything", kept up to date by
+                // "Update all" once it's there.
+                val kitBefore = com.arin.terminal.Linux.buildKitReady(app)
+                if (androidBuildReady && (everything || kitBefore)) com.arin.terminal.Linux.installBuildKit(app, update = kitBefore) { logLine(it) }
                 toggleTerminal(true)
                 notice = if (androidBuildReady) "Java, Kotlin, Gradle and the Android SDK are installed: apps now build on this phone too"
                     else "Java, Kotlin and Gradle are installed, but the Android SDK part didn't finish: " +

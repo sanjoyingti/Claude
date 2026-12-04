@@ -437,9 +437,34 @@ report PASS ""
               - uses: gradle/actions/setup-gradle@v5
                 with:
                   gradle-version: "$GRADLE"
+              # Flutter, React Native / Expo, Capacitor and Cordova projects (owner's request, 2026-12-04).
+              - uses: actions/setup-node@v5
+                if: hashFiles('package.json') != ''
+                with:
+                  node-version: lts/*
+              - uses: subosito/flutter-action@v2
+                if: hashFiles('pubspec.yaml') != ''
+                with:
+                  channel: stable
               - name: Build debug APK
                 run: |
                   set -o pipefail
+                  if [ -f pubspec.yaml ]; then
+                    export JAVA_HOME=${'$'}JAVA_HOME_17_X64
+                    flutter pub get && flutter build apk --debug 2>&1 | tee "${'$'}GITHUB_WORKSPACE/build.log"
+                    exit ${'$'}{PIPESTATUS[0]}
+                  fi
+                  if [ -f package.json ] && [ ! -f settings.gradle ] && [ ! -f settings.gradle.kts ]; then
+                    if grep -q '"@capacitor/core"' package.json; then
+                      npm install; if grep -q '"build"' package.json; then npm run build; fi
+                      [ -d android ] || npx --yes cap add android; npx --yes cap sync android; cd android
+                    elif grep -q '"react-native"' package.json; then
+                      npm install; [ -d android ] || npx --yes expo prebuild --platform android --no-install; cd android
+                    elif grep -q '"cordova-android"' package.json || [ -f config.xml ]; then
+                      npm install; npm install -g cordova; [ -d platforms/android ] || cordova platform add android --nosave
+                      cordova prepare android; cd platforms/android
+                    fi
+                  fi
                   # Old projects need an older JDK and Gradle; new ones (AGP 9) need JDK 21 and Gradle 9.
                   ver() { printf '%s' "${'$'}1" | awk -F. '{ printf "%d%03d", ${'$'}1, ${'$'}2 }'; }
                   GV=${'$'}(grep -o 'gradle-[0-9.]*-' gradle/wrapper/gradle-wrapper.properties 2>/dev/null | head -1 | sed 's/gradle-//; s/-${'$'}//')
@@ -458,7 +483,7 @@ report PASS ""
                   else export JAVA_HOME=${'$'}JAVA_HOME_21_X64; fi
                   echo "Gradle ${'$'}GV, JDK ${'$'}JAVA_HOME"
                   chmod +x gradlew
-                  ./gradlew assembleDebug --stacktrace 2>&1 | tee build.log
+                  ./gradlew assembleDebug --stacktrace 2>&1 | tee "${'$'}GITHUB_WORKSPACE/build.log"
               - name: Report errors
                 if: failure()
                 run: |
@@ -468,6 +493,7 @@ report PASS ""
               - name: Collect APK
                 run: |
                   APK=${'$'}(find . -path "*/build/outputs/apk/*" -name "*.apk" | head -n 1)
+                  [ -n "${'$'}APK" ] || APK=${'$'}(find . -path "*/outputs/flutter-apk/*" -name "*.apk" | head -n 1)
                   if [ -z "${'$'}APK" ]; then echo "No APK was produced"; exit 1; fi
                   cp "${'$'}APK" app-${'$'}{{ github.run_number }}.apk
               - uses: softprops/action-gh-release@v2
