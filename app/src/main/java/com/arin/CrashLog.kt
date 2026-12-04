@@ -44,6 +44,9 @@ object CrashLog {
             var newest = seen
             for (r in reasons.sortedBy { it.timestamp }) {
                 newest = maxOf(newest, r.timestamp)
+                // Arin's separate Linux process: Android closing it (out of memory) is not Arin closing — the command that
+                // was running already said so in its result.
+                if (r.processName?.endsWith(com.arin.terminal.LinuxWorker.PROCESS_SUFFIX) == true) continue
                 val kind = when (r.reason) {
                     android.app.ApplicationExitInfo.REASON_ANR -> "Freeze (not responding)"
                     android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native crash"

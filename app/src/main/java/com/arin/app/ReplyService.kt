@@ -57,7 +57,10 @@ class ReplyService : Service() {
         runCatching {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID_WORKING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(ID_WORKING, n)
-        }.onFailure { stopSelf() }
+        }.onFailure {
+            com.arin.MemoryWatch.event(this, "Android refused the background notification: ${it.javaClass.simpleName} ${it.message.orEmpty().take(200)}")
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
@@ -83,7 +86,26 @@ class ReplyService : Service() {
         private val replies = java.util.concurrent.atomic.AtomicInteger(0)
 
         /** What is running right now, for the bug report and memory notes ("reply ×2, build"). */
-        fun running(): String = synchronized(holders) { holders.toList() }.joinToString { if (it == "reply") "reply ×${replies.get()}" else it }
+        fun running(): String {
+            val all = synchronized(holders) { holders.toList() }
+            val linux = all.count { it.startsWith("linux:") }
+            return (all.filterNot { it.startsWith("linux:") }.map { if (it == "reply") "reply ×${replies.get()}" else it } +
+                listOfNotNull(if (linux > 0) "Linux command ×$linux" else null)).joinToString()
+        }
+
+        /**
+         * Work is running but Android has Arin down as idle (the owner's crash, 2026-12-04 20:05: a reply and a Linux
+         * command were running, yet Android listed Arin as "in the background, idle" and closed it). Start the
+         * "working" notification again so Arin counts as busy.
+         */
+        fun ensure(context: Context) {
+            if (holders.isEmpty()) return
+            val me = android.app.ActivityManager.RunningAppProcessInfo().also { android.app.ActivityManager.getMyMemoryState(it) }
+            if (me.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE) return
+            com.arin.MemoryWatch.event(context, "Work running but Android had Arin as ${com.arin.BugReport.importanceText(me.importance)} — restarting the working notification")
+            runCatching { ContextCompat.startForegroundService(context, Intent(context, ReplyService::class.java)) }
+                .onFailure { com.arin.MemoryWatch.event(context, "Couldn't restart it: ${it.javaClass.simpleName} ${it.message.orEmpty().take(200)}") }
+        }
 
         fun start(context: Context) { replies.incrementAndGet(); hold(context, "reply") }
 

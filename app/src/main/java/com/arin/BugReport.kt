@@ -43,10 +43,21 @@ object MemoryWatch {
         ArinApp.scope.launch(Dispatchers.IO) {
             while (true) {
                 runCatching { guard(app) }
+                runCatching { com.arin.app.ReplyService.ensure(app) }
                 delay(1_000)
             }
         }
     }
+
+    /** Something that happened, written into the notes the crash report shows. Same text at most once a minute. */
+    fun event(c: Context, text: String) {
+        val now = System.currentTimeMillis()
+        if (text == lastEvent && now - lastEventAt < 60_000) return
+        lastEvent = text; lastEventAt = now
+        runCatching { notesFile(c.applicationContext).appendText("${time()} | $text\n") }
+    }
+    @Volatile private var lastEvent = ""
+    @Volatile private var lastEventAt = 0L
 
     /** A Linux command Arin stopped to keep itself alive: when, what, how much memory. */
     class Stop(val time: Long, val what: String, val mb: Long)
@@ -75,6 +86,7 @@ object MemoryWatch {
             if (pid == me) return@forEach
             val status = runCatching { File(d, "status").readText() }.getOrNull() ?: return@forEach
             if (Regex("""(?m)^Uid:\s+(\d+)""").find(status)?.groupValues?.get(1)?.toIntOrNull() != uid) return@forEach
+            if (isLinuxWorker(pid)) return@forEach
             val kb = Regex("""(?m)^VmRSS:\s+(\d+)""").find(status)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             if (kb > bestKb) { bestKb = kb; best = pid }
         }
@@ -98,7 +110,9 @@ object MemoryWatch {
         val linuxMb = childrenRssKb() / 1024
         val web = runCatching { com.arin.webai.WebAskPages.pages.size }.getOrDefault(0)
         val running = com.arin.app.ReplyService.running().ifBlank { "nothing" }
-        return "${time()} | ${if (ArinApp.inForeground) "on screen" else "in background"} | running: $running | " +
+        val me = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }
+        val busy = if (!ArinApp.inForeground && running != "nothing") " (Android: ${BugReport.importanceText(me.importance)})" else ""
+        return "${time()} | ${if (ArinApp.inForeground) "on screen" else "in background"}$busy | running: $running | " +
             "Arin ${pssMb} MB (Java $heapMb MB) | Linux tools ${linuxMb} MB | Web AI pages $web | " +
             "phone free ${mi.availMem / 1_048_576} of ${mi.totalMem / 1_048_576} MB${if (mi.lowMemory) " (LOW)" else ""}"
     }
@@ -120,10 +134,16 @@ object MemoryWatch {
             val status = runCatching { File(d, "status").readText() }.getOrNull() ?: return@forEach
             val u = Regex("""(?m)^Uid:\s+(\d+)""").find(status)?.groupValues?.get(1)?.toIntOrNull() ?: return@forEach
             if (u != uid) return@forEach
+            if (isLinuxWorker(pid)) return@forEach // the small helper process itself, not a tool
             total += Regex("""(?m)^VmRSS:\s+(\d+)""").find(status)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         }
         return total
     }
+
+    /** True for Arin's separate Linux process (LinuxWorker) — the tools run under it, it isn't one of them. */
+    private fun isLinuxWorker(pid: Int): Boolean = runCatching {
+        File("/proc/$pid/cmdline").readText().substringBefore('\u0000').endsWith(com.arin.terminal.LinuxWorker.PROCESS_SUFFIX)
+    }.getOrDefault(false)
 
     /** Low memory: close the idle hidden Web AI pages (a busy one keeps going). */
     fun trim() {

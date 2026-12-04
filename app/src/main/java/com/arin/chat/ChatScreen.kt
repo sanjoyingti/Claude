@@ -196,14 +196,18 @@ fun ChatScreen(
         // A "too much battery or CPU" kill (common on Samsung during a long build): the real cure is letting Arin run
         // without battery limits, so offer that straight from the dialog.
         val cpuKill = report.contains("battery or CPU", true) || report.contains("EXCESSIVE", true)
+        // Closed while it worked in the background: the same cure — let Arin run in the background without battery limits.
+        val backgroundKill = !cpuKill && report.contains("Out of memory", true) && report.contains("Arin was: in the background", true)
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { vm.dismissCrash() },
             title = { Text("Arin closed unexpectedly last time") },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                    if (cpuKill) {
-                        Text("Your phone stopped Arin because a long build used the CPU hard in the background. To stop this " +
-                            "happening, let Arin keep running without battery limits.", style = MaterialTheme.typography.bodyMedium)
+                    if (cpuKill || backgroundKill) {
+                        Text(if (cpuKill) "Your phone stopped Arin because a long build used the CPU hard in the background. To stop this " +
+                            "happening, let Arin keep running without battery limits."
+                            else "Your phone closed Arin while it was working in the background. To let Arin keep working in the " +
+                                "background, let it run without battery limits.", style = MaterialTheme.typography.bodyMedium)
                         androidx.compose.material3.Button(onClick = {
                             runCatching {
                                 ctx.startActivity(android.content.Intent(

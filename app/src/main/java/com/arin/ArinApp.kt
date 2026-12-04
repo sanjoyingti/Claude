@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.os.Build
 import android.os.Bundle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,12 @@ import kotlinx.coroutines.SupervisorJob
 class ArinApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Arin's separate Linux process (LinuxWorker) only runs commands: none of the app's start-up belongs there.
+        if (Build.VERSION.SDK_INT >= 28 && getProcessName().endsWith(com.arin.terminal.LinuxWorker.PROCESS_SUFFIX)) {
+            instance = this
+            CrashLog.install(this)
+            return
+        }
         runCatching { com.arin.settings.ArinFolder.ensure(this) } // the one Arin folder (remade if it went missing)
         instance = this
         runCatching { com.arin.data.Features.load(this) } // parts of Arin the owner removed (no rebuild needed)

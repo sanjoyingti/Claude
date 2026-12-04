@@ -678,9 +678,7 @@ object Linux {
             "NPM_CONFIG_FUND=false", "NPM_CONFIG_AUDIT=false",
             "/bin/bash", "-l", "/tmp/arin-$id.sh",
         )
-        val pb = ProcessBuilder(cmd).directory(root)
-        pb.environment().apply {
-            clear()
+        val env = linkedMapOf<String, String>().apply {
             put("PROOT_TMP_DIR", tmp(context).absolutePath)
             put("PROOT_LOADER", File(context.applicationInfo.nativeLibraryDir, "libproot-loader.so").absolutePath)
             val l32 = File(context.applicationInfo.nativeLibraryDir, "libproot-loader32.so")
@@ -690,15 +688,25 @@ object Linux {
             put("ANDROID_DATA", "/data")
             if (noSeccomp(context)) put("PROOT_NO_SECCOMP", "1")
         }
-        val process = try {
-            pb.start()
-        } catch (e: Exception) {
-            return@withContext Termux.Result("", "", null, "Couldn't start Linux: ${e.message}")
+        // The command runs in Arin's separate Linux process (LinuxWorker) when it can: if the phone runs out of memory,
+        // Android closes that process, not Arin. Otherwise (Android 9 and older, or it can't start) it runs inside Arin.
+        val launched = LinuxWorker.Client.launch(context, id, cmd, root, env)
+        val process: Process? = if (launched != null) null else {
+            val pb = ProcessBuilder(cmd).directory(root)
+            pb.environment().apply { clear(); putAll(env) }
+            try {
+                pb.start()
+            } catch (e: Exception) {
+                return@withContext Termux.Result("", "", null, "Couldn't start Linux: ${e.message}")
+            }
         }
+        val stopper = Running { if (process != null) kill(process) else launched?.stop() }
         // ARIN-PROTECTED: tab-process-stop — every command is registered under its tab (chat / build), so Stop kills
         // exactly that tab's commands and everything they started — other tabs' commands keep running.
         val tabId = coroutineContext[com.arin.selffix.TabScope]?.id ?: ""
-        active.getOrPut(tabId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(process)
+        active.getOrPut(tabId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(stopper)
+        // While a Linux command runs, Arin keeps its "working" notification, so Android treats it as busy, not idle.
+        com.arin.app.ReplyService.hold(context, "linux:$id")
         val out = StringBuffer()
         val err = StringBuffer()
         val finished = kotlinx.coroutines.CompletableDeferred<Int?>()
@@ -714,12 +722,21 @@ object Linux {
                 }
             }
         }.apply { isDaemon = true; start() }
-        pump(process.inputStream, out, false)
-        pump(process.errorStream, err, true)
-        Thread {
-            val code = runCatching { process.waitFor() }.getOrNull()
-            finished.complete(code)
-        }.apply { isDaemon = true; start() }
+        if (process != null) {
+            pump(process.inputStream, out, false)
+            pump(process.errorStream, err, true)
+            Thread {
+                val code = runCatching { process.waitFor() }.getOrNull()
+                finished.complete(code)
+            }.apply { isDaemon = true; start() }
+        } else if (launched != null) {
+            pump(launched.stdoutStream(), out, false)
+            pump(launched.stderrStream(), err, true)
+            Thread {
+                val code = runCatching { kotlinx.coroutines.runBlocking { launched.run.exited.await() } }.getOrNull()
+                finished.complete(code)
+            }.apply { isDaemon = true; start() }
+        }
         try {
             val code = withTimeout(timeoutMs) { finished.await() }
             // Give the subshell a moment to have written where it ended up.
@@ -733,6 +750,13 @@ object Linux {
                 runCatching { script.delete() }; runCatching { cwdFile.delete() }
                 return@withContext Linux.run(context, command, timeoutMs, workDir, onOutput)
             }
+            // Android closed the Linux process (the phone ran out of memory). Arin is fine: say so plainly.
+            if (launched?.run?.processLost == true && code == null) {
+                return@withContext Termux.Result(out.toString(), err.toString(), null,
+                    "The phone ran out of memory, so Android closed Arin's Linux process and this command stopped. Arin itself " +
+                        "kept running. Do this in smaller steps, with smaller files or less memory (for Gradle: fewer workers, " +
+                        "a smaller -Xmx), or build on GitHub.", cwd = cwd)
+            }
             // The memory guard stopped part of this command so Android wouldn't close Arin: say so plainly.
             val stopped = com.arin.MemoryWatch.lastStop?.takeIf { it.time >= startedAt }
             val errText = err.toString() + (stopped?.let {
@@ -741,32 +765,42 @@ object Linux {
             } ?: "")
             Termux.Result(out.toString(), errText, code, null, cwd = cwd)
         } catch (e: TimeoutCancellationException) {
-            kill(process)
+            stopper.stop()
             Termux.Result(out.toString(), err.toString(), null, "Stopped after ${timeoutMs / 60_000} min without finishing.")
         } catch (e: kotlinx.coroutines.CancellationException) {
-            kill(process) // Stop was pressed: the command and everything it started
+            stopper.stop() // Stop was pressed: the command and everything it started
             throw e
         } finally {
-            active[tabId]?.remove(process)
+            com.arin.app.ReplyService.release(context, "linux:$id")
+            active[tabId]?.remove(stopper)
+            launched?.let { LinuxWorker.Client.done(id) }
             runCatching { script.delete() }
             runCatching { cwdFile.delete() }
         }
     }
 
+    /** A running command and how to stop it (with everything it started). */
+    private class Running(val stop: () -> Unit)
+
     /** Commands running now, per tab (TabScope id). */
-    private val active = java.util.concurrent.ConcurrentHashMap<String, MutableSet<Process>>()
+    private val active = java.util.concurrent.ConcurrentHashMap<String, MutableSet<Running>>()
 
     /** Stop: kills every command [tab] is running now, with everything they started. */
-    fun stopTab(tab: String) { active[tab]?.toList()?.forEach { kill(it) } }
+    fun stopTab(tab: String) { active[tab]?.toList()?.forEach { it.stop() } }
 
-    private fun pidOf(p: Process): Int? =
+    fun pidOf(p: Process): Int? =
         runCatching { (p.javaClass.getMethod("pid").invoke(p) as Number).toInt() }.getOrNull()
             ?: runCatching { p.javaClass.getDeclaredField("pid").apply { isAccessible = true }.getInt(p) }.getOrNull()
 
     /** Kills [p] and all its descendants (Gradle, Java, npm…), deepest first — a plain destroy leaves those running. */
     fun kill(p: Process) {
+        pidOf(p)?.let { killTree(it, alsoRoot = false) }
+        runCatching { p.destroyForcibly() }
+    }
+
+    /** Kills process [root]'s descendants, deepest first, and then [root] itself (by its process id). */
+    fun killTree(root: Int, alsoRoot: Boolean = true) {
         runCatching {
-            val root = pidOf(p) ?: return@runCatching
             val kids = HashMap<Int, MutableList<Int>>()
             File("/proc").listFiles()?.forEach { d ->
                 val pid = d.name.toIntOrNull() ?: return@forEach
@@ -779,8 +813,8 @@ object Linux {
             fun walk(x: Int, depth: Int) { if (depth > 64) return; kids[x]?.forEach { walk(it, depth + 1) }; order += x }
             walk(root, 0)
             order.filter { it != root }.forEach { runCatching { android.os.Process.sendSignal(it, 9) } }
+            if (alsoRoot) runCatching { android.os.Process.sendSignal(root, 9) }
         }
-        runCatching { p.destroyForcibly() }
     }
 
     /** True once this device was found to need PRoot's compatible (no-seccomp) mode. */

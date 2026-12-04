@@ -90,6 +90,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Arin's Linux commands run in this separate process: if the phone runs out of memory, Android closes it, not Arin. -->
+        <service
+            android:name=".terminal.LinuxWorker"
+            android:exported="false"
+            android:process=":linux" />
+
         <!-- Movie Maker: keeps a film planning/rendering with Arin in the background or the screen off. -->
         <service
             android:name=".movie.MovieService"
