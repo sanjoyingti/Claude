@@ -26,7 +26,20 @@ import androidx.compose.ui.unit.dp
 object HelperMode {
     private fun prefs(c: Context) = c.getSharedPreferences("helper_mode", Context.MODE_PRIVATE)
 
-    fun on(c: Context?): Boolean = c != null && prefs(c).getBoolean("on", false)
+    /**
+     * Helper Mode here: inside a chat's reply (or a build it started) that chat's own switch (owner's rule, 2026-12-05:
+     * each chat is isolated); elsewhere the app-wide switch in Settings (the other tabs, and the default for new chats).
+     */
+    fun on(c: Context?): Boolean {
+        com.arin.chat.ChatEnv.active.get()?.let { return c != null && it.helperMode }
+        return globalOn(c)
+    }
+
+    /** The app-wide switch (Settings → Helper Mode). */
+    fun globalOn(c: Context?): Boolean = c != null && prefs(c).getBoolean("on", false)
+
+    /** The owner's own Credit saver level from before Helper Mode changed it, or null when nothing was changed. */
+    fun ownerSaverMode(c: Context): Int? = prefs(c).takeIf { it.getBoolean("snap", false) }?.getInt("snap_mode", 0)
 
     // ---- The helpers the owner assigned, in the order they are tried ----
 
@@ -55,7 +68,8 @@ object HelperMode {
     /** Saves the helper list; while Helper Mode is on, the new order takes effect at once. */
     fun setHelpers(c: Context, list: List<ClaudeHelper.Helper>) {
         prefs(c).edit().putString("helpers", listToJson(list)).apply()
-        if (on(c)) { if (list.isEmpty()) disable(c) else applyChain(c) }
+        if (globalOn(c)) { if (list.isEmpty()) disable(c) else applyChain(c) }
+        else if (list.isNotEmpty() && com.arin.chat.ChatEnv.anyHelperMode(c, "")) applyChain(c, allTabs = false)
     }
 
     fun addHelper(c: Context, h: ClaudeHelper.Helper) { val l = helpers(c); if (h !in l) setHelpers(c, l + h) }
@@ -106,6 +120,30 @@ object HelperMode {
      */
     fun enable(c: Context) {
         if (helpers(c).isEmpty()) return
+        snapshot(c)
+        prefs(c).edit().putBoolean("on", true).apply()
+        applyChain(c)
+    }
+
+    /**
+     * Helper Mode switched on in ONE chat (the chat's own switch): the helpers are set up as the worker chain, but the
+     * app-wide switch and the other tabs' AI helper switches are left exactly as they are.
+     */
+    fun enableForChat(c: Context) {
+        if (helpers(c).isEmpty()) return
+        snapshot(c)
+        applyChain(c, allTabs = false)
+    }
+
+    /** Helper Mode switched off in one chat: when nothing else uses it any more, the owner's own settings come back. */
+    fun releaseForChat(c: Context, chat: String) {
+        connected.remove(chat)
+        if (globalOn(c) || com.arin.chat.ChatEnv.anyHelperMode(c, chat)) return
+        restore(c)
+    }
+
+    /** Every setting Helper Mode touches is snapshotted once, so turning it off restores the app exactly as it was. */
+    private fun snapshot(c: Context) {
         val p = prefs(c)
         if (!p.getBoolean("snap", false)) {
             p.edit().putBoolean("snap", true)
@@ -116,15 +154,13 @@ object HelperMode {
                 .putString("snap_extra", listToJson(ClaudeHelper.extraHelpers(c)))
                 .apply()
         }
-        p.edit().putBoolean("on", true).apply()
-        applyChain(c)
     }
 
     /**
      * The assigned helpers become the worker chain, in order: the first gets the task; if it declines or fails, the
      * same brief goes to the next. The first is also the helper the workers may ask. The main model stays the boss.
      */
-    private fun applyChain(c: Context) {
+    private fun applyChain(c: Context, allTabs: Boolean = true) {
         val list = helpers(c)
         if (list.isEmpty()) return
         CreditSaver.setWorkers(c, list.map(::workerOf))
@@ -133,14 +169,20 @@ object HelperMode {
         // The helper workers may ask is the first; the rest are its fallbacks, so a helper that can't be reached hands over.
         ClaudeHelper.setHelper(c, list.first())
         ClaudeHelper.setExtraHelpers(c, list.drop(1))
-        for (tab in TABS) ClaudeHelper.setEnabled(c, true, tab)
+        if (allTabs) for (tab in TABS) ClaudeHelper.setEnabled(c, true, tab)
         // The Ask web switch is left as the owner set it: Helper Mode has its own rule (Web AI only when needed, at most once).
     }
 
     /** Turns Helper Mode off: [Team.on] becomes false (one model per tab, as before) and every snapshotted setting is restored. */
     fun disable(c: Context) {
+        prefs(c).edit().putBoolean("on", false).apply()
+        // A chat that has its own Helper Mode on keeps its helpers (each chat is isolated).
+        if (com.arin.chat.ChatEnv.anyHelperMode(c, "")) return
+        restore(c)
+    }
+
+    private fun restore(c: Context) {
         val p = prefs(c)
-        p.edit().putBoolean("on", false).apply()
         if (p.getBoolean("snap", false)) {
             runCatching { CreditSaver.setMode(c, p.getInt("snap_mode", 0)) }
             runCatching { CreditSaver.setWorkerMode(c, p.getBoolean("snap_worker", false)) }
@@ -319,7 +361,6 @@ fun HelperModeSection(vm: com.arin.chat.ChatViewModel) {
     // Keeps this screen, the running app and the Ask-web switch in step with what was saved.
     fun refresh() {
         on = HelperMode.on(c); list = HelperMode.helpers(c)
-        vm.toggleAskWeb(com.arin.data.Settings(c).askWeb)
     }
 
     androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
@@ -377,7 +418,7 @@ fun HelperModeSection(vm: com.arin.chat.ChatViewModel) {
 fun HelperConnectedBadge() {
     val c = androidx.compose.ui.platform.LocalContext.current
     val vm = LocalAiHelperVm.current ?: return
-    if (!HelperMode.on(c)) return
+    if (!vm.chatHelperMode) return
     val who = HelperMode.connected[vm.chatKey()] ?: return
     androidx.compose.material3.Text(
         "● AI helper connected · $who",

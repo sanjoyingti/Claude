@@ -31,7 +31,11 @@ object CreditSaver {
     /** 0 = off, 1 = model + Claude, 2 = model + offline model + Claude. */
     fun mode(c: Context): Int = prefs(c).getInt("mode", 0)
     fun setMode(c: Context, m: Int) = prefs(c).edit().putInt("mode", m).apply()
-    fun on(c: Context?): Boolean = c != null && mode(c) > 0
+    /**
+     * Where Helper Mode is off (a chat with its own switch off, or a tab while it's off app-wide), the owner's own level
+     * counts — not the one Helper Mode set for a chat that has it on (each chat is isolated, owner's rule 2026-12-05).
+     */
+    fun on(c: Context?): Boolean = c != null && (if (HelperMode.on(c)) mode(c) else HelperMode.ownerSaverMode(c) ?: mode(c)) > 0
 
     /** The offline model the person chose for mode 2 (a .gguf file in Arin's Linux), or "" for none. */
     fun offlineModel(c: Context): String = prefs(c).getString("offline", "").orEmpty()

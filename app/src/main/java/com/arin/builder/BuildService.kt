@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -60,7 +61,8 @@ class BuildService : Service() {
         val appName = request.project?.appName ?: request.appName
         session.running = true
         session.stopRequested = false
-        jobs[session.id] = scope.launch(com.arin.selffix.TabScope("build:" + session.id)) {
+        jobs[session.id] = scope.launch(com.arin.selffix.TabScope("build:" + session.id) +
+            com.arin.chat.ChatEnv.active.asContextElement(request.chatEnv)) {
             // The agent parses big model replies and project files: keep that work off the main thread,
             // or the screen freezes and Android closes the app ("isn't responding").
             // ARIN-PROTECTED: never give up — when an attempt fails, research the error on the internet and try another

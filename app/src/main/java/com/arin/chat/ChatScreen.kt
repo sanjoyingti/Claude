@@ -106,7 +106,10 @@ fun ChatScreen(
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var input by rememberSaveable { mutableStateOf("") }
+    // Each chat keeps its own message box: what's typed in one chat never shows in another.
+    val draftKey = vm.chatKey()
+    var input by rememberSaveable(draftKey) { mutableStateOf(vm.draft(draftKey)) }
+    LaunchedEffect(draftKey, input) { vm.setDraft(draftKey, input) }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.attach(it) }
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { vm.attach(it) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -890,23 +893,12 @@ private fun ChatMenu(vm: ChatViewModel) {
                 onClick = { open = false; vm.toggleRea(!vm.reaActive()) },
             )
             // Helper Mode: the main model hands the heavy work to the helpers you assigned (saves its credit). Off = as before.
+            // This chat's own switch: other chats keep theirs.
             DropdownMenuItem(
-                text = { Text(if (com.arin.selffix.HelperMode.on(context)) "✓ Helper Mode on · ${com.arin.selffix.HelperMode.shortLabel(context)}" else "Activate Helper Mode") },
+                text = { Text(if (vm.chatHelperMode) "✓ Helper Mode on · ${com.arin.selffix.HelperMode.shortLabel(context)}" else "Activate Helper Mode") },
                 onClick = {
                     open = false
-                    when {
-                        com.arin.selffix.HelperMode.on(context) -> {
-                            com.arin.selffix.HelperMode.disable(context)
-                            vm.toggleAskWeb(com.arin.data.Settings(context).askWeb)
-                            vm.notice = "Helper Mode off — Arin works as before"
-                        }
-                        com.arin.selffix.HelperMode.configured(context) -> {
-                            com.arin.selffix.HelperMode.enable(context)
-                            vm.toggleAskWeb(com.arin.data.Settings(context).askWeb)
-                            vm.notice = "Helper Mode on — ${com.arin.selffix.HelperMode.shortLabel(context)}"
-                        }
-                        else -> helperAdd = true
-                    }
+                    if (vm.chatHelperMode) vm.setChatHelperMode(false) else if (!vm.setChatHelperMode(true)) helperAdd = true
                 },
             )
             androidx.compose.material3.HorizontalDivider()
@@ -935,10 +927,9 @@ private fun ChatMenu(vm: ChatViewModel) {
     // First time on: pick a helper (more can be added, ordered or removed in Settings → Helper Mode).
     if (helperAdd) com.arin.selffix.HelperPickerDialog(vm, onPicked = { h ->
         com.arin.selffix.HelperMode.addHelper(context, h)
-        com.arin.selffix.HelperMode.enable(context)
-        vm.toggleAskWeb(com.arin.data.Settings(context).askWeb)
+        vm.setChatHelperMode(true)
         helperAdd = false
-        vm.notice = "Helper Mode on — ${com.arin.selffix.HelperMode.shortLabel(context)}. Add more helpers in Settings → Helper Mode."
+        vm.notice = "Helper Mode on in this chat — ${com.arin.selffix.HelperMode.shortLabel(context)}. Add more helpers in Settings → Helper Mode."
     }, onDismiss = { helperAdd = false })
     if (confirmClearAll) {
         androidx.compose.material3.AlertDialog(

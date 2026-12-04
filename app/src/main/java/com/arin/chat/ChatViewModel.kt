@@ -34,6 +34,7 @@ import com.arin.llm.WebSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -508,6 +509,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleDeepResearch(on: Boolean) {
         deepResearch = on
+        saveChatEnv()
         if (on) notice = "Deep research is on: Arin searches and reads many pages, then writes a report."
     }
 
@@ -2613,6 +2615,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     app,
                     com.arin.builder.BuildRequest(
                         helperTab = if (target == BuildTarget.CHAT) "chat" else "build",
+                        chatEnv = if (target == BuildTarget.CHAT) envNow() else null,
                         description = description,
                         appName = appName,
                         provider = provider,
@@ -2867,8 +2870,71 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return helperSwitches[t] ?: com.arin.selffix.ClaudeHelper.enabled(getApplication(), t)
     }
 
-    /** The chat tab's switch. */
-    val claudeHelperOn: Boolean get() = helperOn("chat")
+    /** The chat's switch: inside a reply, that reply's own chat's; otherwise the open chat's (each chat is isolated). */
+    val claudeHelperOn: Boolean get() = ChatEnv.active.get()?.aiHelper ?: helperOn("chat")
+
+    // ---- Each chat is its own environment (owner's strict rule, 2026-12-05): its own switches, its own message box ----
+
+    /** The open chat's own Helper Mode switch. */
+    var chatHelperMode by mutableStateOf(false)
+        private set
+
+    /** The open chat's switches now. */
+    private fun envNow() = ChatEnv.Env(chatHelperMode, helperSwitches["chat"] ?: helperOn("chat"), askWeb, webSearch, deepResearch)
+
+    /** A chat that has none yet starts with the defaults (Settings), and from then on keeps its own. */
+    private fun defaultEnv(): ChatEnv.Env {
+        val app = getApplication<Application>()
+        return ChatEnv.Env(com.arin.selffix.HelperMode.globalOn(app), com.arin.selffix.ClaudeHelper.switchOn(app, "chat"),
+            settings.askWeb, settings.webSearch, false)
+    }
+
+    /** Puts the open chat's own switches in place (called whenever another chat opens, or a new one starts). */
+    private fun loadChatEnv() {
+        val app = getApplication<Application>()
+        val key = chatKey()
+        val e = (if (chatId == null) null else ChatEnv.get(app, key)) ?: defaultEnv().also { if (chatId != null) ChatEnv.put(app, key, it) }
+        chatHelperMode = e.helperMode
+        helperSwitches["chat"] = e.aiHelper
+        askWeb = e.askWeb
+        webSearch = e.webSearch
+        deepResearch = e.deepResearch
+        helperTalk = key in talkChats
+    }
+
+    /** Saves the open chat's switches on that chat only. */
+    private fun saveChatEnv() {
+        if (chatId == null) return // a new chat keeps them until its first message saves it
+        ChatEnv.put(getApplication(), chatKey(), envNow())
+    }
+
+    /**
+     * Helper Mode for the open chat only. False = no helper assigned yet (the caller asks for one first).
+     */
+    fun setChatHelperMode(on: Boolean): Boolean {
+        val app = getApplication<Application>()
+        if (on) {
+            if (!com.arin.selffix.HelperMode.configured(app)) return false
+            com.arin.selffix.HelperMode.enableForChat(app)
+            chatHelperMode = true
+            helperSwitches["chat"] = true
+            saveChatEnv()
+            notice = "Helper Mode on in this chat — ${com.arin.selffix.HelperMode.shortLabel(app)}. Other chats keep their own setting."
+        } else {
+            chatHelperMode = false
+            saveChatEnv()
+            com.arin.selffix.HelperMode.releaseForChat(app, chatKey())
+            notice = "Helper Mode off in this chat — Arin works as before here. Other chats keep their own setting."
+        }
+        return true
+    }
+
+    /** The message box text each chat keeps for itself (typing in one chat never shows in another). */
+    private val drafts = mutableMapOf<String, String>()
+
+    fun draft(key: String): String = drafts[key].orEmpty()
+
+    fun setDraft(key: String, text: String) { if (text.isEmpty()) drafts.remove(key) else drafts[key] = text }
 
     /** Who helps now, e.g. "Claude (opus)" or "OpenRouter (deepseek-r1)". */
     var helperLabel by mutableStateOf(com.arin.selffix.ClaudeHelper.helper(getApplication()).label)
@@ -2877,8 +2943,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun setClaudeHelper(on: Boolean, tab: String = "chat") {
         val t = com.arin.selffix.ClaudeHelper.tabOf(tab)
         helperSwitches[t] = on
-        com.arin.selffix.ClaudeHelper.setEnabled(getApplication(), on, t)
-        notice = if (on) "AI helper on in this tab: models can take $helperLabel's help" else "AI helper off in this tab only: other tabs keep their own setting"
+        // The chat's switch belongs to the open chat only; the other tabs keep theirs in Settings.
+        if (t == "chat") saveChatEnv() else com.arin.selffix.ClaudeHelper.setEnabled(getApplication(), on, t)
+        notice = if (on) "AI helper on in this ${if (t == "chat") "chat" else "tab"}: models can take $helperLabel's help"
+            else "AI helper off in this ${if (t == "chat") "chat" else "tab"} only: the others keep their own setting"
     }
 
     /** Picks which AI (and model) helps. The tab's own model and Custom API are not changed. */
@@ -2897,6 +2965,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var helperTalk by mutableStateOf(false)
         private set
 
+    /** The chats where "Talk to the helper" is on (each chat has its own). */
+    private val talkChats = mutableSetOf<String>()
+
     /** The next message is answered with the helper's help (the model reads it first). */
     private var consultNext = false
 
@@ -2906,6 +2977,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun startHelperTalk() {
         if (!claudeHelperOn) setClaudeHelper(true)
         helperTalk = true
+        talkChats += chatKey()
         notice = if (com.arin.selffix.Team.godmode(getApplication()))
             "Helper Talk is on: ${modelLabel()} prepares a brief and G0DM0D3 coordinates the helper; the helper never sees your original message."
         else "${modelLabel()} reads every message first, then takes $helperLabel's help. $helperLabel helps and then forgets."
@@ -2913,6 +2985,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun endHelperTalk() {
         helperTalk = false
+        talkChats -= chatKey()
         notice = "Back to ${modelLabel()}"
     }
 
@@ -3594,7 +3667,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         run.status = null
         ReplyService.start(app)
         // App-wide scope: the reply finishes even if this screen goes away.
-        run.job = ArinApp.scope.launch(com.arin.selffix.TabScope("chat:" + run.chat)) {
+        // This chat's own switches go with its reply, so opening another chat (or changing a switch there) can't reach it.
+        run.job = ArinApp.scope.launch(com.arin.selffix.TabScope("chat:" + run.chat) + ChatEnv.active.asContextElement(envNow())) {
             val thinking = StringBuilder()
             var thinkStart = 0L
             var answer = ""
@@ -3642,7 +3716,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val others = problems.filter { it != com.arin.mcp.Mcp.REA_MISSING }
                     if (others.isNotEmpty()) notice = others.joinToString("\n")
                 }
-                val offline = p == Provider.Custom && com.arin.llm.LocalModel.isLocal(customBaseUrl)
+                // This reply's own API (fixed at its start), not whatever another chat picked since.
+                val offline = p == Provider.Custom && com.arin.llm.LocalModel.isLocal(endpoint?.baseUrl ?: customBaseUrl)
                 val wanted = if (offline) offlineModelFor(currentSavedApi()) else null
                 // This chat's offline model must be the one loaded (another chat may have loaded a different one).
                 if (offline && (!com.arin.llm.LocalModel.isUp() || (wanted != null && com.arin.llm.LocalModel.lastModel(app)?.name != wanted.name))) {
@@ -3705,7 +3780,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (!offline && com.arin.selffix.HelperMode.on(app) && !godmodeGateway && !run.quick) system += com.arin.selffix.HelperMode.bossDirective(app)
                 // Web AI (owner's rule, 2026-12-04): "fix it" / "try again" on the earlier work is not a new start — no questions
                 // to a site at the start; one only if the model gets stuck on an error.
-                if (!offline && !run.quick && run.followUp && (askWeb || com.arin.selffix.HelperMode.on(app)) &&
+                if (!offline && !run.quick && run.followUp && (askWebNow || com.arin.selffix.HelperMode.on(app)) &&
                     com.arin.webai.WebAiStore.all(app).isNotEmpty()) system += com.arin.webai.WebAsk.FOLLOW_UP_NOTE
                 var recalls = 0
                 var claudeAsks = 0
@@ -3844,7 +3919,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                                 if (d.text.contains('>') && com.arin.selffix.TeamWork.stepComplete(text.toString())) throw StepReady()
                                                 // web-ask, fast: open the site's hidden page the moment the request starts, and
                                                 // send it the moment it's complete (no waiting for the rest of the reply).
-                                                if (askWeb && d.text.contains('>')) {
+                                                if (askWebNow && d.text.contains('>')) {
                                                     val sofar = text.toString()
                                                     if (!webWarmed) webTagStart.find(sofar)?.let { mm ->
                                                         webWarmed = true
@@ -4694,7 +4769,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun persist() {
         if (messages.isEmpty() || temporary) return
-        val id = chatId ?: java.util.UUID.randomUUID().toString().also { chatId = it }
+        val id = chatId ?: java.util.UUID.randomUUID().toString().also {
+            // A new chat's first save: the switches set in it so far become its own.
+            val env = envNow()
+            chatId = it
+            ChatEnv.put(getApplication(), it, env)
+        }
         val chat = Chat(id = id, title = title, updated = System.currentTimeMillis(), messages = messages.toList(), projectId = chatProject?.id, pinned = chatPinned, reaOn = reaOn,
             provider = provider.name, model = model, apiId = currentSavedApi()?.slotId.orEmpty())
         ArinApp.scope.launch(Dispatchers.IO) {
@@ -4774,6 +4854,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         title = "New chat"
         chatProject = project
         messages.clear()
+        drafts.remove(TEMP_CHAT)
+        loadChatEnv()
         Attachments.deleteFiles(pending.toList())
         pending.clear()
         editing = null
@@ -4884,13 +4966,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (why == null) {
             // Before any adb / terminal install: the APK it installs is saved to Downloads first (Ask web on, a rebuilt
             // attached APK stays staged instead: the owner saves it from its card).
-            if (com.arin.terminal.AdbGuard.isInstall(cmd) && !(askWeb && run.stagedApks.isNotEmpty())) {
+            if (com.arin.terminal.AdbGuard.isInstall(cmd) && !(askWebNow && run.stagedApks.isNotEmpty())) {
                 val lines = saveApksBeforeInstall(run, cmd, wd).joinToString("") { "\n${it.line}" }
                 run.preSavedNote += lines
             }
             return null
         }
-        if (askWeb && run.stagedApks.isNotEmpty() && run.savedApks.isEmpty())
+        if (askWebNow && run.stagedApks.isNotEmpty() && run.savedApks.isEmpty())
             return why + " " + stagedNote(run) + " Tell the person this and stop trying to install."
         // Install cap reached: the APK is (made sure to be) in Downloads; say how to install it by hand.
         val saved = saveApksBeforeInstall(run, cmd, wd).lastOrNull() ?: run.savedApks.lastOrNull()
@@ -4915,11 +4997,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             // Ask web on, an attached APK rebuilt: kept in Arin until the whole task is finished, then saved to Downloads
             // (the owner's rule, 2026-12-02). Otherwise saved at once, as before.
-            note += if (askWeb && com.arin.terminal.AdbGuard.repacks(cmd)) stageApks(run, made).joinToString("") { stagedLine(it) }
+            note += if (askWebNow && com.arin.terminal.AdbGuard.repacks(cmd)) stageApks(run, made).joinToString("") { stagedLine(it) }
             else saveApks(run, made).joinToString("") { "\n${it.line}" } + run.preSavedNote.also { run.preSavedNote = "" }
         }
         if (run.adb.record(cmd, r.exitCode, r.combined())) {
-            if (askWeb && run.stagedApks.isNotEmpty() && run.savedApks.isEmpty()) return note +
+            if (askWebNow && run.stagedApks.isNotEmpty() && run.savedApks.isEmpty()) return note +
                 "\nSTOP: phone install / adb failed ${com.arin.terminal.AdbGuard.MAX_TRIES} times — no more install, pairing or " +
                 "adb retries in this task. " + stagedNote(run) + " Tell the person this and finish."
             val saved = run.savedApks.lastOrNull()
@@ -5003,7 +5085,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     com.arin.terminal.AdbGuard.newestApk(app, System.currentTimeMillis() - started + 60_000)?.takeIf(fresh) else null)
         } ?: return r
         // Ask web on: kept until the whole task is finished, then saved. Otherwise saved at once.
-        val note = if (askWeb) stageApks(run, listOf(made)).joinToString("") { stagedLine(it) }
+        val note = if (askWebNow) stageApks(run, listOf(made)).joinToString("") { stagedLine(it) }
             else saveApks(run, listOf(made)).joinToString("") { "\n${it.line}" } + run.preSavedNote.also { run.preSavedNote = "" }
         return r.copy(text = r.text + note)
     }
@@ -5019,7 +5101,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // An attached-APK task: one that built an APK, or a chat with an APK attached.
         val inputs = run.base.flatMap { it.attachments }.map { it.name }
             .filter { Regex("(?i)\\.(apk|apks|xapk|apkm)$").containsMatchIn(it) }
-        if (!askWeb || (run.stagedApks.isEmpty() && inputs.isEmpty())) return
+        if (!askWebNow || (run.stagedApks.isEmpty() && inputs.isEmpty())) return
         ArinApp.scope.launch {
             // The final APK: whatever this task built last — also when its build step wasn't recognised (REA tools, a
             // worker's command, a rebuild that printed no path): the newest APK made in Arin's Linux since the task began.
@@ -5351,6 +5433,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             // A chat that's still working: show what it started from (its live reply shows under it), not a checkpoint copy.
             messages.addAll(runs[chat.id]?.base ?: chat.messages)
             applyChatSelection(chat)
+            loadChatEnv()
             refreshChatBuild()
             Attachments.deleteFiles(pending.toList())
             pending.clear()
@@ -5553,7 +5636,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Puts back the model and API [c] was last using. Other chats keep their own. */
     private fun applyChatSelection(c: Chat) {
-        val p = runCatching { Provider.valueOf(c.provider) }.getOrNull() ?: return
+        // A chat saved before it kept its own model: it keeps the one in use now from here on (picking another model in a
+        // different chat never changes it again).
+        val p = runCatching { Provider.valueOf(c.provider) }.getOrNull() ?: run { rememberChatSelection(); return }
         restoringSelection = true
         try {
             val api = if (p == Provider.Custom) savedApis.firstOrNull { it.slotId == c.apiId } else null
@@ -5890,7 +5975,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun webAskTurn(run: Run, full: String, bossName: String, turns: MutableList<Turn>, ran: MutableList<com.arin.data.CommandRun>): Boolean {
         val helperModeOn = com.arin.selffix.HelperMode.on(getApplication())
-        val webAsk = (if ((askWeb || helperModeOn) && !run.quick || run.userAskedWeb) com.arin.webai.WebAsk.parse(full) else null) ?: return false
+        val webAsk = (if ((askWebNow || helperModeOn) && !run.quick || run.userAskedWeb) com.arin.webai.WebAsk.parse(full) else null) ?: return false
         val webSlot = webAskSlot(run)
         if (webSlot != null) {
             turns += Turn(false, full)
@@ -5923,7 +6008,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (!helperMode && Regex("""(?i)\b(ask|check with|consult|use)\s+(the\s+|my\s+|an?\s+)?(ai\s+)?helper\b""").containsMatchIn(userSaid))
             out += "\n\nTHE OWNER ASKED FOR THE AI HELPER, but Helper Mode is off, so no helper is connected: do the work yourself, " +
                 "and tell the owner in one line that turning on Helper Mode (⋮ menu) connects their helpers."
-        if (!offline && (askWeb && !run.quick || run.userAskedWeb) && !helperMode) com.arin.webai.WebAsk.note(app)?.let { out += it }
+        if (!offline && (askWebNow && !run.quick || run.userAskedWeb) && !helperMode) com.arin.webai.WebAsk.note(app)?.let { out += it }
         return out
     }
 
@@ -5976,7 +6061,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun webAskGate(run: Run, codeWrite: Boolean, offline: Boolean): String? {
         if (!codeWrite || run.quick) return null
         if (com.arin.selffix.HelperMode.on(getApplication())) return null
-        if (!askWeb || offline) return null
+        if (!askWebNow || offline) return null
         return webStartNudge(run, helper = false)
     }
 
@@ -6029,7 +6114,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (offline || run.quick || run.webStopped || run.webErrorNoted || !run.stuckOnError) return ""
         if (run.webErrorAsks >= com.arin.webai.WebAsk.ERROR_ASKS) return ""
         val app = getApplication<Application>()
-        if (!(askWeb || com.arin.selffix.HelperMode.on(app)) || com.arin.webai.WebAiStore.all(app).isEmpty()) return ""
+        if (!(askWebNow || com.arin.selffix.HelperMode.on(app)) || com.arin.webai.WebAiStore.all(app).isEmpty()) return ""
         run.webErrorNoted = true
         return "\n\n[Web AI: this has failed 3 times. If you still can't fix it yourself, you may now ask a Web AI site about " +
             "this error — ONCE, with <ask_web> (the error, the code involved and what you've tried). It's costly, so only if you need it.]"
@@ -6038,14 +6123,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** The start of a web-ask request, with the site it's for. */
     private val webTagStart = Regex("""<ask_web\b[^>]*?site\s*=\s*"([^"]*)"[^>]*>""")
 
+    /** Ask web for the open chat only (each chat is isolated). */
     fun toggleAskWeb(on: Boolean) {
         askWeb = on
-        settings.askWeb = on
+        saveChatEnv()
     }
+
+    /** Ask web as the reply's own chat has it (inside a reply), else the open chat's. */
+    private val askWebNow: Boolean get() = ChatEnv.active.get()?.askWeb ?: askWeb
 
     fun toggleWebSearch(on: Boolean) {
         webSearch = on
-        settings.webSearch = on
+        saveChatEnv()
     }
 
     fun toggleMemory(on: Boolean) {
@@ -6073,6 +6162,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             model = list.firstOrNull { it.id == saved }?.id ?: pin ?: list.first().id
         }
     }
+
+    // Last of all (every field it reads is set up by now): the first chat's own switches.
+    init { loadChatEnv() }
 
     companion object {
         /** Marks an `arin-self` result that was done (its step counts as a success). */

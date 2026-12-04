@@ -61,6 +61,8 @@ data class BuildRequest(
     val consultHelper: Boolean = false,
     /** Which tab's AI helper switch this build follows ("chat", "build", "arin-update"); blank = Build or Arin Update. */
     val helperTab: String = "",
+    /** A build started from a chat runs with that chat's own switches (Helper Mode, AI helper…), null otherwise. */
+    val chatEnv: com.arin.chat.ChatEnv.Env? = null,
 )
 
 data class BuildResult(

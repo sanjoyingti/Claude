@@ -131,8 +131,16 @@ object ClaudeHelper {
      * True unless the person switched the AI helper off IN THIS TAB. Each tab has its own switch: turning it off in the
      * chat tab leaves it on in Arin Update, Build, Claude Code… ([tab] = "chat", "build", "arin-update", "claude-code", …).
      */
-    fun enabled(context: Context, tab: String = "chat"): Boolean =
-        Team.on(context) && prefs(context).getBoolean("on_" + tabOf(tab), prefs(context).getBoolean("on", true))
+    fun enabled(context: Context, tab: String = "chat"): Boolean {
+        // Inside a chat's reply (or a build it started): that chat's own switch (each chat is isolated).
+        val env = com.arin.chat.ChatEnv.active.get()
+        if (env != null && tabOf(tab) == "chat") return Team.on(context) && env.aiHelper
+        return Team.on(context) && switchOn(context, tab)
+    }
+
+    /** The tab's own switch as saved (whether or not Helper Mode is on). */
+    fun switchOn(context: Context, tab: String = "chat"): Boolean =
+        prefs(context).getBoolean("on_" + tabOf(tab), prefs(context).getBoolean("on", true))
 
     fun setEnabled(context: Context, on: Boolean, tab: String = "chat") =
         prefs(context).edit().putBoolean("on_" + tabOf(tab), on).apply()
