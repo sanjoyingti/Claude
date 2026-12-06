@@ -129,6 +129,19 @@ object Perchance {
             bytes?.let { toJpeg(it, minSide) } ?: run { if (bytes != null) lastReason = "the picture couldn't be read"; null }
         }
 
+    /** Opens the page and waits until its text box and Generate button are there (the check before a film). */
+    suspend fun ready(context: android.content.Context, timeoutMs: Long = 90_000): Boolean = one.withLock {
+        if (!supported()) return@withLock false
+        open = true
+        var t = 0L
+        while (generator == null && t < timeoutMs) {
+            if (needsYou) { delay(1_000); continue }
+            delay(500); t += 500
+        }
+        if (generator == null) lastReason = "the page never showed its text box and Generate button"
+        generator != null
+    }
+
     /** Done with pictures for now: the hidden page closes. */
     fun close() { if (!watching) open = false; needsYou = false; generator = null; waiting = null }
 

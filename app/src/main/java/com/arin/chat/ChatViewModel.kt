@@ -1782,55 +1782,106 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val accounts = movieKaggleAccounts.toList()
         tokens.forEach { connection["hf:$it"] = "checking…" }
         accounts.forEach { connection["kaggle:${it.first}"] = "checking…" }
-        ArinApp.scope.launch(Dispatchers.IO) {
-            val http = com.arin.builder.Http.client
-            for (t in tokens) {
-                val r = runCatching {
-                    http.newCall(okhttp3.Request.Builder().url("https://huggingface.co/api/whoami-v2")
-                        .header("Authorization", "Bearer $t").build()).execute().use { res ->
-                        if (res.isSuccessful) "✓ connected as " + (org.json.JSONObject(res.body?.string().orEmpty()).optString("name").ifBlank { "your account" })
-                        else if (res.code == 401) "✗ not working (the token was refused — expired or wrong)"
-                        else "✗ not working (Hugging Face answered ${res.code})"
-                    }
-                }.getOrElse { "✗ couldn't reach Hugging Face (${it.message?.take(60)})" }
-                withContext(Dispatchers.Main) { connection["hf:$t"] = r }
-            }
-            for ((u, k) in accounts) {
-                // A new-style token knows its account: the real username replaces the name typed (it may be the display name).
-                if (!Regex("[0-9a-f]{32}").matches(k)) {
-                    val r = runCatching {
-                        val req = okhttp3.Request.Builder().url("https://api.kaggle.com/v1/security.OAuthService/IntrospectToken")
-                            .post(org.json.JSONObject().put("token", k).toString().toRequestBody("application/json".toMediaType())).build()
-                        http.newCall(req).execute().use { res ->
-                            val j = runCatching { org.json.JSONObject(res.body?.string().orEmpty()) }.getOrNull()
-                            val real = j?.optString("username").orEmpty()
-                            if (res.isSuccessful && j?.optBoolean("active") == true && real.isNotBlank()) {
-                                if (real != u) withContext(Dispatchers.Main) {
-                                    val at = movieKaggleAccounts.indexOfFirst { it.first == u }
-                                    if (at >= 0) { movieKaggleAccounts[at] = real to k; saveKaggleAccounts() }
-                                    connection.remove("kaggle:$u")
-                                }
-                                real to "✓ connected (Kaggle username: $real)"
-                            } else u to "✗ not working (the token was refused — expired or wrong)"
-                        }
-                    }.getOrElse { u to "✗ couldn't reach Kaggle (${it.message?.take(60)})" }
-                    withContext(Dispatchers.Main) { connection["kaggle:${r.first}"] = r.second }
-                    continue
+        ArinApp.scope.launch(Dispatchers.IO) { runChecks(tokens, accounts) }
+    }
+
+    /**
+     * Checks each Hugging Face token and Kaggle account (shown under each key). Returns the ones that work.
+     * Kaggle: a new-style token knows its account, so its real username replaces the one typed.
+     */
+    private suspend fun runChecks(tokens: List<String>, accounts: List<Pair<String, String>>): Pair<List<String>, List<Pair<String, String>>> {
+        val http = com.arin.builder.Http.client
+        val goodTokens = mutableListOf<String>()
+        val goodAccounts = mutableListOf<Pair<String, String>>()
+        for (t in tokens) {
+            val r = runCatching {
+                http.newCall(okhttp3.Request.Builder().url("https://huggingface.co/api/whoami-v2")
+                    .header("Authorization", "Bearer $t").build()).execute().use { res ->
+                    if (res.isSuccessful) "✓ connected as " + (org.json.JSONObject(res.body?.string().orEmpty()).optString("name").ifBlank { "your account" })
+                    else if (res.code == 401) "✗ not working (the token was refused — expired or wrong)"
+                    else "✗ not working (Hugging Face answered ${res.code})"
                 }
+            }.getOrElse { "✗ couldn't reach Hugging Face (${it.message?.take(60)})" }
+            if (r.startsWith("✓")) goodTokens += t
+            withContext(Dispatchers.Main) { connection["hf:$t"] = r }
+        }
+        for ((u, k) in accounts) {
+            if (!Regex("[0-9a-f]{32}").matches(k)) {
                 val r = runCatching {
-                    val body = """{"group":"PROFILE","kernelType":"all","language":"all","outputType":"all","page":1,"pageSize":1}"""
-                        .toRequestBody("application/json".toMediaType())
-                    val req = okhttp3.Request.Builder().url("https://api.kaggle.com/v1/kernels.KernelsApiService/ListKernels").post(body)
-                        .header("Authorization", if (Regex("[0-9a-f]{32}").matches(k)) okhttp3.Credentials.basic(u, k) else "Bearer $k").build()
+                    val req = okhttp3.Request.Builder().url("https://api.kaggle.com/v1/security.OAuthService/IntrospectToken")
+                        .post(org.json.JSONObject().put("token", k).toString().toRequestBody("application/json".toMediaType())).build()
                     http.newCall(req).execute().use { res ->
-                        if (res.isSuccessful) "✓ connected ($u)"
-                        else if (res.code == 401 || res.code == 403) "✗ not working (the token was refused — expired or wrong)"
-                        else "✗ not working (Kaggle answered ${res.code})"
+                        val j = runCatching { org.json.JSONObject(res.body?.string().orEmpty()) }.getOrNull()
+                        val real = j?.optString("username").orEmpty()
+                        if (res.isSuccessful && j?.optBoolean("active") == true && real.isNotBlank()) {
+                            if (real != u) withContext(Dispatchers.Main) {
+                                val at = movieKaggleAccounts.indexOfFirst { it.first == u }
+                                if (at >= 0) { movieKaggleAccounts[at] = real to k; saveKaggleAccounts() }
+                                connection.remove("kaggle:$u")
+                            }
+                            goodAccounts += real to k
+                            real to "✓ connected (Kaggle username: $real)"
+                        } else u to "✗ not working (the token was refused — expired or wrong)"
                     }
-                }.getOrElse { "✗ couldn't reach Kaggle (${it.message?.take(60)})" }
-                withContext(Dispatchers.Main) { connection["kaggle:$u"] = r }
+                }.getOrElse { u to "✗ couldn't reach Kaggle (${it.message?.take(60)})" }
+                withContext(Dispatchers.Main) { connection["kaggle:${r.first}"] = r.second }
+                continue
+            }
+            val r = runCatching {
+                val body = """{"group":"PROFILE","kernelType":"all","language":"all","outputType":"all","page":1,"pageSize":1}"""
+                    .toRequestBody("application/json".toMediaType())
+                val req = okhttp3.Request.Builder().url("https://api.kaggle.com/v1/kernels.KernelsApiService/ListKernels").post(body)
+                    .header("Authorization", okhttp3.Credentials.basic(u, k)).build()
+                http.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) "✓ connected ($u)"
+                    else if (res.code == 401 || res.code == 403) "✗ not working (the token was refused — expired or wrong)"
+                    else "✗ not working (Kaggle answered ${res.code})"
+                }
+            }.getOrElse { "✗ couldn't reach Kaggle (${it.message?.take(60)})" }
+            if (r.startsWith("✓")) goodAccounts += u to k
+            withContext(Dispatchers.Main) { connection["kaggle:$u"] = r }
+        }
+        return goodTokens to goodAccounts
+    }
+
+    /** What the pre-start check found working (used for this film only). */
+    private var checkedTokens: List<String> = emptyList()
+    private var checkedKaggle: List<Pair<String, String>> = emptyList()
+    private var perchanceWorks = true
+
+    /**
+     * Before a film starts (owner's rule, 2026-12-06): every chosen tool is checked first — Arin's Linux tools,
+     * each Hugging Face token, each Kaggle account, the Perchance page — and only what works is used.
+     */
+    private suspend fun preflight(app: Application): Boolean {
+        movieStatus("Checking the tools before starting…", 0f)
+        if (!com.arin.movie.MovieMaker.toolsReady(app)) {
+            movieLogLine("Linux tools for filming: getting them ready…")
+            if (!com.arin.movie.MovieMaker.installTools(app) { movieLogLine(it) }) {
+                movieFail("Arin's Linux tools for filming couldn't be set up. Check your connection and tap Resume.")
+                return false
             }
         }
+        movieLogLine("✓ Linux tools for filming: ready")
+        val tokens = if (movieUseHf) movieTokens() else emptyList()
+        val accounts = if (movieKaggle) movieKaggleAccounts.toList() else emptyList()
+        val (okTokens, okAccounts) = withContext(Dispatchers.IO) { runChecks(tokens, accounts) }
+        checkedTokens = okTokens
+        checkedKaggle = okAccounts
+        if (movieUseHf) movieLogLine(if (tokens.isEmpty()) "Hugging Face: no token saved — skipped"
+            else "${if (okTokens.isNotEmpty()) "✓" else "✗"} Hugging Face: ${okTokens.size} of ${tokens.size} token(s) working")
+        if (movieKaggle) movieLogLine(if (accounts.isEmpty()) "Kaggle: no account saved — skipped"
+            else "${if (okAccounts.isNotEmpty()) "✓" else "✗"} Kaggle: ${okAccounts.size} of ${accounts.size} account(s) working")
+        perchanceWorks = true
+        if (moviePictures == "perchance") {
+            movieStatus("Checking the Perchance page…", 0f)
+            perchanceWorks = com.arin.movie.Perchance.supported() && com.arin.movie.Perchance.ready(app)
+            if (!perchanceWorks) com.arin.movie.Perchance.close()
+            movieLogLine(if (perchanceWorks) "✓ Perchance: the page is ready"
+                else "✗ Perchance: the page didn't get ready (${com.arin.movie.Perchance.lastReason.ifBlank { "this phone's WebView can't run it" }}) — " +
+                    "pictures come from Pollinations instead")
+        }
+        return true
     }
 
     /** Hugging Face on or off (owner's choice): off = its tokens are kept but never used. */
@@ -2053,13 +2104,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         movieReady = false
         moviePartial = false
         moviePhase = MoviePhase.Filming
+        if (!preflight(app)) return false
         movieStatus("Filming: starting", 0f)
         perchanceStop = false
-        val perchanceOnly = perchancePictures(app)
+        val perchanceOnly = perchanceWorks && perchancePictures(app)
         if (perchanceStop) return false
-        if (!com.arin.movie.MovieMaker.startRender(app, if (movieUseHf) movieTokens().joinToString("\n") else "", movieSpace, movieSubtitles, motion, movieTalk,
-                movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; movieKaggle -> "kaggle"; else -> "any" },
-                format = movieFormat, kaggleAccounts = if (movieKaggle) movieKaggleAccounts.toList() else emptyList())) {
+        if (!com.arin.movie.MovieMaker.startRender(app, checkedTokens.joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
+                movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; checkedKaggle.isNotEmpty() -> "kaggle"; else -> "any" },
+                format = movieFormat, kaggleAccounts = checkedKaggle)) {
             movieFail("Couldn't start rendering.")
             return false
         }

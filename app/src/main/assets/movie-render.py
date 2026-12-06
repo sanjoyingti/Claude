@@ -834,10 +834,31 @@ def kaggle_run(state):
             got += 1
     for e in (rep_.get("errors") or [])[:20]:
         log("kaggle job: " + e)
+    # What the Kaggle run itself printed (its log comes with the results): the error lines, shown plainly.
+    job_log = ""
+    for f in os.listdir(out_dir):
+        if f.endswith(".log"):
+            raw = open(os.path.join(out_dir, f), errors="replace").read()
+            try:
+                job_log = "".join(x.get("data", "") for x in json.loads(raw))
+            except Exception:
+                job_log = raw
+    if job_log:
+        with open("kaggle_job.log", "w") as f:
+            f.write(job_log[-200000:])
     say(f"Kaggle: {len(rep_.get('done') or [])} moving shot(s), {len(rep_.get('talk') or [])} speaking — back in Arin.")
-    errs = " ".join(rep_.get("errors") or []).lower()
-    if ("error" in status and not rep_.get("done")) or "quota" in errs:
-        return "quota"   # usually the account's weekly free GPU time
+    problems = list(rep_.get("errors") or [])
+    if not rep_ and job_log:
+        tail = [l.strip() for l in job_log.splitlines() if l.strip()]
+        hit = [l for l in tail if re.search(r"error|exception|killed|out of memory|no module|not found", l, re.I)]
+        problems = (hit or tail)[-3:]
+    for e in problems[:3]:
+        say("Kaggle job: " + e[:220])
+    text = (" ".join(problems) + " " + status + " " + job_log[-3000:]).lower()
+    if "quota" in text or "exceeded" in text or "gpu limit" in text or "no more gpu" in text:
+        return "quota"   # the account's weekly free GPU time
+    if not rep_.get("done"):
+        return "fail"    # the same problem would repeat on another account: the shots are made the other ways
     left = [i for i in todo if not os.path.exists(f"s{i}.raw.mp4")]
     return "more" if left else "ok"
 

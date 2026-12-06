@@ -38,14 +38,16 @@ def find_input():
 IN = find_input()
 JOBS = json.load(open(os.path.join(IN, "jobs.json")))
 report = {"done": [], "talk": [], "errors": [], "model": ""}
+os.environ.setdefault("HF_HOME", "/tmp/hf")   # the big model downloads stay out of the 20 GB output folder
 
 
 def save_report():
     json.dump(report, open(os.path.join(OUT, "report.json"), "w"))
 
 
-sh("pip install -q 'diffusers>=0.35' transformers accelerate ftfy sentencepiece imageio imageio-ffmpeg "
-   "opencv-python-headless onnxruntime-gpu")
+if not (len(sys.argv) > 2 and sys.argv[1] == "worker"):
+    sh("pip install -q 'diffusers>=0.35' transformers accelerate ftfy sentencepiece imageio imageio-ffmpeg "
+       "opencv-python-headless onnxruntime-gpu")
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -109,39 +111,31 @@ def good(frames):
     return as_uint8(frames[len(frames) // 2]).mean() > 8
 
 
-def make_clip(job):
+def make_clip(job, engine):
     from diffusers.utils import export_to_video
     i = job["i"]
     w, h = (480, 832) if job.get("vertical") else (832, 480)
-    frames_n = 81    # about 3.4 s at 24 fps
     image = None
     if job.get("image"):
-        image = Image.open(os.path.join(IN, job["image"])).convert("RGB").resize((w, h))
+        image = Image.open(os.path.join(IN, job["image"])).convert("RGB")
     frames = None
-    try:
+    if engine == "wan":
         pipe = load("i2v" if image is not None else "t2v")
-        kw = dict(prompt=job["prompt"], negative_prompt=NEG, height=h, width=w, num_frames=frames_n,
+        kw = dict(prompt=job["prompt"], negative_prompt=NEG, height=h, width=w, num_frames=81,
                   guidance_scale=5.0, num_inference_steps=30)
         if image is not None:
-            kw["image"] = image
+            kw["image"] = image.resize((w, h))
         frames = pipe(**kw).frames[0]
         if not good(frames):
             raise RuntimeError("the clip came out black (float16 trouble)")
-    except Exception as e:
-        report["errors"].append(f"shot {i}: Wan: {str(e)[:300]}")
-        print(traceback.format_exc(), flush=True)
-        frames = None
-        if image is not None:
-            try:
-                size = (576, 1024) if job.get("vertical") else (1024, 576)
-                frames = svd()(image.resize(size), decode_chunk_size=4, motion_bucket_id=120,
-                               noise_aug_strength=0.02).frames[0]
-            except Exception as e2:
-                report["errors"].append(f"shot {i}: SVD: {str(e2)[:300]}")
-                frames = None
-    if frames is None:
-        return False
-    export_to_video(frames, os.path.join(OUT, f"s{i}.raw.mp4"), fps=24)
+        fps = 24
+    else:
+        if image is None:
+            return False   # SVD needs a picture
+        size = (576, 1024) if job.get("vertical") else (1024, 576)
+        frames = svd()(image.resize(size), decode_chunk_size=4, motion_bucket_id=120, noise_aug_strength=0.02).frames[0]
+        fps = 7
+    export_to_video(frames, os.path.join(OUT, f"s{i}.raw.mp4"), fps=fps)
     if image is None:
         # Made from the description: its first frame is the shot's picture (for the subtitles, resumes and fallbacks).
         Image.fromarray(as_uint8(frames[0])).save(os.path.join(OUT, f"s{i}.jpg"), quality=95)
@@ -158,29 +152,80 @@ def talk_models():
             sh(f"curl -sL -o {MODELS}/{name} {url}")
 
 
-def main():
-    talk_models()
+def worker(engine):
+    """Runs in its own process: if the GPU or memory gives out, only this process dies — the job goes on."""
+    done = []
     for job in JOBS:
         if time.time() - START > LIMIT:
-            report["errors"].append("stopped: the Kaggle session's time was nearly used up")
             break
         i = job["i"]
-        print(f"=== shot {i}", flush=True)
+        if os.path.exists(os.path.join(OUT, f"s{i}.raw.mp4")):
+            continue
+        print(f"=== {engine}: shot {i}", flush=True)
         try:
-            if make_clip(job):
-                report["done"].append(i)
-            save_report()
-            if job.get("audio") and os.path.exists(os.path.join(OUT, f"s{i}.raw.mp4")):
+            if make_clip(job, engine):
+                done.append(i)
+                json.dump(done, open(os.path.join(OUT, f"done_{engine}.json"), "w"))
+        except Exception as e:
+            print(traceback.format_exc(), flush=True)
+            json.dump({"shot": i, "error": f"{type(e).__name__}: {str(e)[:300]}"},
+                      open(os.path.join(OUT, f"error_{engine}.json"), "w"))
+            if engine == "wan":
+                break   # Wan doesn't work on this GPU: the rest go to the backup
+        torch.cuda.empty_cache()
+
+
+def run_worker(engine):
+    left = LIMIT - (time.time() - START)
+    if left < 600:
+        return
+    logf = os.path.join(OUT, f"worker_{engine}.log")
+    with open(logf, "w") as lf:
+        r = subprocess.run([sys.executable, __file__, "worker", engine], stdout=lf, stderr=subprocess.STDOUT, timeout=left)
+    if r.returncode != 0:
+        tail = open(logf, errors="replace").read().strip().splitlines()[-1:] or [""]
+        why = "killed — out of memory?" if r.returncode in (-9, 137) else f"exit {r.returncode}"
+        report["errors"].append(f"{engine} stopped ({why}): {tail[0][:200]}")
+    err = os.path.join(OUT, f"error_{engine}.json")
+    if os.path.exists(err):
+        e = json.load(open(err))
+        report["errors"].append(f"{engine}, shot {e.get('shot')}: {e.get('error')}")
+        os.remove(err)
+
+
+def main():
+    print("GPUs:", torch.cuda.device_count(), [torch.cuda.get_device_name(k) for k in range(torch.cuda.device_count())], flush=True)
+    if torch.cuda.device_count() == 0:
+        report["errors"].append("no GPU in this Kaggle session (turn on phone verification on kaggle.com, or the weekly GPU quota is used up)")
+        save_report()
+        return
+    talk_models()
+    # 1) Wan 2.2 for every shot; 2) Stable Video Diffusion for pictures Wan couldn't move (in their own processes).
+    run_worker("wan")
+    report["model"] = "Wan2.2 TI2V-5B"
+    if any(j.get("image") and not os.path.exists(os.path.join(OUT, f"s{j['i']}.raw.mp4")) for j in JOBS):
+        run_worker("svd")
+        report["model"] += " + Stable Video Diffusion"
+    for job in JOBS:
+        i = job["i"]
+        if os.path.exists(os.path.join(OUT, f"s{i}.raw.mp4")):
+            report["done"].append(i)
+            if job.get("audio") and time.time() - START < LIMIT + 1800:
                 ok = sh(f"python3 {os.path.join(IN, 'talk_offline.py')} {MODELS} {OUT}/s{i}.raw.mp4 "
                         f"{os.path.join(IN, job['audio'])} {OUT}/s{i}.talk.mp4 {job.get('where', 'center')}")
                 if ok:
                     report["talk"].append(i)
-        except Exception as e:
-            report["errors"].append(f"shot {i}: {str(e)[:300]}")
         save_report()
-        torch.cuda.empty_cache()
     sh(f"rm -rf {MODELS}")   # only the results are downloaded
     save_report()
 
 
-main()
+if len(sys.argv) > 2 and sys.argv[1] == "worker":
+    worker(sys.argv[2])
+else:
+    try:
+        main()
+    except Exception as e:
+        report["errors"].append(f"{type(e).__name__}: {str(e)[:300]}")
+        print(traceback.format_exc(), flush=True)
+        save_report()
