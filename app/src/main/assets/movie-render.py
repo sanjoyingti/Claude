@@ -21,6 +21,7 @@ import random
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -81,12 +82,20 @@ NEGATIVE = ("cartoon, anime, illustration, painting, drawing, 3d render, cgi, vi
 LOG = open("render.log", "a")
 
 
+_SAY_LOCK = threading.Lock()
+
+
 def say(msg):
-    with open("progress", "a") as f:
+    with _SAY_LOCK, open("progress", "a") as f:
         f.write(msg + "\n")
 
 
 def log(msg):
+    with _SAY_LOCK:
+        _log(msg)
+
+
+def _log(msg):
     LOG.write(time.strftime("%H:%M:%S ") + msg + "\n")
     LOG.flush()
 
@@ -633,11 +642,36 @@ def build_clip(i, s, motion, src=None):
 
 # ---------- Kaggle: the moving (and speaking) shots on free GPUs ----------
 
+# Each Kaggle account works in its own thread: its name, key and last error are kept per thread.
+_KT = threading.local()
+
+
+def _kuser():
+    return getattr(_KT, "user", KAGGLE_USER)
+
+
+def _kkey():
+    return getattr(_KT, "key", KAGGLE_KEY)
+
+
+def _kerr():
+    return getattr(_KT, "err", "")
+
+
+def _khome():
+    # A home of its own per account, so one account's saved token is never read for another.
+    h = os.path.join("/root/.kaggle-accounts", re.sub(r"[^A-Za-z0-9_-]", "_", _kuser()) or "default")
+    os.makedirs(os.path.join(h, ".kaggle"), exist_ok=True)
+    return h
+
+
 def kaggle_env():
     # A new Kaggle API token, or an older username + 32-character key: both work.
-    if re.fullmatch(r"[0-9a-f]{32}", KAGGLE_KEY):
-        return dict(os.environ, KAGGLE_USERNAME=KAGGLE_USER, KAGGLE_KEY=KAGGLE_KEY)
-    return dict(os.environ, KAGGLE_API_TOKEN=KAGGLE_KEY)
+    home = _khome()
+    base = dict(os.environ, HOME=home, KAGGLE_CONFIG_DIR=os.path.join(home, ".kaggle"))
+    if re.fullmatch(r"[0-9a-f]{32}", _kkey()):
+        return dict(base, KAGGLE_USERNAME=_kuser(), KAGGLE_KEY=_kkey())
+    return dict(base, KAGGLE_API_TOKEN=_kkey())
 
 
 def kaggle_whoami():
@@ -655,28 +689,24 @@ def kaggle_whoami():
     return None
 
 
-LAST_KAGGLE_ERROR = ""
-
-
 def kaggle(args, timeout=600):
-    global LAST_KAGGLE_ERROR
     env = kaggle_env()
-    # The token as a file too (the tool's other way to read it).
-    if not re.fullmatch(r"[0-9a-f]{32}", KAGGLE_KEY):
-        os.makedirs("/root/.kaggle", exist_ok=True)
-        with open("/root/.kaggle/access_token", "w") as f:
-            f.write(KAGGLE_KEY)
-        os.chmod("/root/.kaggle/access_token", 0o600)
+    # The token as a file too (the tool's other way to read it), in this account's own home.
+    if not re.fullmatch(r"[0-9a-f]{32}", _kkey()):
+        tok = os.path.join(env["KAGGLE_CONFIG_DIR"], "access_token")
+        with open(tok, "w") as f:
+            f.write(_kkey())
+        os.chmod(tok, 0o600)
     try:
         r = subprocess.run(["python3", "-m", "kaggle"] + args, capture_output=True, text=True, timeout=timeout, env=env)
         text = (r.stdout + r.stderr)
-        log("kaggle " + " ".join(args[:2]) + ": " + text[-400:].replace("\n", " | "))
+        log(f"kaggle ({_kuser()}) " + " ".join(args[:2]) + ": " + text[-400:].replace("\n", " | "))
         if r.returncode != 0:
             # The first line that says what went wrong (not Kaggle's long sign-in help).
             lines = [l.strip() for l in text.splitlines() if l.strip()]
             # The last matching line: for a Python crash that's the error itself, not a line of its trace.
-            LAST_KAGGLE_ERROR = next((l for l in reversed(lines) if re.search(r"error|denied|invalid|forbidden|quota|40\d|not found", l, re.I)),
-                                     lines[-1] if lines else "")
+            _KT.err = next((l for l in reversed(lines) if re.search(r"error|denied|invalid|forbidden|quota|40\d|not found", l, re.I)),
+                           lines[-1] if lines else "")
         return r.returncode == 0, text
     except Exception as e:
         log(f"kaggle failed: {e}")
@@ -703,40 +733,7 @@ def kaggle_ready():
     return v is not None
 
 
-def kaggle_pass(state):
-    """Kaggle accounts in turn: the next one when an account's weekly GPU time is used up or its token is refused."""
-    global KAGGLE_USER, KAGGLE_KEY
-    if not KAGGLE or MODE == "motion":
-        return
-    if not kaggle_ready():
-        say("Kaggle: couldn't set up its tools — the shots are made the other ways.")
-        return
-    rested = load("kaggle_accounts.json", {})
-    for user, key in KAGGLE_ACCOUNTS:
-        if time.time() < rested.get(user, 0):
-            continue
-        KAGGLE_USER, KAGGLE_KEY = user, key
-        # Arin already checked the token and saved the real username; only a name that can't be one is looked up.
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", user):
-            real = kaggle_whoami()
-            if real:
-                KAGGLE_USER = real
-        result = kaggle_run(state)
-        if result in ("quota", "auth"):
-            rested[user] = time.time() + (7 * 24 * 3600 if result == "auth" else 24 * 3600)
-            save("kaggle_accounts.json", rested)
-            say(f"Kaggle account {user}: " + ("its token was refused" if result == "auth" else "its free GPU time is used up")
-                + (f" ({LAST_KAGGLE_ERROR[:160]})" if LAST_KAGGLE_ERROR else "")
-                + (" — trying the next account." if len(KAGGLE_ACCOUNTS) > 1 else "."))
-            continue
-        if result != "more":
-            return
-    # Every account tried (or resting): the rest of the shots are made the other ways.
-
-
-def kaggle_run(state):
-    """Sends the shots that aren't finished to Kaggle in one run and brings back their moving/speaking clips.
-    Returns "nothing", "ok", "more" (some shots still to do), "quota", "auth" or "fail"."""
+def kaggle_todo(state):
     todo = []
     for i, s in enumerate(SHOTS):
         rec = state.get(str(i), {})
@@ -745,13 +742,12 @@ def kaggle_run(state):
         if os.path.exists(f"s{i}.raw.mp4"):
             continue
         todo.append(i)
-    if not todo:
-        return "nothing"
-    say(f"Kaggle ({KAGGLE_USER}): getting {len(todo)} shot(s) ready (pictures and voices)…")
-    inp = os.path.join(D, "kaggle_in")
-    os.makedirs(inp, exist_ok=True)
-    for f in os.listdir(inp):
-        os.remove(os.path.join(inp, f))
+    return todo
+
+
+def kaggle_prepare(todo):
+    """Pictures and voices for the shots going to Kaggle, made once on the phone for all accounts."""
+    say(f"Kaggle: getting {len(todo)} shot(s) ready (pictures and voices)…")
     jobs = []
     for i in todo:
         s = SHOTS[i]
@@ -760,26 +756,98 @@ def kaggle_run(state):
                "vertical": FORMAT == "9:16"}
         if os.path.exists(f"s{i}.jpg") and image_ok(f"s{i}.jpg")[0]:
             fit_frame(f"s{i}.jpg")
-            subprocess.run(["cp", f"s{i}.jpg", os.path.join(inp, f"s{i}.jpg")])
             job["image"] = f"s{i}.jpg"
         elif PICTURES != "kaggle":
             continue   # a picture still to come from Perchance: this shot isn't sent yet
         sp = s.get("speaker", "")
         if TALK and (s.get("line") or "").strip() and sp in CHARS and sp in (s.get("characters") or []):
-            subprocess.run(["cp", f"s{i}.mp3", os.path.join(inp, f"s{i}.mp3")])
             job["audio"] = f"s{i}.mp3"
             where = ((s.get("positions") or {}).get(sp) or "center").lower()
             job["where"] = "left" if "left" in where else "right" if "right" in where else "center"
         jobs.append(job)
+    return jobs
+
+
+def _kaggle_account(user, key, jobs, results):
+    """One account's share of the shots, in its own thread."""
+    _KT.user, _KT.key, _KT.err = user, key, ""
+    try:
+        # Arin already checked the token and saved the real username; only a name that can't be one is looked up.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", user):
+            real = kaggle_whoami()
+            if real:
+                _KT.user = real
+        results[user] = (kaggle_run(jobs), _kerr())
+    except Exception as e:
+        log(f"kaggle ({user}) crashed: {e}")
+        results[user] = ("fail", str(e))
+
+
+def kaggle_pass(state):
+    """The shots are split between all the Kaggle accounts that can work, and they all film at the same time.
+    An account whose weekly GPU time is used up (or whose token is refused) rests; its shots go to the others."""
+    if not KAGGLE or MODE == "motion":
+        return
+    if not kaggle_ready():
+        say("Kaggle: couldn't set up its tools — the shots are made the other ways.")
+        return
+    rested = load("kaggle_accounts.json", {})
+    working = [(u, k) for u, k in KAGGLE_ACCOUNTS if time.time() >= rested.get(u, 0)]
+    jobs = kaggle_prepare(kaggle_todo(state))
+    while jobs and working:
+        n = min(len(working), len(jobs))
+        share = [jobs[j::n] for j in range(n)]   # an even split: shot 1 to account 1, shot 2 to account 2…
+        if n > 1:
+            say(f"Kaggle: splitting {len(jobs)} shot(s) between {n} accounts — they film at the same time.")
+        results, threads = {}, []
+        for (user, key), part in zip(working[:n], share):
+            say(f"Kaggle ({user}): shots " + ", ".join(str(j["i"] + 1) for j in part))
+            t = threading.Thread(target=_kaggle_account, args=(user, key, part, results), daemon=True)
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join()
+        before = len(jobs)
+        jobs = [j for j in jobs if not os.path.exists(f"s{j['i']}.raw.mp4")]
+        still = []
+        for user, key in working:
+            result, err = results.get(user, ("idle", ""))
+            if result in ("quota", "auth"):
+                rested[user] = time.time() + (7 * 24 * 3600 if result == "auth" else 24 * 3600)
+                save("kaggle_accounts.json", rested)
+                say(f"Kaggle account {user}: " + ("its token was refused" if result == "auth" else "its free GPU time is used up")
+                    + (f" ({err[:160]})" if err else "")
+                    + (" — its shots go to the other accounts." if jobs and len(working) > 1 else "."))
+            elif result != "fail":
+                still.append((user, key))   # this account worked: it can take more shots
+        working = still
+        if len(jobs) == before:
+            break   # nothing came back this round: the rest of the shots are made the other ways
+    # Every account tried (or resting): the rest of the shots are made the other ways.
+
+
+def kaggle_run(jobs):
+    """Sends this account's shots to Kaggle in one run and brings back their moving/speaking clips.
+    Returns "nothing", "ok", "more" (some shots still to do), "quota", "auth" or "fail"."""
     if not jobs:
         return "nothing"
+    user = _kuser()
+    tag = re.sub(r"[^A-Za-z0-9_-]", "_", user)
+    inp = os.path.join(D, "kaggle_in", tag)
+    os.makedirs(inp, exist_ok=True)
+    for f in os.listdir(inp):
+        os.remove(os.path.join(inp, f))
+    for job in jobs:
+        for k in ("image", "audio"):
+            if job.get(k):
+                subprocess.run(["cp", job[k], os.path.join(inp, job[k])])
     with open(os.path.join(inp, "jobs.json"), "w") as f:
         json.dump(jobs, f)
     subprocess.run(["cp", TALK_OFFLINE, os.path.join(inp, "talk_offline.py")])
-    ds = f"{KAGGLE_USER}/arin-movie-input"
+    ds = f"{user}/arin-movie-input"
     with open(os.path.join(inp, "dataset-metadata.json"), "w") as f:
         json.dump({"title": "arin-movie-input", "id": ds, "licenses": [{"name": "CC0-1.0"}]}, f)
-    say("Kaggle: uploading the shots…")
+    say(f"Kaggle ({user}): uploading {len(jobs)} shot(s)…")
     ok, msg = kaggle(["datasets", "version", "-p", inp, "-m", "Arin movie shots", "-r", "skip"], 1800)
     if not ok:
         ok, msg = kaggle(["datasets", "create", "-p", inp, "-r", "skip"], 1800)
@@ -787,22 +855,22 @@ def kaggle_run(state):
         low = msg.lower()
         if "401" in low or "unauthenticated" in low or "authentication required" in low or "unauthorized" in low:
             return "auth"
-        say("Kaggle: couldn't upload the shots (" + (LAST_KAGGLE_ERROR or msg.strip()[-120:])[:160] + ") — the shots are made the other ways.")
+        say(f"Kaggle ({user}): couldn't upload the shots (" + (_kerr() or msg.strip()[-120:])[:160] + ").")
         return "fail"
     for _ in range(60):   # the new files are processed before a notebook can read them
         ok, msg = kaggle(["datasets", "status", ds], 120)
         if "ready" in msg.lower():
             break
         time.sleep(20)
-    kd = os.path.join(D, "kaggle_kernel")
+    kd = os.path.join(D, "kaggle_kernel", tag)
     os.makedirs(kd, exist_ok=True)
     subprocess.run(["cp", KAGGLE_JOB, os.path.join(kd, "job.py")])
-    kid = f"{KAGGLE_USER}/arin-movie-job"
+    kid = f"{user}/arin-movie-job"
     with open(os.path.join(kd, "kernel-metadata.json"), "w") as f:
         json.dump({"id": kid, "title": "arin-movie-job", "code_file": "job.py", "language": "python",
                    "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
                    "dataset_sources": [ds], "competition_sources": [], "kernel_sources": []}, f)
-    say(f"Kaggle: making {len(jobs)} moving shot(s) · by Kaggle ({KAGGLE_USER}, Wan 2.2 on free T4 GPUs) — this takes a while…")
+    say(f"Kaggle: making {len(jobs)} moving shot(s) · by Kaggle ({user}, Wan 2.2 on free T4 GPUs) — this takes a while…")
     ok, msg = kaggle(["kernels", "push", "-p", kd, "--accelerator", "NvidiaTeslaT4"], 600)
     if not ok:
         low = msg.lower()
@@ -812,7 +880,7 @@ def kaggle_run(state):
             return "auth"
         why = "phone verification is needed on kaggle.com for GPUs and internet" if "verif" in low or "phone" in low \
             else msg.strip()[-120:]
-        say(f"Kaggle ({KAGGLE_USER}): couldn't start ({why}).")
+        say(f"Kaggle ({user}): couldn't start ({why}).")
         return "auth" if "verif" in low or "phone" in low else "fail"
     t0, status = time.time(), ""
     while time.time() - t0 < 12 * 3600:
@@ -820,10 +888,10 @@ def kaggle_run(state):
         ok, msg = kaggle(["kernels", "status", kid], 120)
         status = msg.lower()
         mins = int((time.time() - t0) / 60)
-        say(f"Kaggle: working on {len(jobs)} shot(s) · by Kaggle ({KAGGLE_USER}) — {mins} min so far")
+        say(f"Kaggle: working on {len(jobs)} shot(s) · by Kaggle ({user}) — {mins} min so far")
         if any(k in status for k in ("complete", "error", "cancel")):
             break
-    out_dir = os.path.join(D, "kaggle_out")
+    out_dir = os.path.join(D, "kaggle_out", tag)
     os.makedirs(out_dir, exist_ok=True)
     kaggle(["kernels", "output", kid, "-p", out_dir, "-o"], 3600)
     rep_ = load(os.path.join(out_dir, "report.json"), {})
@@ -833,7 +901,7 @@ def kaggle_run(state):
             os.replace(os.path.join(out_dir, f), os.path.join(D, f))
             got += 1
     for e in (rep_.get("errors") or [])[:20]:
-        log("kaggle job: " + e)
+        log(f"kaggle job ({user}): " + e)
     # What the Kaggle run itself printed (its log comes with the results): the error lines, shown plainly.
     job_log = ""
     for f in os.listdir(out_dir):
@@ -844,22 +912,22 @@ def kaggle_run(state):
             except Exception:
                 job_log = raw
     if job_log:
-        with open("kaggle_job.log", "w") as f:
+        with open(f"kaggle_job_{tag}.log", "w") as f:
             f.write(job_log[-200000:])
-    say(f"Kaggle: {len(rep_.get('done') or [])} moving shot(s), {len(rep_.get('talk') or [])} speaking — back in Arin.")
+    say(f"Kaggle ({user}): {len(rep_.get('done') or [])} moving shot(s), {len(rep_.get('talk') or [])} speaking — back in Arin.")
     problems = list(rep_.get("errors") or [])
     if not rep_ and job_log:
         tail = [l.strip() for l in job_log.splitlines() if l.strip()]
         hit = [l for l in tail if re.search(r"error|exception|killed|out of memory|no module|not found", l, re.I)]
         problems = (hit or tail)[-3:]
     for e in problems[:3]:
-        say("Kaggle job: " + e[:220])
+        say(f"Kaggle job ({user}): " + e[:220])
     text = (" ".join(problems) + " " + status + " " + job_log[-3000:]).lower()
     if "quota" in text or "exceeded" in text or "gpu limit" in text or "no more gpu" in text:
         return "quota"   # the account's weekly free GPU time
     if not rep_.get("done"):
-        return "fail"    # the same problem would repeat on another account: the shots are made the other ways
-    left = [i for i in todo if not os.path.exists(f"s{i}.raw.mp4")]
+        return "fail"    # this account made nothing: its shots go to the others, or are made the other ways
+    left = [j["i"] for j in jobs if not os.path.exists(f"s{j['i']}.raw.mp4")]
     return "more" if left else "ok"
 
 

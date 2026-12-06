@@ -430,7 +430,8 @@ private fun KaggleAccounts(vm: ChatViewModel, fieldColors: androidx.compose.mate
             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     } else TextButton(onClick = { adding = true }) { Text("+ Add another Kaggle account") }
     if (vm.movieKaggleAccounts.size > 1)
-        Text("When one account's weekly GPU time is used up (or its token stops working), the next is used. Kaggle allows one " +
+        Text("The shots are split between all the accounts and they film at the same time. When one account's weekly GPU time " +
+            "is used up (or its token stops working), its shots go to the others. Kaggle allows one " +
             "account per person: only add accounts of different people who agreed.",
             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
 }
