@@ -242,8 +242,13 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 Column(Modifier.weight(1f)) {
                     Text("Real motion & subtitles", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        if (vm.movieHfToken.isBlank() && vm.movieExtraTokens.none { it.isNotBlank() }) "Off — camera moves; characters talk offline on the phone"
-                        else "On — free Hugging Face GPU (${(listOf(vm.movieHfToken) + vm.movieExtraTokens).count { it.isNotBlank() }} token(s)), then offline",
+                        // What will actually be used, in order (owner's choice of Kaggle / Hugging Face).
+                        listOfNotNull(
+                            if (vm.movieKaggle && vm.movieKaggleAccounts.isNotEmpty()) "Kaggle (${vm.movieKaggleAccounts.size} account(s))" else null,
+                            if (vm.movieUseHf && (vm.movieHfToken.isNotBlank() || vm.movieExtraTokens.any { it.isNotBlank() }))
+                                "Hugging Face (${(listOf(vm.movieHfToken) + vm.movieExtraTokens).count { it.isNotBlank() }} token(s))" else null,
+                            "the phone",
+                        ).joinToString(", then "),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -271,15 +276,24 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                     onClick = { vm.setMakeWith(perchance = vm.moviePictures == "perchance", kaggle = !vm.movieKaggle) },
                     label = { Text("Kaggle") })
             }
+            // Hugging Face on or off: off = never used, even with tokens saved (owner's choice).
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Hugging Face", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = vm.movieUseHf, onCheckedChange = { vm.setUseHf(it) })
+            }
             Text(
-                when {
+                (when {
                     vm.moviePictures == "perchance" && vm.movieKaggle -> "Perchance draws every character and shot; Kaggle makes them move and speak."
                     vm.movieKaggle -> "Kaggle makes every shot from the script: moving and speaking."
-                    else -> "Perchance draws every shot; movement from your Hugging Face tokens, else the phone."
-                },
+                    vm.moviePictures == "perchance" -> "Perchance draws every shot."
+                    else -> "Pictures from the free picture source."
+                }) + (if (vm.movieUseHf) (if (vm.movieKaggle) " Hugging Face fills in what Kaggle doesn't make." else " Hugging Face makes them move and speak.")
+                    else " Hugging Face is off.") + " Anything left is finished on the phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
+            if (vm.moviePictures == "perchance")
+                TextButton(onClick = { com.arin.movie.Perchance.watch(true) }) { Text("Show Perchance page") }
             if (vm.movieKaggle) KaggleAccounts(vm, fieldColors)
             // Are Hugging Face and Kaggle connected? (owner's request) — checked on tap, shown under each key.
             TextButton(onClick = { vm.checkConnections() }) { Text("Check connections") }

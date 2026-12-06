@@ -1697,11 +1697,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         movieLogLine("Shot ${i + 1}: no clear face for the speaker — drawing it again, closer.")
                     }
                     if (jpg != null) withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); f.writeBytes(jpg) }
-                    else movieLogLine("Perchance gave no picture for shot ${i + 1}.")
+                    else movieLogLine("Perchance gave no picture for shot ${i + 1}: ${com.arin.movie.Perchance.lastReason.ifBlank { "no reason given" }}.")
                 }
             }
         } finally {
             com.arin.movie.Perchance.close()
+        }
+        // Shots Perchance couldn't draw after 3 rounds: the free picture source draws them, so the film has no gaps.
+        val missing = bible.shots.indices.count { i -> com.arin.movie.MovieMaker.stillFile(app, i).let { !(it.isFile && it.length() >= 15_000) } }
+        if (missing > 0) {
+            movieLogLine("Perchance couldn't draw $missing shot(s) — those are drawn by Pollinations instead, so the film has no gaps.")
+            return false
         }
         return true
     }
@@ -1827,9 +1833,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Perchance, Kaggle, or both — at least one stays on. */
+    /** Hugging Face on or off (owner's choice): off = its tokens are kept but never used. */
+    var movieUseHf by mutableStateOf(moviePrefs().getBoolean("use_hf", true))
+        private set
+
+    fun setUseHf(on: Boolean) {
+        if (!on && moviePictures != "perchance" && !movieKaggle) return   // something must stay on
+        movieUseHf = on
+        moviePrefs().edit().putBoolean("use_hf", on).apply()
+    }
+
+    /** Perchance, Kaggle, or both (with Hugging Face) — at least one stays on. */
     fun setMakeWith(perchance: Boolean, kaggle: Boolean) {
-        if (!perchance && !kaggle) return
+        if (!perchance && !kaggle && !movieUseHf) return
         updateMoviePictures(if (perchance) "perchance" else "pollinations")
         movieKaggle = kaggle
         moviePrefs().edit().putBoolean("kaggle", kaggle).apply()
@@ -1998,7 +2014,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Re-render only the camera-move shots with real motion, using the free GPU quota left today. */
     fun addMotionToMovie() {
-        if (movieTokens().isEmpty()) { movieFail("Add your free Hugging Face token under Real motion first."); return }
+        if (movieTokens().isEmpty() || !movieUseHf) { movieFail("Turn on Hugging Face and add your free token under Real motion first."); return }
         runMovieJob(motion = true)
     }
 
@@ -2041,7 +2057,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         perchanceStop = false
         val perchanceOnly = perchancePictures(app)
         if (perchanceStop) return false
-        if (!com.arin.movie.MovieMaker.startRender(app, movieTokens().joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
+        if (!com.arin.movie.MovieMaker.startRender(app, if (movieUseHf) movieTokens().joinToString("\n") else "", movieSpace, movieSubtitles, motion, movieTalk,
                 movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; movieKaggle -> "kaggle"; else -> "any" },
                 format = movieFormat, kaggleAccounts = if (movieKaggle) movieKaggleAccounts.toList() else emptyList())) {
             movieFail("Couldn't start rendering.")

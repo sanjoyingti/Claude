@@ -46,7 +46,20 @@ import java.io.ByteArrayOutputStream
  */
 object Perchance {
     const val URL = "https://perchance.org/ai-text-to-image-generator"
-    private val ORIGINS = setOf("https://perchance.org", "https://*.perchance.org")
+    // Every frame of the page: Perchance runs its generators in frames whose origin can't be named in advance
+    // (the script only acts on a frame with a text box and a Generate button, and on its pictures).
+    private val ORIGINS = setOf("*")
+
+    /** Why the last picture didn't come (shown in Movie Maker's log). */
+    @Volatile var lastReason: String = ""
+        private set
+    @Volatile private var nogen = false
+
+    /** The owner opened the page to watch it (Movie Maker → Show Perchance page). */
+    var watching by mutableStateOf(false)
+        private set
+
+    fun watch(on: Boolean) { watching = on; if (on) open = true }
 
     /** The hidden page is open (only while pictures are being made). */
     var open by mutableStateOf(false)
@@ -84,7 +97,11 @@ object Perchance {
                 if (needsYou) { t = 0; delay(1_000); continue } // the owner is on it: no time limit while it's shown
                 delay(500); t += 500
             }
-            val gen = generator ?: return@withLock null
+            val gen = generator ?: run {
+                lastReason = "the Perchance page never showed its text box and Generate button (it may not have loaded)"
+                return@withLock null
+            }
+            nogen = false
             val result = CompletableDeferred<ByteArray>()
             waiting = result
             clickedAt = 0L
@@ -103,11 +120,17 @@ object Perchance {
                 if (!needsYou) spent += 300
             }
             waiting = null
-            bytes?.let { toJpeg(it, minSide) }
+            lastReason = when {
+                bytes != null -> ""
+                nogen -> "the page's text box or Generate button wasn't found"
+                clickedAt == 0L -> "Generate was never pressed (the page didn't answer)"
+                else -> "Generate was pressed, but no picture came within ${timeoutMs / 60_000} min"
+            }
+            bytes?.let { toJpeg(it, minSide) } ?: run { if (bytes != null) lastReason = "the picture couldn't be read"; null }
         }
 
     /** Done with pictures for now: the hidden page closes. */
-    fun close() { open = false; needsYou = false; generator = null; waiting = null }
+    fun close() { if (!watching) open = false; needsYou = false; generator = null; waiting = null }
 
     /** The owner finished the human check. */
     fun continued() { needsYou = false }
@@ -124,6 +147,7 @@ object Perchance {
         when (m.optString("type")) {
             "ready" -> generator = proxy
             "clicked" -> clickedAt = System.currentTimeMillis()
+            "nogen" -> nogen = true
             "verify" -> {
                 val now = System.currentTimeMillis()
                 if (!needsYou && now - verifyAt > 30_000) {
@@ -252,7 +276,9 @@ object Perchance {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { c ->
-                WebView(c).apply {
+                AwakeWebView(c).apply {
+                    // Keeps working at full speed while Arin is in the background (owner's report, 2026-12-06).
+                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                     layoutParams = android.view.ViewGroup.LayoutParams(
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
                     settings.javaScriptEnabled = true
@@ -269,8 +295,8 @@ object Perchance {
                     WebViewCompat.addWebMessageListener(this, "ArinPc", ORIGINS) { _, message, _, _, proxy ->
                         onMessage(c.applicationContext, message.data ?: return@addWebMessageListener, proxy)
                     }
-                    // Touches only while the owner is asked to do the check.
-                    setOnTouchListener { _, _ -> !needsYou }
+                    // Touches only while the owner is asked to do the check (or is watching the page).
+                    setOnTouchListener { _, _ -> !(needsYou || watching) }
                     loadUrl(URL)
                     web = this
                 }
@@ -281,9 +307,31 @@ object Perchance {
         }
     }
 
+    /**
+     * A WebView that always tells the page it's on screen: when Arin goes to the background, Android would otherwise
+     * mark the page hidden and slow its timers to a crawl, and Perchance's pictures would stop coming.
+     */
+    private class AwakeWebView(c: android.content.Context) : WebView(c) {
+        override fun onWindowVisibilityChanged(visibility: Int) = super.onWindowVisibilityChanged(android.view.View.VISIBLE)
+        override fun onVisibilityChanged(changedView: android.view.View, visibility: Int) =
+            super.onVisibilityChanged(changedView, android.view.View.VISIBLE)
+    }
+
     /** Shown over the page while it needs the owner. */
     @Composable
     fun NeedsYouBar() {
+        if (watching && !needsYou) {
+            Column(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("The Perchance page Arin uses (you can watch it work).", style = MaterialTheme.typography.bodyMedium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(onClick = { watching = false; if (generator == null && waiting == null) open = false }) { Text("Back to Arin") }
+                }
+            }
+            return
+        }
         if (!needsYou) return
         Column(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().padding(12.dp),

@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
                     com.arin.movie.Perchance.Host()
                     androidx.compose.foundation.layout.Box(
                         // While Perchance needs the owner (its human check), Arin's screens step aside so the page shows.
-                        (if (com.arin.movie.Perchance.needsYou) androidx.compose.ui.Modifier.size(0.dp) else androidx.compose.ui.Modifier.fillMaxSize())
+                        (if (com.arin.movie.Perchance.needsYou || com.arin.movie.Perchance.watching) androidx.compose.ui.Modifier.size(0.dp) else androidx.compose.ui.Modifier.fillMaxSize())
                             .background(androidx.compose.material3.MaterialTheme.colorScheme.background),
                     ) { AppShell(chat) }
                     com.arin.movie.Perchance.NeedsYouBar()

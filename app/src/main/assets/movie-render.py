@@ -655,26 +655,48 @@ def kaggle_whoami():
     return None
 
 
+LAST_KAGGLE_ERROR = ""
+
+
 def kaggle(args, timeout=600):
+    global LAST_KAGGLE_ERROR
     env = kaggle_env()
+    # The token as a file too (the tool's other way to read it).
+    if not re.fullmatch(r"[0-9a-f]{32}", KAGGLE_KEY):
+        os.makedirs("/root/.kaggle", exist_ok=True)
+        with open("/root/.kaggle/access_token", "w") as f:
+            f.write(KAGGLE_KEY)
+        os.chmod("/root/.kaggle/access_token", 0o600)
     try:
         r = subprocess.run(["python3", "-m", "kaggle"] + args, capture_output=True, text=True, timeout=timeout, env=env)
-        log("kaggle " + " ".join(args[:2]) + ": " + (r.stdout + r.stderr)[-400:].replace("\n", " | "))
-        return r.returncode == 0, (r.stdout + r.stderr)
+        text = (r.stdout + r.stderr)
+        log("kaggle " + " ".join(args[:2]) + ": " + text[-400:].replace("\n", " | "))
+        if r.returncode != 0:
+            # The first line that says what went wrong (not Kaggle's long sign-in help).
+            lines = [l.strip() for l in text.splitlines() if l.strip()]
+            LAST_KAGGLE_ERROR = next((l for l in lines if re.search(r"error|denied|invalid|forbidden|quota|40\d|not found", l, re.I)),
+                                     lines[0] if lines else "")
+        return r.returncode == 0, text
     except Exception as e:
         log(f"kaggle failed: {e}")
         return False, str(e)
 
 
+def kaggle_version():
+    m = re.search(r"Version:\s*(\d+)\.(\d+)", out(["python3", "-m", "pip", "show", "kaggle"], 120) or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def kaggle_ready():
-    # Installed? (asked of pip: the kaggle command itself wants a working sign-in even for --version)
-    ok = run(["python3", "-m", "pip", "show", "-q", "kaggle"], 120)
-    if not ok:
+    # Installed, and new enough for Kaggle's API tokens (asked of pip: the kaggle command wants a sign-in even for --version)
+    v = kaggle_version()
+    if v is None or v < (1, 8):
         if not run(["python3", "-m", "pip", "--version"], 60):
             run(["sh", "-c", "apt-get update >/dev/null 2>&1; apt-get install -y python3-pip >/dev/null 2>&1"], 1800)
-        run(["python3", "-m", "pip", "install", "--break-system-packages", "-q", "kaggle"], 1200)
-        ok = run(["python3", "-m", "pip", "show", "-q", "kaggle"], 120)
-    return ok
+        run(["python3", "-m", "pip", "install", "--break-system-packages", "-q", "--upgrade", "kaggle"], 1200)
+        v = kaggle_version()
+        log(f"kaggle tool version: {v}")
+    return v is not None
 
 
 def kaggle_pass(state):
@@ -690,18 +712,17 @@ def kaggle_pass(state):
         if time.time() < rested.get(user, 0):
             continue
         KAGGLE_USER, KAGGLE_KEY = user, key
-        real = kaggle_whoami()
-        if real is None:
-            result = "auth"
-        else:
-            if real != user:
-                log(f"kaggle: '{user}' is the account {real}")
-            KAGGLE_USER = real
-            result = kaggle_run(state)
+        # Arin already checked the token and saved the real username; only a name that can't be one is looked up.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", user):
+            real = kaggle_whoami()
+            if real:
+                KAGGLE_USER = real
+        result = kaggle_run(state)
         if result in ("quota", "auth"):
             rested[user] = time.time() + (7 * 24 * 3600 if result == "auth" else 24 * 3600)
             save("kaggle_accounts.json", rested)
             say(f"Kaggle account {user}: " + ("its token was refused" if result == "auth" else "its free GPU time is used up")
+                + (f" ({LAST_KAGGLE_ERROR[:160]})" if LAST_KAGGLE_ERROR else "")
                 + (" — trying the next account." if len(KAGGLE_ACCOUNTS) > 1 else "."))
             continue
         if result != "more":
