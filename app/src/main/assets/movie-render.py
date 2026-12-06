@@ -28,6 +28,17 @@ D = os.environ.get("ARIN_MOVIE_DIR", "/root/movie")
 os.chdir(D)
 
 HF_TOKEN = os.environ.get("ARIN_HF_TOKEN", "").strip()
+# Several Hugging Face tokens (owner's request, 2026-12-06): when one's free GPU time is used up or it has expired, the
+# next is used; when all are used up, talking goes offline on the phone (Wav2Lip) and voices offline too (Piper).
+TOKENS = []
+for _t in (os.environ.get("ARIN_HF_TOKENS", "") + "\n" + HF_TOKEN).splitlines():
+    if _t.strip() and _t.strip() not in TOKENS:
+        TOKENS.append(_t.strip())
+HF_TOKEN = TOKENS[0] if TOKENS else ""
+# "perchance": every picture comes from Perchance (made by Arin before this runs) — no other picture source is used.
+PICTURES = os.environ.get("ARIN_PICTURES", "").strip()
+MODELS = "/root/movie-models"
+TALK_OFFLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "talk_offline.py")
 SPACE = os.environ.get("ARIN_SPACE", "").strip()
 SPACE_API = os.environ.get("ARIN_SPACE_API", "generate_video").strip()
 SUBS = os.environ.get("ARIN_SUBS", "1") == "1"
@@ -188,10 +199,29 @@ def voice_for(s):
 
 # ---------- free providers ----------
 
+def fit_169(path):
+    """A tall or square picture (Perchance often makes these) becomes a 16:9 frame without cutting anyone off:
+    the whole picture in the middle, a soft blurred copy of it filling the sides."""
+    try:
+        w, h = [int(x) for x in out(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                     "stream=width,height", "-of", "csv=p=0:s=x", path], 60).strip().split("x")[:2]]
+    except Exception:
+        return
+    if not h or w / h >= 1.6:
+        return
+    vf = ("[0:v]split[a][b];[a]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,boxblur=30:3[bg];"
+          "[b]scale=-2:1080[fg];[bg][fg]overlay=(W-w)/2:0")
+    if run(["ffmpeg", "-y", "-i", path, "-filter_complex", vf, "-q:v", "2", path + ".169.jpg"], 120):
+        os.replace(path + ".169.jpg", path)
+
+
 def get_image(i, s):
     path = f"s{i}.jpg"
     if os.path.exists(path) and image_ok(path)[0]:
+        fit_169(path)
         return True
+    if PICTURES == "perchance":
+        return False   # Perchance only: Arin makes this picture again on Resume
     prompt = urllib.parse.quote(shot_prompt(s))
     for attempt in range(MAX_IMAGE_TRIES):
         seed = shot_seed(i, s) + attempt * 7919
@@ -221,6 +251,9 @@ def get_voice(i, s):
                 return True
             log(f"shot {i}: voice failed, attempt {attempt + 1}")
             backoff(attempt)
+        # The free online voice didn't come: the same line, spoken offline on the phone (Piper).
+        if line and piper_voice(i, s, line):
+            return True
     # No line, or TTS unavailable: room-tone silence so the shot still has its planned length.
     secs = str(max(2.5, float(s.get("seconds") or 4)))
     return run(["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", secs,
@@ -231,26 +264,128 @@ class Quota(Exception):
     pass
 
 
+class BadToken(Exception):
+    pass
+
+
+# ---------- the Hugging Face token pool ----------
+
+def token_key(t):
+    return hashlib.sha1(t.encode()).hexdigest()[:12]
+
+
+def live_token():
+    """The first token whose free GPU time isn't used up (and that hasn't expired), or None."""
+    st = load("tokens.json", {})
+    for t in TOKENS:
+        if time.time() >= st.get(token_key(t), 0):
+            return t
+    return None
+
+
+def rest_token(t, secs=None):
+    st = load("tokens.json", {})
+    st[token_key(t)] = time.time() + (secs or QUOTA_COOLDOWN)
+    save("tokens.json", st)
+
+
+def check_auth(text):
+    low = (text or "").lower()
+    if "401" in low or "unauthorized" in low or "invalid credentials" in low or "invalid token" in low or "expired" in low:
+        raise BadToken(text[:200])
+
+
+# ---------- offline on the phone: voices (Piper) and talking (Wav2Lip) ----------
+
+PIPER_VOICES = {   # the planner's voice names -> free offline Piper voices
+    "alloy": "en/en_US/lessac/medium/en_US-lessac-medium",
+    "nova": "en/en_US/amy/medium/en_US-amy-medium",
+    "shimmer": "en/en_US/kristin/medium/en_US-kristin-medium",
+    "echo": "en/en_US/ryan/medium/en_US-ryan-medium",
+    "onyx": "en/en_US/joe/medium/en_US-joe-medium",
+    "fable": "en/en_GB/alan/medium/en_GB-alan-medium",
+}
+HF_FILES = "https://huggingface.co/{repo}/resolve/main/{path}"
+_offline = {}
+
+
+def fetch(url, dest, timeout=900):
+    if os.path.exists(dest) and os.path.getsize(dest) > 1000:
+        return True
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    ok = run(["curl", "-sL", "--max-time", str(timeout), "-o", dest + ".part", url], timeout + 30)
+    if ok and os.path.exists(dest + ".part") and os.path.getsize(dest + ".part") > 1000:
+        os.replace(dest + ".part", dest)
+        return True
+    return False
+
+
+def offline_kit():
+    """Installs the offline tools once (about 400 MB). True when they work."""
+    if "kit" in _offline:
+        return _offline["kit"]
+    ok = run(["python3", "-c", "import onnxruntime, cv2, piper"], 120)
+    if not ok:
+        say("Getting the offline voice and talking tools (one time, a few minutes)…")
+        if not run(["python3", "-m", "pip", "--version"], 60):
+            run(["sh", "-c", "apt-get update >/dev/null 2>&1; apt-get install -y python3-pip >/dev/null 2>&1"], 1800)
+        ok = run(["python3", "-m", "pip", "install", "--break-system-packages", "-q", "onnxruntime", "opencv-python-headless",
+                  "piper-tts"], 2400) \
+            and run(["python3", "-c", "import onnxruntime, cv2, piper"], 120)
+    if ok:
+        ok = fetch(HF_FILES.format(repo="bluefoxcreation/Wav2lip-Onnx", path="wav2lip_gan.onnx"), f"{MODELS}/wav2lip_gan.onnx") \
+            and fetch(HF_FILES.format(repo="opencv/face_detection_yunet", path="face_detection_yunet_2023mar.onnx"), f"{MODELS}/yunet.onnx")
+    if not ok:
+        log("offline tools could not be set up")
+    _offline["kit"] = ok
+    return ok
+
+
+def piper_voice(i, s, line):
+    if not offline_kit():
+        return False
+    name = PIPER_VOICES.get(voice_for(s), PIPER_VOICES["alloy"])
+    model = f"{MODELS}/{name.split('/')[-1]}.onnx"
+    if not (fetch(HF_FILES.format(repo="rhasspy/piper-voices", path=name + ".onnx"), model)
+            and fetch(HF_FILES.format(repo="rhasspy/piper-voices", path=name + ".onnx.json"), model + ".json")):
+        return False
+    try:
+        subprocess.run(["python3", "-m", "piper", "-m", model, "-f", f"s{i}.wav"], input=line[:900].encode(),
+                       capture_output=True, timeout=600)
+    except Exception as e:
+        log(f"shot {i}: offline voice failed: {e}")
+        return False
+    ok = run(["ffmpeg", "-y", "-i", f"s{i}.wav", "-c:a", "libmp3lame", "-ar", "44100", f"s{i}.mp3"], 120)
+    p = probe(f"s{i}.mp3")
+    return bool(ok and p and p[2] and p[0] > 0.3)
+
+
+def offline_talk(i):
+    """Wav2Lip on the phone's CPU: the picture speaks the voice. True with s{i}.talk.mp4."""
+    if not offline_kit():
+        return False
+    ok = run(["python3", TALK_OFFLINE, MODELS, f"s{i}.jpg", f"s{i}.mp3", f"s{i}.talk.mp4"], 3600)
+    p = probe(f"s{i}.talk.mp4")
+    return bool(ok and p and p[1] and p[0] > 0.5)
+
+
 def space_base(space=None):
     # owner/name -> owner-name.hf.space
     return "https://" + re.sub(r"[^a-z0-9-]", "-", (space or SPACE).lower().replace("/", "-")) + ".hf.space"
 
 
 def gpu_available():
-    if not HF_TOKEN or not SPACE:
-        return False
-    st = load("gpu.json", {})
-    return time.time() >= st.get("quota_until", 0)
+    return bool(SPACE) and live_token() is not None
 
 
 def mark_quota():
     save("gpu.json", {"quota_until": time.time() + QUOTA_COOLDOWN})
 
 
-def get_motion(i, s):
+def get_motion(i, s, token):
     """Image-to-video on the Hugging Face Space. Returns True with s{i}.raw.mp4 on success."""
     base = space_base()
-    auth = ["-H", f"Authorization: Bearer {HF_TOKEN}"]
+    auth = ["-H", f"Authorization: Bearer {token}"]
     up = out(["curl", "-s", "--max-time", "120"] + auth + ["-F", f"files=@s{i}.jpg", f"{base}/gradio_api/upload"], 150)
     try:
         remote = json.loads(up)[0]
@@ -268,6 +403,7 @@ def get_motion(i, s):
     try:
         event_id = json.loads(started)["event_id"]
     except Exception:
+        check_auth(started)
         raise RuntimeError(f"submit failed: {started[:200]}")
     say(f"Shot {i + 1}: waiting for free GPU…")
     stream = out(["curl", "-sN", "--max-time", "1500"] + auth +
@@ -295,20 +431,27 @@ def get_motion(i, s):
 
 
 def talk_available():
-    if not (TALK and HF_TOKEN and TALK_SPACE):
-        return False
-    return time.time() >= load("talk.json", {}).get("quota_until", 0)
+    return bool(TALK and TALK_SPACE) and live_token() is not None
 
 
 def talk_endpoint(base, auth):
     """The Space's endpoint that takes a picture and a voice (found once from its API description, then remembered)."""
     cached = load("talk_api.json", {})
     if cached.get("space") == TALK_SPACE and cached.get("name"):
-        return cached["name"], cached["params"]
-    raw = out(["curl", "-s", "--max-time", "60"] + auth + [f"{base}/gradio_api/info"], 90)
-    try:
-        info = json.loads(raw)
-    except Exception:
+        return cached["name"], cached["params"], cached.get("prefix", "/gradio_api")
+    info, prefix, raw = None, "", ""
+    # Gradio 5+ answers under /gradio_api, Gradio 4 at the root.
+    for prefix in ("/gradio_api", ""):
+        raw = out(["curl", "-s", "--max-time", "60"] + auth + [f"{base}{prefix}/info"], 90)
+        try:
+            info = json.loads(raw)
+            if "named_endpoints" in info:
+                break
+        except Exception:
+            pass
+        info = None
+    if info is None:
+        check_auth(raw)
         raise RuntimeError(f"no API description: {raw[:200]}")
     best = None
     for name, ep in (info.get("named_endpoints") or {}).items():
@@ -320,17 +463,19 @@ def talk_endpoint(base, auth):
                 best = (score, name, params)
     if not best:
         raise RuntimeError("this Space has no picture + voice endpoint")
-    save("talk_api.json", {"space": TALK_SPACE, "name": best[1], "params": best[2]})
-    return best[1], best[2]
+    save("talk_api.json", {"space": TALK_SPACE, "name": best[1], "params": best[2], "prefix": prefix})
+    return best[1], best[2], prefix
 
 
-def get_talk(i, s):
-    """The shot's character speaks its line: s{i}.talk.mp4 (lip-synced to s{i}.mp3). Raises Quota/RuntimeError."""
+def get_talk(i, s, token):
+    """The shot's character speaks its line: s{i}.talk.mp4 (lip-synced to s{i}.mp3). Raises Quota/BadToken/RuntimeError."""
     base = space_base(TALK_SPACE)
-    auth = ["-H", f"Authorization: Bearer {HF_TOKEN}"]
-    name, params = talk_endpoint(base, auth)
+    auth = ["-H", f"Authorization: Bearer {token}"] if token else []
+    name, params, prefix = talk_endpoint(base, auth)
+    # The voice as plain WAV: every talking model reads that.
+    run(["ffmpeg", "-y", "-i", f"s{i}.mp3", "-ar", "16000", "-ac", "1", f"s{i}.talk.wav"], 60)
     up = out(["curl", "-s", "--max-time", "180"] + auth +
-             ["-F", f"files=@s{i}.jpg", "-F", f"files=@s{i}.mp3", f"{base}/gradio_api/upload"], 200)
+             ["-F", f"files=@s{i}.jpg", "-F", f"files=@s{i}.talk.wav", f"{base}{prefix}/upload"], 200)
     try:
         img_remote, audio_remote = json.loads(up)[:2]
     except Exception:
@@ -354,12 +499,13 @@ def get_talk(i, s):
     api = name.lstrip("/")
     started = out(["curl", "-s", "--max-time", "60", "-X", "POST"] + auth +
                   ["-H", "Content-Type: application/json", "-d", "@talk_payload.json",
-                   f"{base}/gradio_api/call/{api}"], 90)
+                   f"{base}{prefix}/call/{api}"], 90)
     try:
         event_id = json.loads(started)["event_id"]
     except Exception:
+        check_auth(started)
         raise RuntimeError(f"submit failed: {started[:200]}")
-    stream = out(["curl", "-sN", "--max-time", "1500"] + auth + [f"{base}/gradio_api/call/{api}/{event_id}"], 1600)
+    stream = out(["curl", "-sN", "--max-time", "1500"] + auth + [f"{base}{prefix}/call/{api}/{event_id}"], 1600)
     event, result = None, None
     for line in stream.splitlines():
         if line.startswith("event:"):
@@ -379,7 +525,7 @@ def get_talk(i, s):
                 return find_video(x["video"])
             p = x.get("url") or x.get("path") or ""
             if re.search(r"\.(mp4|webm|mov)(\?|$)", p):
-                return x.get("url") or f"{base}/gradio_api/file={x.get('path')}"
+                return x.get("url") or f"{base}{prefix}/file={x.get('path')}"
             for v in x.values():
                 r = find_video(v)
                 if r:
@@ -458,7 +604,7 @@ def main():
     state = load("state.json", {})
     n = len(SHOTS)
     say(f"Production: {PROJECT.get('title', 'Untitled')} — {n} shots, {len(CHARS)} characters")
-    if MODE == "motion" and not (HF_TOKEN and SPACE):
+    if MODE == "motion" and not (TOKENS and SPACE):
         say("Add a Hugging Face token first to get real motion.")
 
     i = -1
@@ -498,22 +644,33 @@ def main():
 
         # The character in the picture speaks the line (lip-sync), when a talking Space is set up.
         sp = s.get("speaker", "")
-        if (MODE != "motion" and talk_available() and (s.get("line") or "").strip() and sp in CHARS
+        if (MODE != "motion" and TALK and (s.get("line") or "").strip() and sp in CHARS
                 and sp in (s.get("characters") or []) and (probe(f"s{i}.mp3") or (0,))[0] > 0.3):
             talked = False
-            for attempt in range(2):
+            who = CHARS[sp].get("name", "character")
+            # 1) The talking Space, with the first token that still has free GPU time (the next one when it runs out).
+            fails = 0
+            while not talked and fails < 2 and talk_available():
+                tok = live_token()
                 try:
-                    say(f"Shot {i + 1}/{n}: {CHARS[sp].get('name', 'character')} speaking (lip-sync)")
-                    talked = get_talk(i, s)
-                    break
+                    say(f"Shot {i + 1}/{n}: {who} speaking (lip-sync, Hugging Face)")
+                    talked = get_talk(i, s, tok)
                 except Quota as e:
-                    log(f"shot {i}: talking quota used up: {e}")
-                    save("talk.json", {"quota_until": time.time() + QUOTA_COOLDOWN})
-                    say("Free GPU quota for talking used up for now — remaining lines are spoken over the picture.")
-                    break
+                    log(f"shot {i}: a token's free GPU time is used up: {e}")
+                    rest_token(tok)
+                    say("One Hugging Face token's free time is used up — trying the next." if live_token()
+                        else "All Hugging Face tokens are used up for now — talking continues offline on the phone.")
+                except BadToken as e:
+                    log(f"shot {i}: a token was refused (expired?): {e}")
+                    rest_token(tok, 7 * 24 * 3600)
                 except Exception as e:
                     log(f"shot {i}: talking failed: {e}")
-                    backoff(attempt + 1)
+                    fails += 1
+                    backoff(fails)
+            # 2) No token left (or the Space failed): offline on the phone.
+            if not talked:
+                say(f"Shot {i + 1}/{n}: {who} speaking (lip-sync on the phone)")
+                talked = offline_talk(i)
             if talked:
                 say(f"Shot {i + 1}/{n}: editing")
                 if build_clip(i, s, False, src=f"s{i}.talk.mp4") and (probe(f"s{i}.mp4") or (0, 0))[1]:
@@ -522,21 +679,25 @@ def main():
                     continue
 
         motion = False
-        if gpu_available():
-            for attempt in range(MAX_MOTION_TRIES):
-                try:
-                    say(f"Shot {i + 1}/{n}: real motion (Hugging Face)")
-                    motion = get_motion(i, s)
-                    break
-                except Quota as e:
-                    log(f"shot {i}: free GPU quota used up: {e}")
-                    mark_quota()
-                    say("Free GPU quota used up for now — remaining shots use camera moves. "
+        fails = 0
+        while not motion and fails < MAX_MOTION_TRIES and gpu_available():
+            tok = live_token()
+            try:
+                say(f"Shot {i + 1}/{n}: real motion (Hugging Face)")
+                motion = get_motion(i, s, tok)
+            except Quota as e:
+                log(f"shot {i}: a token's free GPU time is used up: {e}")
+                rest_token(tok)
+                if not live_token():
+                    say("Free GPU time used up on every token for now — remaining shots use camera moves. "
                         "Tap Add motion later to upgrade them.")
-                    break
-                except Exception as e:
-                    log(f"shot {i}: motion failed: {e}")
-                    backoff(attempt + 1)
+            except BadToken as e:
+                log(f"shot {i}: a token was refused (expired?): {e}")
+                rest_token(tok, 7 * 24 * 3600)
+            except Exception as e:
+                log(f"shot {i}: motion failed: {e}")
+                fails += 1
+                backoff(fails)
 
         say(f"Shot {i + 1}/{n}: editing")
         if not build_clip(i, s, motion) and motion:

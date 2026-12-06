@@ -164,6 +164,17 @@ object Perchance {
             if (m.type !== 'generate') return;
             var b = box(), g = button();
             if (!b || !g) { post({type:'nogen'}); return; }
+            // A wide (landscape) picture when the page offers one: films are 16:9.
+            var sels = document.querySelectorAll('select');
+            for (var si = 0; si < sels.length; si++) {
+              for (var oi = 0; oi < sels[si].options.length; oi++) {
+                if (/landscape|16:9/i.test(sels[si].options[oi].text)) {
+                  sels[si].value = sels[si].options[oi].value;
+                  sels[si].dispatchEvent(new Event('change', {bubbles:true}));
+                  break;
+                }
+              }
+            }
             b.focus();
             var set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
             set.call(b, m.prompt);

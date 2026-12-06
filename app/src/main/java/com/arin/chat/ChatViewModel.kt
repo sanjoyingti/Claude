@@ -1643,32 +1643,55 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * Makes each shot's picture on perchance.org (its hidden page, in the background) before the renderer starts; a shot
      * Perchance can't do is left to the renderer's own free source. The owner is asked only for Perchance's human check.
      */
-    private suspend fun perchancePictures(app: Application) {
-        if (moviePictures != "perchance") return
-        if (!com.arin.movie.Perchance.supported()) { movieLogLine("Perchance: this phone's WebView can't run it — using the free picture source."); return }
-        val bible = withContext(Dispatchers.IO) { com.arin.movie.MovieMaker.loadProject(app) } ?: return
-        var failedInARow = 0
+    private suspend fun perchancePictures(app: Application): Boolean {
+        if (moviePictures != "perchance") return false
+        if (!com.arin.movie.Perchance.supported()) { movieLogLine("Perchance: this phone's WebView can't run it — using the free picture source."); return false }
+        val bible = withContext(Dispatchers.IO) { com.arin.movie.MovieMaker.loadProject(app) } ?: return false
+        // Every picture comes from Perchance (owner's rule, 2026-12-06): shots it missed are tried again, up to 3 rounds.
         try {
-            for ((i, s) in bible.shots.withIndex()) {
-                if (perchanceStop) break
-                val f = com.arin.movie.MovieMaker.stillFile(app, i)
-                if (f.isFile && f.length() >= 15_000) continue
-                movieStatus("Pictures from Perchance: shot ${i + 1}/${bible.shots.size}", i * 0.3f / bible.shots.size)
-                val jpg = com.arin.movie.Perchance.picture(app, com.arin.movie.MovieMaker.shotPrompt(bible, s))
-                if (jpg != null && jpg.size >= 15_000) {
-                    withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); f.writeBytes(jpg) }
-                    failedInARow = 0
-                } else {
-                    movieLogLine("Perchance gave no picture for shot ${i + 1} — the free picture source will make it.")
-                    if (++failedInARow >= 2) { movieLogLine("Perchance isn't answering — the rest of the pictures come from the free picture source."); break }
+            for (round in 1..3) {
+                val missing = bible.shots.indices.filter { i ->
+                    com.arin.movie.MovieMaker.stillFile(app, i).let { !(it.isFile && it.length() >= 15_000) }
+                }
+                if (missing.isEmpty() || perchanceStop) break
+                if (round > 1) movieLogLine("Perchance: trying ${missing.size} missed picture(s) again (round $round of 3).")
+                for ((k, i) in missing.withIndex()) {
+                    if (perchanceStop) break
+                    val f = com.arin.movie.MovieMaker.stillFile(app, i)
+                    movieStatus("Pictures from Perchance: shot ${i + 1}/${bible.shots.size}" + if (round > 1) " (again)" else "",
+                        (bible.shots.size - missing.size + k) * 0.3f / bible.shots.size)
+                    val jpg = com.arin.movie.Perchance.picture(app, com.arin.movie.MovieMaker.shotPrompt(bible, bible.shots[i]))
+                    if (jpg != null && jpg.size >= 15_000) withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); f.writeBytes(jpg) }
+                    else movieLogLine("Perchance gave no picture for shot ${i + 1}.")
                 }
             }
         } finally {
             com.arin.movie.Perchance.close()
         }
+        return true
     }
 
     fun updateMovieHfToken(v: String) { movieHfToken = v; settings.movieHfToken = v }
+
+    /**
+     * More Hugging Face tokens (owner's request, 2026-12-06): when one's free GPU time is used up or it has expired, the
+     * next one is used; when all are used up, talking and voices go offline on the phone.
+     */
+    val movieExtraTokens = androidx.compose.runtime.mutableStateListOf<String>().apply {
+        addAll(getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE)
+            .getString("hf_tokens", "").orEmpty().split('\n').filter { it.isNotBlank() })
+    }
+
+    private fun saveExtraTokens() =
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).edit()
+            .putString("hf_tokens", movieExtraTokens.joinToString("\n") { it.trim() }).apply()
+
+    fun addMovieToken() { movieExtraTokens += ""; saveExtraTokens() }
+    fun setMovieToken(i: Int, v: String) { if (i in movieExtraTokens.indices) { movieExtraTokens[i] = v; saveExtraTokens() } }
+    fun removeMovieToken(i: Int) { if (i in movieExtraTokens.indices) { movieExtraTokens.removeAt(i); saveExtraTokens() } }
+
+    /** Every token, in the order they're used. */
+    private fun movieTokens(): List<String> = (listOf(movieHfToken) + movieExtraTokens).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     fun updateMovieSpace(v: String) { movieSpace = v; settings.movieSpace = v }
     fun updateMovieSubtitles(v: Boolean) { movieSubtitles = v; settings.movieSubtitles = v }
 
@@ -1828,7 +1851,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Re-render only the camera-move shots with real motion, using the free GPU quota left today. */
     fun addMotionToMovie() {
-        if (movieHfToken.isBlank()) { movieFail("Add your free Hugging Face token under Real motion first."); return }
+        if (movieTokens().isEmpty()) { movieFail("Add your free Hugging Face token under Real motion first."); return }
         runMovieJob(motion = true)
     }
 
@@ -1869,9 +1892,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         moviePhase = MoviePhase.Filming
         movieStatus("Filming: starting", 0f)
         perchanceStop = false
-        perchancePictures(app)
+        val perchanceOnly = perchancePictures(app)
         if (perchanceStop) return false
-        if (!com.arin.movie.MovieMaker.startRender(app, movieHfToken, movieSpace, movieSubtitles, motion, movieTalk, movieTalkSpace)) {
+        if (!com.arin.movie.MovieMaker.startRender(app, movieTokens().joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
+                movieTalkSpace, pictures = if (perchanceOnly) "perchance" else "any")) {
             movieFail("Couldn't start rendering.")
             return false
         }

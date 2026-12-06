@@ -242,7 +242,8 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 Column(Modifier.weight(1f)) {
                     Text("Real motion & subtitles", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        if (vm.movieHfToken.isBlank()) "Off — pictures with camera moves" else "On — free Hugging Face GPU",
+                        if (vm.movieHfToken.isBlank() && vm.movieExtraTokens.none { it.isNotBlank() }) "Off — camera moves; characters talk offline on the phone"
+                        else "On — free Hugging Face GPU (${(listOf(vm.movieHfToken) + vm.movieExtraTokens).count { it.isNotBlank() }} token(s)), then offline",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -267,6 +268,28 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                     visualTransformation = PasswordVisualTransformation(),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth(),
+                )
+                // More tokens: used one after another as each one's free time runs out; then offline on the phone.
+                vm.movieExtraTokens.forEachIndexed { i, t ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = t,
+                            onValueChange = { vm.setMovieToken(i, it) },
+                            label = { Text("Hugging Face token ${i + 2}") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = fieldColors,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { vm.removeMovieToken(i) }) { Text("Remove") }
+                    }
+                }
+                TextButton(onClick = { vm.addMovieToken() }) { Text("+ Add another token") }
+                Text(
+                    "When a token's free time is used up (or it expired), the next one is used. When all are used up, characters " +
+                        "still talk — offline on the phone (slower), with offline voices.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
                 )
                 TextButton(onClick = { uri.openUri("https://huggingface.co/settings/tokens") }) { Text("Get a free token (Read access is enough)") }
                 OutlinedTextField(
@@ -296,8 +319,8 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "A Hugging Face Space that makes a picture speak from a voice (SadTalker, Hallo, EchoMimic…). Uses the " +
-                        "token above. Without it, lines are spoken over the picture.",
+                    "A Hugging Face Space that makes a picture speak from a voice (SadTalker, Hallo, EchoMimic…), using the " +
+                        "tokens above. Without a token, or when all are used up, the phone does it offline.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )

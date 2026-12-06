@@ -287,7 +287,8 @@ object MovieMaker {
         if (looks.isNotEmpty()) parts += "Characters (keep exactly): " + looks.joinToString("; ")
         if (s.location.isNotBlank()) parts += "Location: " + s.location
         if (b.style.isNotBlank()) parts += "Look: " + b.style
-        parts += "photorealistic live-action film still, real human actors, natural skin texture, cinematic lighting"
+        parts += "photorealistic live-action film still, real human actors, natural skin texture, cinematic lighting, " +
+            "wide 16:9 landscape frame"
         return parts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(". ")
     }
 
@@ -335,17 +336,20 @@ object MovieMaker {
      * The HF token is passed in the environment, never written to disk.
      */
     /** The default talking (lip-sync) Space: picture + voice -> the character speaking. Changeable in Movie Maker. */
-    const val DEFAULT_TALK_SPACE = "vinthony/SadTalker"
+    const val DEFAULT_TALK_SPACE = "Madras1/sadtalker-api"
 
     suspend fun startRender(context: Context, hfToken: String, space: String, subtitles: Boolean, motion: Boolean,
-                            talk: Boolean = false, talkSpace: String = ""): Boolean {
+                            talk: Boolean = false, talkSpace: String = "", pictures: String = ""): Boolean {
         val d = dir(context)
         if (!File(d, "project.json").exists()) return false
         context.assets.open("movie-render.py").use { input -> File(d, "render.py").outputStream().use { input.copyTo(it) } }
+        // Talking offline on the phone (Wav2Lip), used when no Hugging Face token has free time left.
+        context.assets.open("movie-talk-offline.py").use { input -> File(d, "talk_offline.py").outputStream().use { input.copyTo(it) } }
         val env = "ARIN_HF_TOKEN=\"$(echo '${b64(hfToken)}' | base64 -d)\" " +
             "ARIN_SPACE=\"$(echo '${b64(space)}' | base64 -d)\" " +
             "ARIN_SUBS=${if (subtitles) 1 else 0} ARIN_MODE=${if (motion) "motion" else "render"} " +
-            "ARIN_TALK=${if (talk) 1 else 0} ARIN_TALK_SPACE=\"$(echo '${b64(talkSpace)}' | base64 -d)\""
+            "ARIN_TALK=${if (talk) 1 else 0} ARIN_TALK_SPACE=\"$(echo '${b64(talkSpace)}' | base64 -d)\" " +
+            "ARIN_PICTURES=${if (pictures == "perchance") "perchance" else "any"}"
         val r = Shell.run(
             context,
             "cd $DIR && pkill -f 'movie/[r]ender.py' 2>/dev/null; rm -f progress; " +
