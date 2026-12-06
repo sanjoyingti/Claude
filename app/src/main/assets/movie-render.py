@@ -633,12 +633,30 @@ def build_clip(i, s, motion, src=None):
 
 # ---------- Kaggle: the moving (and speaking) shots on free GPUs ----------
 
-def kaggle(args, timeout=600):
+def kaggle_env():
     # A new Kaggle API token, or an older username + 32-character key: both work.
     if re.fullmatch(r"[0-9a-f]{32}", KAGGLE_KEY):
-        env = dict(os.environ, KAGGLE_USERNAME=KAGGLE_USER, KAGGLE_KEY=KAGGLE_KEY)
-    else:
-        env = dict(os.environ, KAGGLE_API_TOKEN=KAGGLE_KEY)
+        return dict(os.environ, KAGGLE_USERNAME=KAGGLE_USER, KAGGLE_KEY=KAGGLE_KEY)
+    return dict(os.environ, KAGGLE_API_TOKEN=KAGGLE_KEY)
+
+
+def kaggle_whoami():
+    """The account's real Kaggle username (from its token): the name typed in Arin may be the display name."""
+    code = ("from kaggle.api.kaggle_api_extended import KaggleApi\n"
+            "a = KaggleApi(); a.authenticate(); print('USER=' + str(a.get_config_value('username')))")
+    try:
+        r = subprocess.run(["python3", "-c", code], capture_output=True, text=True, timeout=120, env=kaggle_env())
+        m = re.search(r"USER=(\S+)", r.stdout)
+        if m and m.group(1) not in ("None", ""):
+            return m.group(1)
+        log("kaggle whoami: " + (r.stdout + r.stderr)[-300:].replace("\n", " | "))
+    except Exception as e:
+        log(f"kaggle whoami failed: {e}")
+    return None
+
+
+def kaggle(args, timeout=600):
+    env = kaggle_env()
     try:
         r = subprocess.run(["python3", "-m", "kaggle"] + args, capture_output=True, text=True, timeout=timeout, env=env)
         log("kaggle " + " ".join(args[:2]) + ": " + (r.stdout + r.stderr)[-400:].replace("\n", " | "))
@@ -649,12 +667,13 @@ def kaggle(args, timeout=600):
 
 
 def kaggle_ready():
-    ok, _ = kaggle(["--version"], 120)
+    # Installed? (asked of pip: the kaggle command itself wants a working sign-in even for --version)
+    ok = run(["python3", "-m", "pip", "show", "-q", "kaggle"], 120)
     if not ok:
         if not run(["python3", "-m", "pip", "--version"], 60):
             run(["sh", "-c", "apt-get update >/dev/null 2>&1; apt-get install -y python3-pip >/dev/null 2>&1"], 1800)
         run(["python3", "-m", "pip", "install", "--break-system-packages", "-q", "kaggle"], 1200)
-        ok, _ = kaggle(["--version"], 120)
+        ok = run(["python3", "-m", "pip", "show", "-q", "kaggle"], 120)
     return ok
 
 
@@ -671,7 +690,14 @@ def kaggle_pass(state):
         if time.time() < rested.get(user, 0):
             continue
         KAGGLE_USER, KAGGLE_KEY = user, key
-        result = kaggle_run(state)
+        real = kaggle_whoami()
+        if real is None:
+            result = "auth"
+        else:
+            if real != user:
+                log(f"kaggle: '{user}' is the account {real}")
+            KAGGLE_USER = real
+            result = kaggle_run(state)
         if result in ("quota", "auth"):
             rested[user] = time.time() + (7 * 24 * 3600 if result == "auth" else 24 * 3600)
             save("kaggle_accounts.json", rested)

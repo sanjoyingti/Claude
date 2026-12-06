@@ -1763,6 +1763,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         movieKaggleAccounts.removeAll { it.first == user }
         movieKaggleAccounts += user to key
         saveKaggleAccounts()
+        checkConnections() // also corrects the username to the account's real one
     }
 
     fun removeKaggleAccount(user: String) { movieKaggleAccounts.removeAll { it.first == user }; saveKaggleAccounts(); connection.remove("kaggle:$user") }
@@ -1789,6 +1790,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) { connection["hf:$t"] = r }
             }
             for ((u, k) in accounts) {
+                // A new-style token knows its account: the real username replaces the name typed (it may be the display name).
+                if (!Regex("[0-9a-f]{32}").matches(k)) {
+                    val r = runCatching {
+                        val req = okhttp3.Request.Builder().url("https://api.kaggle.com/v1/security.OAuthService/IntrospectToken")
+                            .post(org.json.JSONObject().put("token", k).toString().toRequestBody("application/json".toMediaType())).build()
+                        http.newCall(req).execute().use { res ->
+                            val j = runCatching { org.json.JSONObject(res.body?.string().orEmpty()) }.getOrNull()
+                            val real = j?.optString("username").orEmpty()
+                            if (res.isSuccessful && j?.optBoolean("active") == true && real.isNotBlank()) {
+                                if (real != u) withContext(Dispatchers.Main) {
+                                    val at = movieKaggleAccounts.indexOfFirst { it.first == u }
+                                    if (at >= 0) { movieKaggleAccounts[at] = real to k; saveKaggleAccounts() }
+                                    connection.remove("kaggle:$u")
+                                }
+                                real to "✓ connected (Kaggle username: $real)"
+                            } else u to "✗ not working (the token was refused — expired or wrong)"
+                        }
+                    }.getOrElse { u to "✗ couldn't reach Kaggle (${it.message?.take(60)})" }
+                    withContext(Dispatchers.Main) { connection["kaggle:${r.first}"] = r.second }
+                    continue
+                }
                 val r = runCatching {
                     val body = """{"group":"PROFILE","kernelType":"all","language":"all","outputType":"all","page":1,"pageSize":1}"""
                         .toRequestBody("application/json".toMediaType())
@@ -2044,6 +2066,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         while (System.currentTimeMillis() < deadline) {
             val (state, lines) = com.arin.movie.MovieMaker.status(app)
             movieProgress = lines.takeLast(2).joinToString("\n")
+            // Kaggle's steps stay in the log (the progress box shows only the last two lines).
+            lines.filter { it.startsWith("Kaggle") }.forEach { if (it !in movieLog) movieLogLine(it) }
             val shot = lines.lastOrNull { it.startsWith("Shot ") }?.substringBefore(":")
             movieStatus("Filming: " + (shot?.lowercase() ?: lines.lastOrNull().orEmpty()), renderFraction(lines))
             when (state) {
