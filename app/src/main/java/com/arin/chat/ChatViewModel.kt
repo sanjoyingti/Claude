@@ -1608,6 +1608,66 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var movieSubtitles by mutableStateOf(settings.movieSubtitles)
         private set
 
+    /** Where Movie Maker's pictures come from: "perchance" (perchance.org, owner's request 2026-12-06) or "pollinations". */
+    var moviePictures by mutableStateOf(
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).getString("pictures", "perchance") ?: "perchance")
+        private set
+
+    fun updateMoviePictures(v: String) {
+        moviePictures = v
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).edit().putString("pictures", v).apply()
+    }
+
+    @Volatile private var perchanceStop = false
+
+    /** Characters speak their lines on screen (lip-sync on a free Hugging Face Space; needs the token). */
+    var movieTalk by mutableStateOf(
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).getBoolean("talk", true))
+        private set
+    var movieTalkSpace by mutableStateOf(
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE)
+            .getString("talk_space", com.arin.movie.MovieMaker.DEFAULT_TALK_SPACE) ?: com.arin.movie.MovieMaker.DEFAULT_TALK_SPACE)
+        private set
+
+    fun updateMovieTalk(on: Boolean) {
+        movieTalk = on
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).edit().putBoolean("talk", on).apply()
+    }
+
+    fun updateMovieTalkSpace(v: String) {
+        movieTalkSpace = v
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).edit().putString("talk_space", v.trim()).apply()
+    }
+
+    /**
+     * Makes each shot's picture on perchance.org (its hidden page, in the background) before the renderer starts; a shot
+     * Perchance can't do is left to the renderer's own free source. The owner is asked only for Perchance's human check.
+     */
+    private suspend fun perchancePictures(app: Application) {
+        if (moviePictures != "perchance") return
+        if (!com.arin.movie.Perchance.supported()) { movieLogLine("Perchance: this phone's WebView can't run it — using the free picture source."); return }
+        val bible = withContext(Dispatchers.IO) { com.arin.movie.MovieMaker.loadProject(app) } ?: return
+        var failedInARow = 0
+        try {
+            for ((i, s) in bible.shots.withIndex()) {
+                if (perchanceStop) break
+                val f = com.arin.movie.MovieMaker.stillFile(app, i)
+                if (f.isFile && f.length() >= 15_000) continue
+                movieStatus("Pictures from Perchance: shot ${i + 1}/${bible.shots.size}", i * 0.3f / bible.shots.size)
+                val jpg = com.arin.movie.Perchance.picture(app, com.arin.movie.MovieMaker.shotPrompt(bible, s))
+                if (jpg != null && jpg.size >= 15_000) {
+                    withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); f.writeBytes(jpg) }
+                    failedInARow = 0
+                } else {
+                    movieLogLine("Perchance gave no picture for shot ${i + 1} — the free picture source will make it.")
+                    if (++failedInARow >= 2) { movieLogLine("Perchance isn't answering — the rest of the pictures come from the free picture source."); break }
+                }
+            }
+        } finally {
+            com.arin.movie.Perchance.close()
+        }
+    }
+
     fun updateMovieHfToken(v: String) { movieHfToken = v; settings.movieHfToken = v }
     fun updateMovieSpace(v: String) { movieSpace = v; settings.movieSpace = v }
     fun updateMovieSubtitles(v: Boolean) { movieSubtitles = v; settings.movieSubtitles = v }
@@ -1705,8 +1765,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var finished = false
             try {
                 if (!movieToolsReady(app)) return@launch
-                val parts = com.arin.movie.MovieMaker.splitScript(script)
-                val steps = parts.size + 1
+                var parts = com.arin.movie.MovieMaker.splitScript(script)
+                var steps = parts.size + 1
                 movieStatus("Planning: cast and look (step 1 of $steps)", 0f)
                 val castRaw = askDirector(com.arin.movie.MovieMaker.CAST, script)
                 val cast = com.arin.movie.MovieMaker.parseCast(castRaw)
@@ -1716,17 +1776,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 movieChat += MovieChatLine(false, "“${cast.title}” — ${cast.characters.joinToString { it.name }.ifBlank { "narrated" }}. " +
                     "Planning ${parts.size} part${if (parts.size == 1) "" else "s"}. Type here any time to steer.")
                 val castJson = com.arin.movie.MovieMaker.castJson(cast)
+                // A length asked for ("a 15 minute video"): the story is written as scenes first, then each scene is
+                // filmed shot by shot to its share of the length (owner's request, 2026-12-06).
+                val target = com.arin.movie.MovieMaker.requestedSeconds(script)
+                var sceneSecs: Int? = null
+                if (target != null && target > 90) {
+                    val count = (target / 60).coerceIn(2, 40)
+                    movieStatus("Planning: the story in $count scenes", 0.5f / steps)
+                    var scenes = com.arin.movie.MovieMaker.parseScenes(askDirector(com.arin.movie.MovieMaker.scenesPrompt(count, target), script))
+                    if (scenes.size < 2) scenes = com.arin.movie.MovieMaker.parseScenes(askDirector(com.arin.movie.MovieMaker.scenesPrompt(count, target), script))
+                    if (scenes.size >= 2) {
+                        parts = scenes
+                        steps = parts.size + 1
+                        sceneSecs = target / scenes.size
+                        movieLogLine("Story: ${scenes.size} scenes, about ${target / 60} min in all.")
+                    }
+                }
                 val shots = mutableListOf<com.arin.movie.MovieMaker.Shot>()
                 for ((k, part) in parts.withIndex()) {
                     movieStatus("Planning: writing shots — part ${k + 1} of ${parts.size}", (k + 1f) / steps)
                     val previous = shots.takeLast(2).joinToString(" / ") { it.action }
-                    var got = com.arin.movie.MovieMaker.parseShots(askDirector(com.arin.movie.MovieMaker.shotsPrompt(castJson, previous, movieNotes.toList()), part))
-                    if (got.isEmpty()) got = com.arin.movie.MovieMaker.parseShots(askDirector(com.arin.movie.MovieMaker.shotsPrompt(castJson, previous, movieNotes.toList()), part))
+                    val partText = sceneSecs?.let { part + "\n\n" + com.arin.movie.MovieMaker.sceneLengthNote(it) } ?: part
+                    var got = com.arin.movie.MovieMaker.parseShots(askDirector(com.arin.movie.MovieMaker.shotsPrompt(castJson, previous, movieNotes.toList()), partText))
+                    if (got.isEmpty()) got = com.arin.movie.MovieMaker.parseShots(askDirector(com.arin.movie.MovieMaker.shotsPrompt(castJson, previous, movieNotes.toList()), partText))
                     if (got.isEmpty()) { movieFail("${model} didn't return shots for part ${k + 1}. Tap Make movie to try again."); return@launch }
                     shots += got
                     movieLogLine("Part ${k + 1}: ${got.size} shots (${shots.size} so far)")
                 }
-                val bible = cast.copy(shots = shots.take(200))
+                val bible = cast.copy(shots = shots.take(if (sceneSecs != null) 500 else 200))
                 com.arin.movie.MovieMaker.saveNewProject(app, bible)
                 movieHasProject = true
                 movieLogLine("Plan ready: ${bible.characters.size} characters, ${bible.shots.size} shots.")
@@ -1757,6 +1834,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopMovie() {
         val app = getApplication<Application>()
+        perchanceStop = true
         ArinApp.scope.launch { com.arin.movie.MovieMaker.stop(app); refreshMovie() }
     }
 
@@ -1790,7 +1868,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         moviePartial = false
         moviePhase = MoviePhase.Filming
         movieStatus("Filming: starting", 0f)
-        if (!com.arin.movie.MovieMaker.startRender(app, movieHfToken, movieSpace, movieSubtitles, motion)) {
+        perchanceStop = false
+        perchancePictures(app)
+        if (perchanceStop) return false
+        if (!com.arin.movie.MovieMaker.startRender(app, movieHfToken, movieSpace, movieSubtitles, motion, movieTalk, movieTalkSpace)) {
             movieFail("Couldn't start rendering.")
             return false
         }
@@ -3402,11 +3483,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
         }
+        // "Make me a video of …" (owner's request, 2026-12-06): Movie Maker makes it from the description, in the
+        // background — pictures from Perchance, then put together into the video.
+        if (edit == null && files.isEmpty() && isVideoIdea(text)) {
+            messages += Message(fromUser = true, text = text.trim())
+            if (messages.size == 1 && !isReverseEngineeringChat()) title = makeTitle(text, files)
+            messages += Message(
+                fromUser = false,
+                text = if (movieBusy) "🎬 Movie Maker is already making a video. Wait for it to finish (or stop it in Movie Maker), then ask again."
+                else "🎬 Making your video in **Movie Maker**, in the background: the director plans the shots, " +
+                    "${if (moviePictures == "perchance") "Perchance draws each one" else "each shot is drawn"}, and they're put together into the video. " +
+                    "I'll only ask you if something needs you; a notification comes when it's ready.",
+            )
+            persist()
+            if (!movieBusy) { movieScript = text.trim(); makeMovie(text.trim()) }
+            return
+        }
         messages += Message(fromUser = true, text = text.trim(), attachments = files)
         if (messages.size == 1 && !isReverseEngineeringChat()) title = makeTitle(text, files)
         persist()
         reply()
     }
+
+    /** "Make me a video of …": a video asked for (not an app). */
+    private fun isVideoIdea(text: String): Boolean =
+        Prompt.asksForNonApp(text) && Regex("""(?i)\b(make|create|generate|produce|render)\b[^.?!]{0,40}?\b(video|videos|clip|animation)\b""").containsMatchIn(text)
 
     /** Movie Maker should open (the chat handed it a script). AppShell switches screens. */
     var openMovie by mutableStateOf(false)
@@ -4605,7 +4706,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // (Launched separately: this block also runs after Stop, when this coroutine is cancelled.)
                 // It starts only when the person said so ("build", "make the APK", or "try again" after a build).
                 val saidAll = listOf(userSaid) + ran.filter { it.kind == "steer" }.map { it.command }
-                val buildAsked = if (failure == null && !stopped) Prompt.buildRequest(answer) else null
+                // A request for another kind of file (a .glb, a picture, a video…) never turns into an app build (owner's rule).
+                val buildAsked = if (failure == null && !stopped && !Prompt.asksForNonApp(userSaid)) Prompt.buildRequest(answer) else null
                 var buildNote = ""
                 if (buildAsked != null) {
                     val ordered = saidAll.any { Prompt.saysBuild(it, hasChatBuild) }
@@ -4636,6 +4738,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // Pictures and videos: found by searches, plus any the model linked in its text, plus ones it drew.
                 foundMedia += com.arin.media.MediaSearch.linked(answer).filter { l -> foundMedia.none { it.url == l.url } }
                 foundMedia += Prompt.drawings(answer).filter { d -> foundMedia.none { it.url == d.url } }
+                // Files the model made for the person (<save>): copied to Download/Arin.
+                val saving = if (failure == null) Prompt.saves(answer) else emptyList()
+                if (saving.isNotEmpty()) {
+                    buildNote += "\n\n📁 Saving to Download/Arin: " + saving.joinToString { it.substringAfterLast('/') }
+                    ArinApp.scope.launch(Dispatchers.IO) {
+                        val app = getApplication<Application>()
+                        val lines = saving.map { p -> FileDeliver.save(app, p).fold({ "Saved $it to Download/Arin" }, { "Couldn't save ${p.substringAfterLast('/')}: ${it.message}" }) }
+                        launch(Dispatchers.Main) { notice = lines.joinToString("\n") }
+                    }
+                }
                 val shown0 = com.arin.media.MediaSearch.withoutImages(Prompt.clean(answer)) + buildNote
                 // Every signed APK this task saved to Downloads is named in the reply (Install / Share below it).
                 val shown = shown0 + apkLines(run, shown0)

@@ -142,6 +142,21 @@ object Prompt {
         return ordersBuild(text) || (w.split(' ').size <= 6 && strictUpdate.matches(w))
     }
 
+    /** A file the model made for the person: <save>/root/files/model.glb</save> (Arin copies it to Download/Arin). */
+    private val saveTag = Regex("""<save>\s*([^<\n]{1,400}?)\s*</save>""")
+
+    /** The files a reply hands over with <save>. */
+    fun saves(reply: String): List<String> =
+        withCodeMasked(reply, { r -> saveTag.findAll(r).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.distinct().take(10).toList() }) { r, _ -> r }
+
+    /** The person asked for a file that isn't an Android app (a 3D model, picture, video, sound, document…). */
+    fun asksForNonApp(text: String): Boolean {
+        val t = text.lowercase()
+        if (Regex("""\b(apk|aab|android|app|apps|application)\b""").containsMatchIn(t)) return false
+        return Regex("""\b(3d model|3d models|3d file|glb|gltf|obj|fbx|stl|usdz|image|images|picture|pictures|photo|photos|png|jpe?g|""" +
+            """webp|svg|gif|video|videos|mp4|mov|webm|mkv|audio|mp3|wav|ogg|pdf|docx|xlsx|csv|pptx|ttf)\b""").containsMatchIn(t)
+    }
+
     private val drawTag = Regex("""<draw>\s*(.{3,6000}?)\s*(?:</draw>|$)""", RegexOption.DOT_MATCHES_ALL)
 
     /** Pictures the reply asks Arin to create (made by a free image service from the description). */
@@ -613,6 +628,14 @@ object Prompt {
         append(com.arin.selffix.TabIsolation.RULE).append('\n') // ARIN-PROTECTED: tab-isolation
         append(com.arin.selffix.AutoFix.RULE_GENERAL).append("\n\n") // ARIN-PROTECTED: research-first auto-fix rule for every model
 
+        // Owner's rule (2026-12-06): make what the person asked for, in the format they asked for — an APK only for an app.
+        append("FILES — MAKE WHAT WAS ASKED, IN THE FORMAT ASKED: only an Android app goes through <build> and the \"where should I ")
+        append("build it?\" question. When the person asks for any other kind of result — a 3D model (.glb, .gltf, .obj, .fbx, .stl), ")
+        append("a picture, a video, a GIF, a sound, a PDF or other document, a spreadsheet, a website, a script, a zip or any other ")
+        append("file — make exactly that, in the format they named (or the usual one for it): pictures with <draw>; everything else ")
+        append("in the terminal with the right tool (Python, arin-3d for 3D models, ffmpeg for video and sound…), saved under ")
+        append("/root/files. Then hand each file over with <save>/root/files/name.ext</save> — Arin copies it to the phone's ")
+        append("Download/Arin folder. For these, never send <build>, never ask where to build and never talk about an APK.\n\n")
         if (!need("build")) {
             append("Building apps: Arin can turn a conversation into an Android APK built on GitHub. Never build or send a <build> ")
             append("tag unless the person orders it; the full build rules are given when they talk about building.\n\n")
@@ -778,10 +801,10 @@ object Prompt {
             .replace(buildTag, "").replace(openTail("build"), "")
             .replace(updateTag, "").replace(openTail("update_arin"), "")
             .replace(recallTag, "").replace(Regex("""<recall>[^<]*$"""), "")
-            .replace(drawTag, "")
+            .replace(drawTag, "").replace(saveTag, "")
             .replace(imagesTag, "").replace(videosTag, "").replace(fetchTag, "").replace(downloadTag, "")
             .replace(Regex("""<(images|videos|fetch|download)\b[\s\S]*$"""), "")
-            .replace(Regex("""</?(run|tool|build|update_arin|images|videos|fetch|download|recall|draw|install|write|read|edit|old|new)(?![\w-])(?:[^<>"']|"[^"]*"|'[^']*')*>"""), "")
+            .replace(Regex("""</?(run|tool|build|update_arin|images|videos|fetch|download|recall|draw|save|install|write|read|edit|old|new)(?![\w-])(?:[^<>"']|"[^"]*"|'[^']*')*>"""), "")
             // Whole function-call blocks first (with their "<｜DSML｜" prefix), then any marker left on its own.
             .replace(invokeBlock, "").replace(invokeTag, "").replace(dsmlTag, "").replace(specialToken, "")
             .replace(dsmlOpen, "").replace(wireTail, "")

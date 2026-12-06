@@ -31,6 +31,10 @@ HF_TOKEN = os.environ.get("ARIN_HF_TOKEN", "").strip()
 SPACE = os.environ.get("ARIN_SPACE", "").strip()
 SPACE_API = os.environ.get("ARIN_SPACE_API", "generate_video").strip()
 SUBS = os.environ.get("ARIN_SUBS", "1") == "1"
+# Characters speak their lines: picture + voice -> lip-synced talking clip on a Hugging Face Space (owner's request,
+# 2026-12-06). Any Space with a picture + voice endpoint works; Arin finds the endpoint by itself.
+TALK = os.environ.get("ARIN_TALK", "1") == "1"
+TALK_SPACE = os.environ.get("ARIN_TALK_SPACE", "").strip()
 MODE = os.environ.get("ARIN_MODE", "render")   # render = finish/resume; motion = upgrade still shots
 
 W, H, FPS = 1280, 720, 25
@@ -227,9 +231,9 @@ class Quota(Exception):
     pass
 
 
-def space_base():
+def space_base(space=None):
     # owner/name -> owner-name.hf.space
-    return "https://" + re.sub(r"[^a-z0-9-]", "-", SPACE.lower().replace("/", "-")) + ".hf.space"
+    return "https://" + re.sub(r"[^a-z0-9-]", "-", (space or SPACE).lower().replace("/", "-")) + ".hf.space"
 
 
 def gpu_available():
@@ -290,6 +294,113 @@ def get_motion(i, s):
     return True
 
 
+def talk_available():
+    if not (TALK and HF_TOKEN and TALK_SPACE):
+        return False
+    return time.time() >= load("talk.json", {}).get("quota_until", 0)
+
+
+def talk_endpoint(base, auth):
+    """The Space's endpoint that takes a picture and a voice (found once from its API description, then remembered)."""
+    cached = load("talk_api.json", {})
+    if cached.get("space") == TALK_SPACE and cached.get("name"):
+        return cached["name"], cached["params"]
+    raw = out(["curl", "-s", "--max-time", "60"] + auth + [f"{base}/gradio_api/info"], 90)
+    try:
+        info = json.loads(raw)
+    except Exception:
+        raise RuntimeError(f"no API description: {raw[:200]}")
+    best = None
+    for name, ep in (info.get("named_endpoints") or {}).items():
+        params = ep.get("parameters") or []
+        comps = [(p.get("component") or "").lower() for p in params]
+        if "image" in comps and "audio" in comps:
+            score = 1 + (2 if re.search(r"generat|predict|infer|run|test|animat|talk|lip", name) else 0)
+            if best is None or score > best[0]:
+                best = (score, name, params)
+    if not best:
+        raise RuntimeError("this Space has no picture + voice endpoint")
+    save("talk_api.json", {"space": TALK_SPACE, "name": best[1], "params": best[2]})
+    return best[1], best[2]
+
+
+def get_talk(i, s):
+    """The shot's character speaks its line: s{i}.talk.mp4 (lip-synced to s{i}.mp3). Raises Quota/RuntimeError."""
+    base = space_base(TALK_SPACE)
+    auth = ["-H", f"Authorization: Bearer {HF_TOKEN}"]
+    name, params = talk_endpoint(base, auth)
+    up = out(["curl", "-s", "--max-time", "180"] + auth +
+             ["-F", f"files=@s{i}.jpg", "-F", f"files=@s{i}.mp3", f"{base}/gradio_api/upload"], 200)
+    try:
+        img_remote, audio_remote = json.loads(up)[:2]
+    except Exception:
+        raise RuntimeError(f"upload failed: {up[:200]}")
+    data = []
+    for p in params:
+        comp = (p.get("component") or "").lower()
+        kind = json.dumps(p.get("type") or {})
+        if comp == "image":
+            data.append({"path": img_remote, "meta": {"_type": "gradio.FileData"}})
+        elif comp == "audio":
+            data.append({"path": audio_remote, "meta": {"_type": "gradio.FileData"}})
+        elif '"full"' in kind:
+            data.append("full")    # the whole picture talks, not just a cropped face
+        elif p.get("parameter_has_default"):
+            data.append(p.get("parameter_default"))
+        else:
+            data.append(None)
+    with open("talk_payload.json", "w") as f:
+        json.dump({"data": data}, f)
+    api = name.lstrip("/")
+    started = out(["curl", "-s", "--max-time", "60", "-X", "POST"] + auth +
+                  ["-H", "Content-Type: application/json", "-d", "@talk_payload.json",
+                   f"{base}/gradio_api/call/{api}"], 90)
+    try:
+        event_id = json.loads(started)["event_id"]
+    except Exception:
+        raise RuntimeError(f"submit failed: {started[:200]}")
+    stream = out(["curl", "-sN", "--max-time", "1500"] + auth + [f"{base}/gradio_api/call/{api}/{event_id}"], 1600)
+    event, result = None, None
+    for line in stream.splitlines():
+        if line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:") and event in ("complete", "error"):
+            result = line[5:].strip()
+            break
+    if event != "complete":
+        msg = (result or stream[-300:] or "no response").lower()
+        if "quota" in msg or "exceeded" in msg or "gpu limit" in msg or "zerogpu" in msg:
+            raise Quota(msg[:200])
+        raise RuntimeError(f"space error: {msg[:200]}")
+
+    def find_video(x):
+        if isinstance(x, dict):
+            if isinstance(x.get("video"), dict):
+                return find_video(x["video"])
+            p = x.get("url") or x.get("path") or ""
+            if re.search(r"\.(mp4|webm|mov)(\?|$)", p):
+                return x.get("url") or f"{base}/gradio_api/file={x.get('path')}"
+            for v in x.values():
+                r = find_video(v)
+                if r:
+                    return r
+        if isinstance(x, list):
+            for v in x:
+                r = find_video(v)
+                if r:
+                    return r
+        return None
+
+    url = find_video(json.loads(result))
+    if not url:
+        raise RuntimeError("the Space gave no video")
+    run(["curl", "-sL", "--max-time", "300"] + auth + [url, "-o", f"s{i}.talk.mp4"], 320)
+    p = probe(f"s{i}.talk.mp4")
+    if not p or not p[1] or p[0] < 0.5:
+        raise RuntimeError("downloaded talking clip is not valid video")
+    return True
+
+
 # ---------- per-shot clip assembly ----------
 
 CAMERA_MOVES = {
@@ -314,18 +425,20 @@ def move_for(s):
     return "push"
 
 
-def build_clip(i, s, motion):
+def build_clip(i, s, motion, src=None):
     audio = probe(f"s{i}.mp3")
     dur = max(2.5, audio[0] + 0.4 if audio else float(s.get("seconds") or 4))
     clip = f"s{i}.mp4"
     common = ["-t", f"{dur:.2f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
               "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "44100", "-ac", "2", clip]
-    if motion:
-        raw = probe(f"s{i}.raw.mp4")[0]
-        slow = min(max(dur / raw, 1.0), 1.6)   # never stretch more than 1.6x (avoids mushy motion)
+    if motion or src:
+        clip_in = src or f"s{i}.raw.mp4"
+        raw = probe(clip_in)[0]
+        # A talking clip keeps its own speed (its lips match the voice); real motion may be slowed a little.
+        slow = 1.0 if src else min(max(dur / raw, 1.0), 1.6)   # never stretch more than 1.6x (avoids mushy motion)
         vf = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},"
               f"setpts={slow:.3f}*PTS,tpad=stop_mode=clone:stop_duration={dur:.2f},format=yuv420p[v]")
-        ok = run(["ffmpeg", "-y", "-i", f"s{i}.raw.mp4", "-i", f"s{i}.mp3", "-filter_complex", vf,
+        ok = run(["ffmpeg", "-y", "-i", clip_in, "-i", f"s{i}.mp3", "-filter_complex", vf,
                   "-map", "[v]", "-map", "1:a", "-af", "apad"] + common)
     else:
         frames = int(dur * FPS) + 1
@@ -363,14 +476,14 @@ def main():
         old_fp = open(fp_file).read().strip() if os.path.exists(fp_file) else None
         if old_fp != fp:
             if old_fp is not None:
-                for ext in ("jpg", "mp3", "mp4", "raw.mp4"):
+                for ext in ("jpg", "mp3", "mp4", "raw.mp4", "talk.mp4"):
                     if os.path.exists(f"s{i}.{ext}"):
                         os.remove(f"s{i}.{ext}")
                 state.pop(key, None)
             with open(fp_file, "w") as f:
                 f.write(fp)
         rec = state.get(key, {})
-        done = rec.get("status") in ("motion", "still") and (probe(f"s{i}.mp4") or (0, 0))[1]
+        done = rec.get("status") in ("motion", "still", "talk") and (probe(f"s{i}.mp4") or (0, 0))[1]
         if done and not (MODE == "motion" and rec["status"] == "still" and gpu_available()):
             continue
 
@@ -382,6 +495,31 @@ def main():
             continue
         say(f"Shot {i + 1}/{n}: voice")
         get_voice(i, s)
+
+        # The character in the picture speaks the line (lip-sync), when a talking Space is set up.
+        sp = s.get("speaker", "")
+        if (MODE != "motion" and talk_available() and (s.get("line") or "").strip() and sp in CHARS
+                and sp in (s.get("characters") or []) and (probe(f"s{i}.mp3") or (0,))[0] > 0.3):
+            talked = False
+            for attempt in range(2):
+                try:
+                    say(f"Shot {i + 1}/{n}: {CHARS[sp].get('name', 'character')} speaking (lip-sync)")
+                    talked = get_talk(i, s)
+                    break
+                except Quota as e:
+                    log(f"shot {i}: talking quota used up: {e}")
+                    save("talk.json", {"quota_until": time.time() + QUOTA_COOLDOWN})
+                    say("Free GPU quota for talking used up for now — remaining lines are spoken over the picture.")
+                    break
+                except Exception as e:
+                    log(f"shot {i}: talking failed: {e}")
+                    backoff(attempt + 1)
+            if talked:
+                say(f"Shot {i + 1}/{n}: editing")
+                if build_clip(i, s, False, src=f"s{i}.talk.mp4") and (probe(f"s{i}.mp4") or (0, 0))[1]:
+                    state[key] = {"status": "talk", "t": int(time.time())}
+                    save("state.json", state)
+                    continue
 
         motion = False
         if gpu_available():
@@ -415,7 +553,7 @@ def main():
     state = {k: v for k, v in state.items() if k.isdigit() and int(k) < n}
     # ---- assemble the film ----
     say("Final cut: assembling")
-    clips = [i for i in range(n) if state.get(str(i), {}).get("status") in ("motion", "still")]
+    clips = [i for i in range(n) if state.get(str(i), {}).get("status") in ("motion", "still", "talk")]
     if not clips:
         say("FAILED")
         return
@@ -459,10 +597,10 @@ def main():
         say("FAILED")
         return
     counts = {k: sum(1 for i in range(n) if state.get(str(i), {}).get("status") == k)
-              for k in ("motion", "still", "failed")}
+              for k in ("motion", "still", "talk", "failed")}
     missing = n - len(clips)
     save("summary.json", {"shots": n, "seconds": round(p[0], 1), "missing": missing, **counts})
-    say(f"{counts['motion']} shots with real motion, {counts['still']} with camera moves"
+    say(f"{counts['motion']} shots with real motion, {counts['talk']} with characters speaking, {counts['still']} with camera moves"
         + (f", {missing} missing" if missing else ""))
     say("DONE_PARTIAL" if missing else "DONE")
 

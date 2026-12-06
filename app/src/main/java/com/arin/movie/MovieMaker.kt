@@ -88,6 +88,39 @@ object MovieMaker {
         }
     }
 
+    /**
+     * The length the person asked for ("a 15 minute video", "25 min", "1 hour", "90 seconds"), in seconds, or null.
+     * Owner's request (2026-12-06): long videos are made scene by scene to that length.
+     */
+    fun requestedSeconds(text: String): Int? {
+        val m = Regex("""(?i)\b(\d{1,3}(?:\.\d)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b""").find(text) ?: return null
+        val n = m.groupValues[1].toDoubleOrNull() ?: return null
+        val unit = m.groupValues[2].lowercase()
+        val secs = when {
+            unit.startsWith("h") -> n * 3600
+            unit.startsWith("m") -> n * 60
+            else -> n
+        }.toInt()
+        return secs.takeIf { it in 10..3 * 3600 }
+    }
+
+    /** A long video from a short idea: the story split into [count] scenes first, then each scene into shots. */
+    fun scenesPrompt(count: Int, seconds: Int): String = """
+        You are the director of a live-action film made with AI tools. The user gives you an idea for a film of about
+        ${seconds / 60} minutes. Write its story as exactly $count scenes in order, one continuous story with a beginning,
+        middle and end, each scene about ${seconds / count} seconds long. Keep the same characters and places throughout.
+        Reply with ONLY a JSON array of $count strings, no prose, no code fences. Each string: one detailed scene —
+        where and when, who is there, what happens step by step, and the dialogue spoken (in quotes, with who says it).
+        Photorealistic live action only. No sexual content.
+    """.trimIndent()
+
+    /** The scenes of [scenesPrompt]'s reply. */
+    fun parseScenes(raw: String): List<String> = jsonArrayIn(raw).strings().map { it.trim() }.filter { it.length > 10 }
+
+    /** Tells the shot writer how long a scene runs, so the film comes out at the length asked for. */
+    fun sceneLengthNote(seconds: Int): String =
+        "This scene must last about $seconds seconds on screen: write about ${(seconds / 5).coerceIn(2, 40)} shots whose \"seconds\" add up to $seconds."
+
     /** Steering while filming: revise the shots that haven't been filmed yet. */
     fun revisePrompt(castJson: String, note: String): String = """
         You are the director of a short live-action film made with AI tools. The production is:
@@ -246,6 +279,21 @@ object MovieMaker {
         done + 2   // the next shot may already be in progress
     }.getOrDefault(0)
 
+    /** A shot's picture description — the same one the renderer sends to its own picture source. */
+    fun shotPrompt(b: Bible, s: Shot): String {
+        val chars = b.characters.associateBy { it.id }
+        val looks = s.characters.mapNotNull { chars[it] }.map { "${it.name}: ${it.look}" }
+        val parts = mutableListOf(s.shot, s.action)
+        if (looks.isNotEmpty()) parts += "Characters (keep exactly): " + looks.joinToString("; ")
+        if (s.location.isNotBlank()) parts += "Location: " + s.location
+        if (b.style.isNotBlank()) parts += "Look: " + b.style
+        parts += "photorealistic live-action film still, real human actors, natural skin texture, cinematic lighting"
+        return parts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(". ")
+    }
+
+    /** Where shot [i]'s picture goes (the renderer uses a good one that's already there). */
+    fun stillFile(context: Context, i: Int): File = File(dir(context), "s$i.jpg")
+
     fun hasProject(context: Context): Boolean = File(dir(context), "project.json").exists()
 
     fun projectTitle(context: Context): String? = runCatching {
@@ -286,13 +334,18 @@ object MovieMaker {
      * Launch (or resume) the renderer in the background. [motion] = only upgrade still shots to real motion.
      * The HF token is passed in the environment, never written to disk.
      */
-    suspend fun startRender(context: Context, hfToken: String, space: String, subtitles: Boolean, motion: Boolean): Boolean {
+    /** The default talking (lip-sync) Space: picture + voice -> the character speaking. Changeable in Movie Maker. */
+    const val DEFAULT_TALK_SPACE = "vinthony/SadTalker"
+
+    suspend fun startRender(context: Context, hfToken: String, space: String, subtitles: Boolean, motion: Boolean,
+                            talk: Boolean = false, talkSpace: String = ""): Boolean {
         val d = dir(context)
         if (!File(d, "project.json").exists()) return false
         context.assets.open("movie-render.py").use { input -> File(d, "render.py").outputStream().use { input.copyTo(it) } }
         val env = "ARIN_HF_TOKEN=\"$(echo '${b64(hfToken)}' | base64 -d)\" " +
             "ARIN_SPACE=\"$(echo '${b64(space)}' | base64 -d)\" " +
-            "ARIN_SUBS=${if (subtitles) 1 else 0} ARIN_MODE=${if (motion) "motion" else "render"}"
+            "ARIN_SUBS=${if (subtitles) 1 else 0} ARIN_MODE=${if (motion) "motion" else "render"} " +
+            "ARIN_TALK=${if (talk) 1 else 0} ARIN_TALK_SPACE=\"$(echo '${b64(talkSpace)}' | base64 -d)\""
         val r = Shell.run(
             context,
             "cd $DIR && pkill -f 'movie/[r]ender.py' 2>/dev/null; rm -f progress; " +

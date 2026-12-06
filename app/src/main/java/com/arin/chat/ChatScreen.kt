@@ -283,6 +283,27 @@ fun ChatScreen(
                 }
             },
             bottomBar = {
+              Column {
+                // A video being made (asked for in chat, made by Movie Maker in the background): its progress bar here.
+                if (vm.movieBusy) {
+                    androidx.compose.material3.Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable { onOpenMovieMaker() },
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("🎬 " + vm.movieStep.ifBlank { "Making your video…" }, style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1, modifier = Modifier.weight(1f))
+                                vm.movieFraction?.let { Text("${(it * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary) }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val f = vm.movieFraction
+                            if (f != null) androidx.compose.material3.LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().height(5.dp))
+                            else androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(5.dp))
+                        }
+                    }
+                }
                 Composer(
                     vm,
                     text = input,
@@ -296,6 +317,7 @@ fun ChatScreen(
                     onCamera = { openCamera() },
                     onCancelEdit = { vm.cancelEdit(); input = "" },
                 )
+              }
             },
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {

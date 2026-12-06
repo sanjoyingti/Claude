@@ -12,6 +12,8 @@ import com.arin.chat.ChatViewModel
 import com.arin.design.ArinTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
 
 class MainActivity : ComponentActivity() {
     private val chat: ChatViewModel by viewModels()
@@ -26,10 +28,14 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                     // web-ask: the main model's requests to Web AI sites run in hidden pages behind the app.
                     com.arin.webai.WebAskBackground()
+                    // Movie Maker's Perchance page (only while it makes pictures), behind the app like the Web AI pages.
+                    com.arin.movie.Perchance.Host()
                     androidx.compose.foundation.layout.Box(
-                        androidx.compose.ui.Modifier.fillMaxSize()
+                        // While Perchance needs the owner (its human check), Arin's screens step aside so the page shows.
+                        (if (com.arin.movie.Perchance.needsYou) androidx.compose.ui.Modifier.size(0.dp) else androidx.compose.ui.Modifier.fillMaxSize())
                             .background(androidx.compose.material3.MaterialTheme.colorScheme.background),
                     ) { AppShell(chat) }
+                    com.arin.movie.Perchance.NeedsYouBar()
                 }
             }
         }

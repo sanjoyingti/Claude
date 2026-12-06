@@ -249,6 +249,15 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 }
                 Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
             }
+            // Where the shots' pictures come from (owner's request, 2026-12-06: perchance.org).
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pictures from", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                androidx.compose.material3.FilterChip(selected = vm.moviePictures == "perchance", onClick = { vm.updateMoviePictures("perchance") },
+                    label = { Text("Perchance") })
+                androidx.compose.foundation.layout.Spacer(Modifier.padding(4.dp))
+                androidx.compose.material3.FilterChip(selected = vm.moviePictures == "pollinations", onClick = { vm.updateMoviePictures("pollinations") },
+                    label = { Text("Pollinations") })
+            }
             if (open) {
                 OutlinedTextField(
                     value = vm.movieHfToken,
@@ -270,6 +279,25 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 )
                 Text(
                     "Image-to-video Space (Wan 2.2). Change it if this one goes offline.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                // Characters speak their lines (owner's request, 2026-12-06): the picture + the voice → lip-synced clip.
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Characters speak (lip-sync)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = vm.movieTalk, onCheckedChange = { vm.updateMovieTalk(it) })
+                }
+                OutlinedTextField(
+                    value = vm.movieTalkSpace,
+                    onValueChange = { vm.updateMovieTalkSpace(it) },
+                    label = { Text("Talking Space") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "A Hugging Face Space that makes a picture speak from a voice (SadTalker, Hallo, EchoMimic…). Uses the " +
+                        "token above. Without it, lines are spoken over the picture.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
