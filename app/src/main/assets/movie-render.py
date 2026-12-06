@@ -674,8 +674,9 @@ def kaggle(args, timeout=600):
         if r.returncode != 0:
             # The first line that says what went wrong (not Kaggle's long sign-in help).
             lines = [l.strip() for l in text.splitlines() if l.strip()]
-            LAST_KAGGLE_ERROR = next((l for l in lines if re.search(r"error|denied|invalid|forbidden|quota|40\d|not found", l, re.I)),
-                                     lines[0] if lines else "")
+            # The last matching line: for a Python crash that's the error itself, not a line of its trace.
+            LAST_KAGGLE_ERROR = next((l for l in reversed(lines) if re.search(r"error|denied|invalid|forbidden|quota|40\d|not found", l, re.I)),
+                                     lines[-1] if lines else "")
         return r.returncode == 0, text
     except Exception as e:
         log(f"kaggle failed: {e}")
@@ -696,6 +697,9 @@ def kaggle_ready():
         run(["python3", "-m", "pip", "install", "--break-system-packages", "-q", "--upgrade", "kaggle"], 1200)
         v = kaggle_version()
         log(f"kaggle tool version: {v}")
+    # The kaggle tool needs "six" for uploads but doesn't always bring it (owner's log, 2026-12-06).
+    if v is not None and not run(["python3", "-c", "import six"], 60):
+        run(["python3", "-m", "pip", "install", "--break-system-packages", "-q", "six"], 600)
     return v is not None
 
 
@@ -783,7 +787,7 @@ def kaggle_run(state):
         low = msg.lower()
         if "401" in low or "unauthenticated" in low or "authentication required" in low or "unauthorized" in low:
             return "auth"
-        say("Kaggle: couldn't upload the shots (" + msg.strip()[-120:] + ") — the shots are made the other ways.")
+        say("Kaggle: couldn't upload the shots (" + (LAST_KAGGLE_ERROR or msg.strip()[-120:])[:160] + ") — the shots are made the other ways.")
         return "fail"
     for _ in range(60):   # the new files are processed before a notebook can read them
         ok, msg = kaggle(["datasets", "status", ds], 120)
