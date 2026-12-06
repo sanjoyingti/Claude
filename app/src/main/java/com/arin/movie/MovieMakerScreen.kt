@@ -250,6 +250,15 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 }
                 Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
             }
+            // The film's shape (owner's request, 2026-12-06): vertical for phone videos, or wide.
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Video shape", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                androidx.compose.material3.FilterChip(selected = vm.movieFormat == "9:16", onClick = { vm.updateMovieFormat("9:16") },
+                    label = { Text("Vertical 9:16") })
+                androidx.compose.foundation.layout.Spacer(Modifier.padding(4.dp))
+                androidx.compose.material3.FilterChip(selected = vm.movieFormat == "16:9", onClick = { vm.updateMovieFormat("16:9") },
+                    label = { Text("Wide 16:9") })
+            }
             // Where the shots' pictures come from (owner's request, 2026-12-06: perchance.org).
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Pictures from", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)

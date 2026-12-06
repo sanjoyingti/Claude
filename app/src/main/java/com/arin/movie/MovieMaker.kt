@@ -35,6 +35,8 @@ object MovieMaker {
         val line: String,
         val speaker: String,
         val seconds: Double,
+        /** Where each character stands in the frame: id -> "left" | "center" | "right". */
+        val positions: Map<String, String> = emptyMap(),
     )
     data class Bible(
         val title: String,
@@ -58,8 +60,9 @@ object MovieMaker {
         {"title": "...", "style": "one line: era, colour grade, lens look, mood (always photorealistic live action)",
          "narrator_voice": one of $VOICE_LIST,
          "characters": [{"id": "c1", "name": "...", "voice": one of $VOICE_LIST,
-           "look": "fixed visual description reused in every shot: adult age, ethnicity, face, hair, build, exact wardrobe"}]}
-        Every character is a realistic adult human actor, never cartoon or anime. No real people.
+           "look": "fixed visual description reused in every shot: age, ethnicity, face, hair, build, exact wardrobe"}]}
+        Every character is a realistic human of the age the story needs (babies, children, adults, elderly), never
+        cartoon or anime. No real people. No nudity or sexual content.
     """.trimIndent()
 
     /** Step 2 of planning, once per part of the script: the shots for that part only. */
@@ -76,9 +79,14 @@ object MovieMaker {
              "camera": "slow push in | pull out | pan left | pan right | tracking | crane up | handheld | static",
              "action": "what physically happens in frame, who faces whom, where things are",
              "location": "place and time of day", "speaker": "character id or narrator",
-             "line": "dialogue or voiceover spoken during this shot (may be empty)", "seconds": 3-6}
+             "line": "dialogue or voiceover spoken during this shot (may be empty)", "seconds": 3-6,
+             "positions": {"c1": "left", "c2": "right"}}
             Use many short shots. Keep screen direction and geography consistent with the previous shots.
-            Use only the character ids above. Photorealistic live action only. No sexual content.
+            Every character who is in the scene at that moment is listed in "characters" and is in the frame, with
+            "positions" saying where each one stands (left, center or right; keep the same sides through a scene).
+            When someone speaks, they are in the shot, their face clearly visible and turned toward the camera
+            (a medium shot or a close-up; with others present, a two-shot or group shot).
+            Use only the character ids above. Photorealistic live action only. No nudity or sexual content.
             """.trimIndent(),
         )
         if (previous.isNotBlank()) append("\n\nThe previous shots ended with: ").append(previous)
@@ -204,6 +212,7 @@ object MovieMaker {
             line = line,
             speaker = s.optString("speaker").ifBlank { "narrator" },
             seconds = s.optDouble("seconds", 4.0).takeIf { !it.isNaN() }?.coerceIn(2.0, 12.0) ?: 4.0,
+            positions = s.optJSONObject("positions")?.let { o -> o.keys().asSequence().associateWith { o.optString(it) } }.orEmpty(),
         )
     }
 
@@ -229,7 +238,7 @@ object MovieMaker {
 
     private fun Shot.toJson() = JSONObject().put("characters", JSONArray(characters)).put("shot", shot).put("camera", camera)
         .put("action", action).put("location", location).put("line", line)
-        .put("speaker", speaker).put("seconds", seconds)
+        .put("speaker", speaker).put("seconds", seconds).put("positions", JSONObject(positions))
 
     private fun Bible.toJson(): String = JSONObject().apply {
         put("title", title)
@@ -280,17 +289,28 @@ object MovieMaker {
     }.getOrDefault(0)
 
     /** A shot's picture description — the same one the renderer sends to its own picture source. */
-    fun shotPrompt(b: Bible, s: Shot): String {
+    fun shotPrompt(b: Bible, s: Shot, vertical: Boolean = false, faceFirst: Boolean = false): String {
         val chars = b.characters.associateBy { it.id }
-        val looks = s.characters.mapNotNull { chars[it] }.map { "${it.name}: ${it.look}" }
-        val parts = mutableListOf(s.shot, s.action)
+        val present = s.characters.mapNotNull { id -> chars[id]?.let { id to it } }
+        val looks = present.map { (id, c) ->
+            val at = s.positions[id]?.takeIf { it.isNotBlank() }?.let { " (on the $it)" }.orEmpty()
+            "${c.name}$at: ${c.look}"
+        }
+        val parts = mutableListOf<String>()
+        if (faceFirst) parts += "Medium close shot, the face clearly visible and looking toward the camera"
+        parts += listOf(s.shot, s.action)
         if (looks.isNotEmpty()) parts += "Characters (keep exactly): " + looks.joinToString("; ")
+        if (present.size > 1) parts += "All ${present.size} of them fully in the frame: " + present.joinToString(", ") { it.second.name }
         if (s.location.isNotBlank()) parts += "Location: " + s.location
         if (b.style.isNotBlank()) parts += "Look: " + b.style
-        parts += "photorealistic live-action film still, real human actors, natural skin texture, cinematic lighting, " +
-            "wide 16:9 landscape frame"
+        parts += "real photograph, photorealistic live-action film still, real people, natural skin texture, cinematic " +
+            "lighting, " + (if (vertical) "vertical 9:16 portrait frame" else "wide 16:9 landscape frame") +
+            ". Not a cartoon, not anime, not a painting, not a 3D render"
         return parts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(". ")
     }
+
+    /** True when shot [s] has a character speaking on screen (that face must be in the picture). */
+    fun speaks(s: Shot): Boolean = s.line.isNotBlank() && s.speaker in s.characters
 
     /** Where shot [i]'s picture goes (the renderer uses a good one that's already there). */
     fun stillFile(context: Context, i: Int): File = File(dir(context), "s$i.jpg")
@@ -339,7 +359,7 @@ object MovieMaker {
     const val DEFAULT_TALK_SPACE = "Madras1/sadtalker-api"
 
     suspend fun startRender(context: Context, hfToken: String, space: String, subtitles: Boolean, motion: Boolean,
-                            talk: Boolean = false, talkSpace: String = "", pictures: String = ""): Boolean {
+                            talk: Boolean = false, talkSpace: String = "", pictures: String = "", format: String = "16:9"): Boolean {
         val d = dir(context)
         if (!File(d, "project.json").exists()) return false
         context.assets.open("movie-render.py").use { input -> File(d, "render.py").outputStream().use { input.copyTo(it) } }
@@ -349,7 +369,7 @@ object MovieMaker {
             "ARIN_SPACE=\"$(echo '${b64(space)}' | base64 -d)\" " +
             "ARIN_SUBS=${if (subtitles) 1 else 0} ARIN_MODE=${if (motion) "motion" else "render"} " +
             "ARIN_TALK=${if (talk) 1 else 0} ARIN_TALK_SPACE=\"$(echo '${b64(talkSpace)}' | base64 -d)\" " +
-            "ARIN_PICTURES=${if (pictures == "perchance") "perchance" else "any"}"
+            "ARIN_PICTURES=${if (pictures == "perchance") "perchance" else "any"} ARIN_FORMAT=${if (format == "9:16") "9:16" else "16:9"}"
         val r = Shell.run(
             context,
             "cd $DIR && pkill -f 'movie/[r]ender.py' 2>/dev/null; rm -f progress; " +

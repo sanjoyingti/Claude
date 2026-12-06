@@ -48,7 +48,10 @@ TALK = os.environ.get("ARIN_TALK", "1") == "1"
 TALK_SPACE = os.environ.get("ARIN_TALK_SPACE", "").strip()
 MODE = os.environ.get("ARIN_MODE", "render")   # render = finish/resume; motion = upgrade still shots
 
-W, H, FPS = 1280, 720, 25
+# "9:16" makes a vertical film for phones (Shorts/Reels), "16:9" a wide one (owner's request, 2026-12-06).
+FORMAT = os.environ.get("ARIN_FORMAT", "16:9").strip()
+W, H, FPS = (720, 1280, 25) if FORMAT == "9:16" else (1280, 720, 25)
+W2, H2 = W * 3 // 2, H * 3 // 2   # working size for camera moves
 MAX_IMAGE_TRIES = 3
 MAX_MOTION_TRIES = 2
 QUOTA_COOLDOWN = 6 * 3600   # free ZeroGPU quota resets 24h after first use; re-check after 6h
@@ -199,26 +202,26 @@ def voice_for(s):
 
 # ---------- free providers ----------
 
-def fit_169(path):
-    """A tall or square picture (Perchance often makes these) becomes a 16:9 frame without cutting anyone off:
-    the whole picture in the middle, a soft blurred copy of it filling the sides."""
+def fit_frame(path):
+    """A picture of another shape becomes the film's shape without cutting anyone off: the whole picture in the
+    middle, a soft blurred copy of it filling the rest."""
     try:
         w, h = [int(x) for x in out(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                      "stream=width,height", "-of", "csv=p=0:s=x", path], 60).strip().split("x")[:2]]
     except Exception:
         return
-    if not h or w / h >= 1.6:
+    if not h or abs((w / h) / (W / H) - 1) < 0.15:
         return
-    vf = ("[0:v]split[a][b];[a]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,boxblur=30:3[bg];"
-          "[b]scale=-2:1080[fg];[bg][fg]overlay=(W-w)/2:0")
-    if run(["ffmpeg", "-y", "-i", path, "-filter_complex", vf, "-q:v", "2", path + ".169.jpg"], 120):
-        os.replace(path + ".169.jpg", path)
+    vf = (f"[0:v]split[a][b];[a]scale={W2}:{H2}:force_original_aspect_ratio=increase,crop={W2}:{H2},boxblur=30:3[bg];"
+          f"[b]scale={W2}:{H2}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
+    if run(["ffmpeg", "-y", "-i", path, "-filter_complex", vf, "-q:v", "2", path + ".fit.jpg"], 120):
+        os.replace(path + ".fit.jpg", path)
 
 
 def get_image(i, s):
     path = f"s{i}.jpg"
     if os.path.exists(path) and image_ok(path)[0]:
-        fit_169(path)
+        fit_frame(path)
         return True
     if PICTURES == "perchance":
         return False   # Perchance only: Arin makes this picture again on Resume
@@ -360,11 +363,11 @@ def piper_voice(i, s, line):
     return bool(ok and p and p[2] and p[0] > 0.3)
 
 
-def offline_talk(i):
-    """Wav2Lip on the phone's CPU: the picture speaks the voice. True with s{i}.talk.mp4."""
+def offline_talk(i, source=None, where="center"):
+    """Wav2Lip on the phone's CPU: the picture (or moving shot) speaks the voice. True with s{i}.talk.mp4."""
     if not offline_kit():
         return False
-    ok = run(["python3", TALK_OFFLINE, MODELS, f"s{i}.jpg", f"s{i}.mp3", f"s{i}.talk.mp4"], 3600)
+    ok = run(["python3", TALK_OFFLINE, MODELS, source or f"s{i}.jpg", f"s{i}.mp3", f"s{i}.talk.mp4", where], 3600)
     p = probe(f"s{i}.talk.mp4")
     return bool(ok and p and p[1] and p[0] > 0.5)
 
@@ -589,7 +592,7 @@ def build_clip(i, s, motion, src=None):
     else:
         frames = int(dur * FPS) + 1
         zp = CAMERA_MOVES[move_for(s)].replace("{f}", str(frames))
-        vf = (f"[0:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,"
+        vf = (f"[0:v]scale={W2}:{H2}:force_original_aspect_ratio=increase,crop={W2}:{H2},"
               f"zoompan={zp}:d={frames}:s={W}x{H}:fps={FPS},format=yuv420p[v]")
         ok = run(["ffmpeg", "-y", "-loop", "1", "-i", f"s{i}.jpg", "-i", f"s{i}.mp3", "-filter_complex", vf,
                   "-map", "[v]", "-map", "1:a", "-af", "apad"] + common)
@@ -642,12 +645,39 @@ def main():
         say(f"Shot {i + 1}/{n}: voice")
         get_voice(i, s)
 
-        # The character in the picture speaks the line (lip-sync), when a talking Space is set up.
+        motion = False
+        fails = 0
+        while not motion and fails < MAX_MOTION_TRIES and gpu_available():
+            tok = live_token()
+            try:
+                say(f"Shot {i + 1}/{n}: real motion (Hugging Face)")
+                motion = get_motion(i, s, tok)
+            except Quota as e:
+                log(f"shot {i}: a token's free GPU time is used up: {e}")
+                rest_token(tok)
+                if not live_token():
+                    say("Free GPU time used up on every token for now — remaining shots use camera moves. "
+                        "Tap Add motion later to upgrade them.")
+            except BadToken as e:
+                log(f"shot {i}: a token was refused (expired?): {e}")
+                rest_token(tok, 7 * 24 * 3600)
+            except Exception as e:
+                log(f"shot {i}: motion failed: {e}")
+                fails += 1
+                backoff(fails)
+
+        # The character speaks the line (lip-sync) — on its moving shot when there is one, else on the picture.
         sp = s.get("speaker", "")
         if (MODE != "motion" and TALK and (s.get("line") or "").strip() and sp in CHARS
                 and sp in (s.get("characters") or []) and (probe(f"s{i}.mp3") or (0,))[0] > 0.3):
             talked = False
             who = CHARS[sp].get("name", "character")
+            where = ((s.get("positions") or {}).get(sp) or "center").lower()
+            where = "left" if "left" in where else "right" if "right" in where else "center"
+            if motion:
+                # A moving shot: the mouth is synced onto the movement, frame by frame, on the phone.
+                say(f"Shot {i + 1}/{n}: {who} speaking (lip-sync on the moving shot)")
+                talked = offline_talk(i, f"s{i}.raw.mp4", where)
             # 1) The talking Space, with the first token that still has free GPU time (the next one when it runs out).
             fails = 0
             while not talked and fails < 2 and talk_available():
@@ -670,34 +700,14 @@ def main():
             # 2) No token left (or the Space failed): offline on the phone.
             if not talked:
                 say(f"Shot {i + 1}/{n}: {who} speaking (lip-sync on the phone)")
-                talked = offline_talk(i)
+                talked = offline_talk(i, f"s{i}.jpg", where)
             if talked:
                 say(f"Shot {i + 1}/{n}: editing")
                 if build_clip(i, s, False, src=f"s{i}.talk.mp4") and (probe(f"s{i}.mp4") or (0, 0))[1]:
                     state[key] = {"status": "talk", "t": int(time.time())}
                     save("state.json", state)
                     continue
-
-        motion = False
-        fails = 0
-        while not motion and fails < MAX_MOTION_TRIES and gpu_available():
-            tok = live_token()
-            try:
-                say(f"Shot {i + 1}/{n}: real motion (Hugging Face)")
-                motion = get_motion(i, s, tok)
-            except Quota as e:
-                log(f"shot {i}: a token's free GPU time is used up: {e}")
-                rest_token(tok)
-                if not live_token():
-                    say("Free GPU time used up on every token for now — remaining shots use camera moves. "
-                        "Tap Add motion later to upgrade them.")
-            except BadToken as e:
-                log(f"shot {i}: a token was refused (expired?): {e}")
-                rest_token(tok, 7 * 24 * 3600)
-            except Exception as e:
-                log(f"shot {i}: motion failed: {e}")
-                fails += 1
-                backoff(fails)
+            log(f"shot {i}: {who} could not be made to speak — the line is heard over the shot")
 
         say(f"Shot {i + 1}/{n}: editing")
         if not build_clip(i, s, motion) and motion:
@@ -743,11 +753,35 @@ def main():
         for k, (a, b, line) in enumerate(entries, 1):
             f.write(f"{k}\n{ts(a)} --> {ts(b)}\n{line}\n\n")
 
+    # Word-by-word subtitles: each word lights up as it's spoken (its time shared out by its length).
+    def ass_ts(x):
+        cs = int(round(x * 100))
+        return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
+
+    size = int(H * 0.045)
+    with open("movie.ass", "w") as f:
+        f.write("[Script Info]\nScriptType: v4.00+\nPlayResX: %d\nPlayResY: %d\n\n" % (W, H))
+        f.write("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding\n")
+        f.write(f"Style: Default,Sans,{size},&H0000E5FF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,"
+                f"{max(2, size // 12)},1,2,40,40,{int(H * 0.07)},1\n\n")
+        f.write("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+        for a, b, line in entries:
+            words = line.split()
+            if not words:
+                continue
+            speak = max(0.3, (b - a) - 0.15)
+            total = sum(len(w) + 2 for w in words)
+            parts = []
+            for w in words:
+                parts.append("{\\k%d}%s" % (max(1, int(speak * 100 * (len(w) + 2) / total)), w.replace("{", "(").replace("}", ")")))
+            f.write(f"Dialogue: 0,{ass_ts(a)},{ass_ts(b)},Default,,0,0,0,,{{\\k15}}" + " ".join(parts) + "\n")
+
     burned = False
     if SUBS and entries:
         say("Final cut: subtitles")
-        burned = run(["ffmpeg", "-y", "-i", "joined.mp4", "-vf",
-                      "subtitles=movie.srt:force_style='FontSize=18,Outline=1,MarginV=28'",
+        burned = run(["ffmpeg", "-y", "-i", "joined.mp4", "-vf", "subtitles=movie.ass",
                       "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
                       "-c:a", "copy", "movie.mp4"], 3600)
     if not burned:

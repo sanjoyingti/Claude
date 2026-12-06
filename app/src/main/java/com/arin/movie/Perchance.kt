@@ -73,7 +73,8 @@ object Perchance {
      * One picture for [prompt] as JPEG bytes (at least [minSide] px on its shorter side), or null when the page didn't
      * give one in time (the caller then uses its other picture source).
      */
-    suspend fun picture(context: android.content.Context, prompt: String, minSide: Int = 256, timeoutMs: Long = 240_000): ByteArray? =
+    suspend fun picture(context: android.content.Context, prompt: String, minSide: Int = 256, timeoutMs: Long = 240_000,
+                        vertical: Boolean = false): ByteArray? =
         one.withLock {
             if (!supported()) return@withLock null
             open = true
@@ -87,7 +88,12 @@ object Perchance {
             val result = CompletableDeferred<ByteArray>()
             waiting = result
             clickedAt = 0L
-            runCatching { gen.postMessage(JSONObject().put("type", "generate").put("prompt", prompt.take(900)).toString()) }
+            runCatching {
+                gen.postMessage(JSONObject().put("type", "generate").put("prompt", prompt.take(900))
+                    .put("shape", if (vertical) "portrait" else "landscape")
+                    .put("negative", "cartoon, anime, illustration, painting, drawing, 3d render, cgi, doll, plastic skin, " +
+                        "deformed face, extra fingers, blurry, text, watermark, nudity").toString())
+            }
             // The clock stops while the page waits for the owner's human check.
             var spent = 0L
             var bytes: ByteArray? = null
@@ -164,15 +170,34 @@ object Perchance {
             if (m.type !== 'generate') return;
             var b = box(), g = button();
             if (!b || !g) { post({type:'nogen'}); return; }
-            // A wide (landscape) picture when the page offers one: films are 16:9.
+            // The page's own menus: the picture's shape (the film's), and a real-photo style (never cartoon/anime).
+            var shapeRx = m.shape === 'portrait' ? /portrait|9:16|tall|vertical/i : /landscape|16:9|wide/i;
+            var styleRx = [/professional photo/i, /photo ?realis/i, /realistic photo/i, /^photo/i, /cinematic/i, /photograph/i, /realis/i];
+            function pick(sel, rx) {
+              for (var oi = 0; oi < sel.options.length; oi++) {
+                var t = sel.options[oi].text || '';
+                if (rx.test(t) && !/anime|cartoon|paint|draw|sketch|3d/i.test(t)) {
+                  sel.value = sel.options[oi].value; sel.dispatchEvent(new Event('change', {bubbles:true})); return true;
+                }
+              }
+              return false;
+            }
             var sels = document.querySelectorAll('select');
             for (var si = 0; si < sels.length; si++) {
-              for (var oi = 0; oi < sels[si].options.length; oi++) {
-                if (/landscape|16:9/i.test(sels[si].options[oi].text)) {
-                  sels[si].value = sels[si].options[oi].value;
-                  sels[si].dispatchEvent(new Event('change', {bubbles:true}));
-                  break;
-                }
+              if (pick(sels[si], shapeRx)) continue;
+              for (var ri = 0; ri < styleRx.length; ri++) if (pick(sels[si], styleRx[ri])) break;
+            }
+            // The page's "anti-description" (what not to draw), when it has one.
+            var fields = document.querySelectorAll('textarea, input[type=text]');
+            for (var fi = 0; fi < fields.length; fi++) {
+              var f = fields[fi];
+              var hint = (f.placeholder || '') + ' ' + (f.name || '') + ' ' + (f.id || '') + ' ' +
+                ((f.labels && f.labels[0] && f.labels[0].innerText) || '') + ' ' + ((f.previousElementSibling && f.previousElementSibling.innerText) || '');
+              if (f !== box() && /anti|negative|avoid|don.t want|not include/i.test(hint) && m.negative) {
+                var nset = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(f), 'value').set;
+                nset.call(f, m.negative);
+                f.dispatchEvent(new Event('input', {bubbles:true}));
+                f.dispatchEvent(new Event('change', {bubbles:true}));
               }
             }
             b.focus();

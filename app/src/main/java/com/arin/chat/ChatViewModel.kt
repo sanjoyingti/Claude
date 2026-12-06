@@ -1620,6 +1620,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     @Volatile private var perchanceStop = false
 
+    /** The film's shape: "9:16" (vertical, phone videos — the default) or "16:9" (wide). */
+    var movieFormat by mutableStateOf(
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).getString("format", "9:16") ?: "9:16")
+        private set
+
+    fun updateMovieFormat(v: String) {
+        movieFormat = v
+        getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).edit().putString("format", v).apply()
+    }
+
+    /** A face in the picture (Android's own face finder): a speaking shot needs the speaker's face. */
+    private fun hasFace(jpg: ByteArray): Boolean = runCatching {
+        val src = android.graphics.BitmapFactory.decodeByteArray(jpg, 0, jpg.size) ?: return false
+        val scale = minOf(1f, 640f / src.width)
+        val w = ((src.width * scale).toInt() / 2) * 2
+        val h = (src.height * scale).toInt()
+        val bmp = android.graphics.Bitmap.createScaledBitmap(src, w, h, true).copy(android.graphics.Bitmap.Config.RGB_565, false)
+        val found = arrayOfNulls<android.media.FaceDetector.Face>(5)
+        android.media.FaceDetector(w, h, 5).findFaces(bmp, found) > 0
+    }.getOrDefault(true) // can't tell: keep it (the lip-sync checks again)
+
     /** Characters speak their lines on screen (lip-sync on a free Hugging Face Space; needs the token). */
     var movieTalk by mutableStateOf(
         getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE).getBoolean("talk", true))
@@ -1660,8 +1681,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val f = com.arin.movie.MovieMaker.stillFile(app, i)
                     movieStatus("Pictures from Perchance: shot ${i + 1}/${bible.shots.size}" + if (round > 1) " (again)" else "",
                         (bible.shots.size - missing.size + k) * 0.3f / bible.shots.size)
-                    val jpg = com.arin.movie.Perchance.picture(app, com.arin.movie.MovieMaker.shotPrompt(bible, bible.shots[i]))
-                    if (jpg != null && jpg.size >= 15_000) withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); f.writeBytes(jpg) }
+                    val shot = bible.shots[i]
+                    val vertical = movieFormat == "9:16"
+                    var jpg: ByteArray? = null
+                    // A speaking shot needs the speaker's face in the picture: drawn again (closer) until it has one.
+                    for (attempt in 0 until if (com.arin.movie.MovieMaker.speaks(shot)) 3 else 1) {
+                        if (perchanceStop) break
+                        val got = com.arin.movie.Perchance.picture(app,
+                            com.arin.movie.MovieMaker.shotPrompt(bible, shot, vertical, faceFirst = attempt > 0), vertical = vertical)
+                        if (got == null || got.size < 15_000) continue
+                        jpg = got
+                        if (!com.arin.movie.MovieMaker.speaks(shot) || hasFace(got)) break
+                        movieLogLine("Shot ${i + 1}: no clear face for the speaker — drawing it again, closer.")
+                    }
+                    if (jpg != null) withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); f.writeBytes(jpg) }
                     else movieLogLine("Perchance gave no picture for shot ${i + 1}.")
                 }
             }
@@ -1895,7 +1928,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val perchanceOnly = perchancePictures(app)
         if (perchanceStop) return false
         if (!com.arin.movie.MovieMaker.startRender(app, movieTokens().joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
-                movieTalkSpace, pictures = if (perchanceOnly) "perchance" else "any")) {
+                movieTalkSpace, pictures = if (perchanceOnly) "perchance" else "any", format = movieFormat)) {
             movieFail("Couldn't start rendering.")
             return false
         }
