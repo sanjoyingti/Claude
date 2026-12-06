@@ -359,17 +359,23 @@ object MovieMaker {
     const val DEFAULT_TALK_SPACE = "Madras1/sadtalker-api"
 
     suspend fun startRender(context: Context, hfToken: String, space: String, subtitles: Boolean, motion: Boolean,
-                            talk: Boolean = false, talkSpace: String = "", pictures: String = "", format: String = "16:9"): Boolean {
+                            talk: Boolean = false, talkSpace: String = "", pictures: String = "", format: String = "16:9",
+                            kaggleUser: String = "", kaggleKey: String = ""): Boolean {
         val d = dir(context)
         if (!File(d, "project.json").exists()) return false
         context.assets.open("movie-render.py").use { input -> File(d, "render.py").outputStream().use { input.copyTo(it) } }
         // Talking offline on the phone (Wav2Lip), used when no Hugging Face token has free time left.
         context.assets.open("movie-talk-offline.py").use { input -> File(d, "talk_offline.py").outputStream().use { input.copyTo(it) } }
+        // The job that runs on Kaggle's free GPUs (moving and speaking shots).
+        context.assets.open("movie-kaggle-job.py").use { input -> File(d, "kaggle_job.py").outputStream().use { input.copyTo(it) } }
         val env = "ARIN_HF_TOKEN=\"$(echo '${b64(hfToken)}' | base64 -d)\" " +
             "ARIN_SPACE=\"$(echo '${b64(space)}' | base64 -d)\" " +
             "ARIN_SUBS=${if (subtitles) 1 else 0} ARIN_MODE=${if (motion) "motion" else "render"} " +
             "ARIN_TALK=${if (talk) 1 else 0} ARIN_TALK_SPACE=\"$(echo '${b64(talkSpace)}' | base64 -d)\" " +
-            "ARIN_PICTURES=${if (pictures == "perchance") "perchance" else "any"} ARIN_FORMAT=${if (format == "9:16") "9:16" else "16:9"}"
+            "ARIN_PICTURES=${if (pictures == "perchance" || pictures == "kaggle") pictures else "any"} " +
+            "ARIN_FORMAT=${if (format == "9:16") "9:16" else "16:9"} " +
+            "ARIN_KAGGLE=${if (kaggleUser.isNotBlank() && kaggleKey.isNotBlank()) 1 else 0} " +
+            "ARIN_KAGGLE_USER=\"$(echo '${b64(kaggleUser)}' | base64 -d)\" ARIN_KAGGLE_KEY=\"$(echo '${b64(kaggleKey)}' | base64 -d)\""
         val r = Shell.run(
             context,
             "cd $DIR && pkill -f 'movie/[r]ender.py' 2>/dev/null; rm -f progress; " +

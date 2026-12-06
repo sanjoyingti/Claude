@@ -259,41 +259,37 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 androidx.compose.material3.FilterChip(selected = vm.movieFormat == "16:9", onClick = { vm.updateMovieFormat("16:9") },
                     label = { Text("Wide 16:9") })
             }
-            // Where the shots' pictures come from (owner's request, 2026-12-06: perchance.org).
+            // What makes the film (owner's request, 2026-12-06): Perchance (the pictures), Kaggle (moving, speaking shots on
+            // free GPUs), or both together — Perchance draws every character, Kaggle brings them to life.
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Pictures from", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                androidx.compose.material3.FilterChip(selected = vm.moviePictures == "perchance", onClick = { vm.updateMoviePictures("perchance") },
+                Text("Make with", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                androidx.compose.material3.FilterChip(selected = vm.moviePictures == "perchance",
+                    onClick = { vm.setMakeWith(perchance = vm.moviePictures != "perchance", kaggle = vm.movieKaggle) },
                     label = { Text("Perchance") })
                 androidx.compose.foundation.layout.Spacer(Modifier.padding(4.dp))
-                androidx.compose.material3.FilterChip(selected = vm.moviePictures == "pollinations", onClick = { vm.updateMoviePictures("pollinations") },
-                    label = { Text("Pollinations") })
+                androidx.compose.material3.FilterChip(selected = vm.movieKaggle,
+                    onClick = { vm.setMakeWith(perchance = vm.moviePictures == "perchance", kaggle = !vm.movieKaggle) },
+                    label = { Text("Kaggle") })
             }
+            Text(
+                when {
+                    vm.moviePictures == "perchance" && vm.movieKaggle -> "Perchance draws every character and shot; Kaggle makes them move and speak."
+                    vm.movieKaggle -> "Kaggle makes every shot from the script: moving and speaking."
+                    else -> "Perchance draws every shot; movement from your Hugging Face tokens, else the phone."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            if (vm.movieKaggle) KaggleKey(vm, fieldColors)
             if (open) {
-                OutlinedTextField(
-                    value = vm.movieHfToken,
-                    onValueChange = { vm.updateMovieHfToken(it) },
-                    label = { Text("Hugging Face token (free account)") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth(),
+                // Keys are hidden once saved: only "saved", with Remove (owner's request).
+                SavedKeys(
+                    title = "Hugging Face tokens",
+                    keys = (listOf(vm.movieHfToken) + vm.movieExtraTokens).filter { it.isNotBlank() },
+                    onRemove = { vm.removeAnyMovieToken(it) },
+                    onAdd = { vm.saveNewMovieToken(it) },
+                    fieldColors = fieldColors,
                 )
-                // More tokens: used one after another as each one's free time runs out; then offline on the phone.
-                vm.movieExtraTokens.forEachIndexed { i, t ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = t,
-                            onValueChange = { vm.setMovieToken(i, it) },
-                            label = { Text("Hugging Face token ${i + 2}") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            colors = fieldColors,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { vm.removeMovieToken(i) }) { Text("Remove") }
-                    }
-                }
-                TextButton(onClick = { vm.addMovieToken() }) { Text("+ Add another token") }
                 Text(
                     "When a token's free time is used up (or it expired), the next one is used. When all are used up, characters " +
                         "still talk — offline on the phone (slower), with offline voices.",
@@ -340,6 +336,70 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
             }
         }
     }
+}
+
+/** Saved keys show as "saved ••••1234" with Remove; a new one is typed once, then hidden. */
+@Composable
+private fun SavedKeys(
+    title: String,
+    keys: List<String>,
+    onRemove: (String) -> Unit,
+    onAdd: (String) -> Unit,
+    fieldColors: androidx.compose.material3.TextFieldColors,
+) {
+    val colors = MaterialTheme.colorScheme
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var draft by rememberSaveable { mutableStateOf("") }
+    Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+    if (keys.isEmpty() && !adding) Text("None saved", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    keys.forEachIndexed { i, k ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("✓ Key ${i + 1} saved  ••••${k.takeLast(4)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { onRemove(k) }) { Text("Remove") }
+        }
+    }
+    if (adding) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            label = { Text("Paste the key") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row {
+            TextButton(onClick = { if (draft.isNotBlank()) onAdd(draft.trim()); draft = ""; adding = false }) { Text("Save") }
+            TextButton(onClick = { draft = ""; adding = false }) { Text("Cancel") }
+        }
+    } else TextButton(onClick = { adding = true }) { Text("+ Add a key") }
+}
+
+/** The Kaggle account Arin uses for its free GPUs: typed once, then shown only as saved. */
+@Composable
+private fun KaggleKey(vm: ChatViewModel, fieldColors: androidx.compose.material3.TextFieldColors) {
+    val colors = MaterialTheme.colorScheme
+    val uri = LocalUriHandler.current
+    var user by rememberSaveable { mutableStateOf("") }
+    var key by rememberSaveable { mutableStateOf("") }
+    if (vm.movieKaggleUser.isNotBlank() && vm.movieKaggleKey.isNotBlank()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("✓ Kaggle saved (${vm.movieKaggleUser})", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { vm.saveKaggle("", "") }) { Text("Remove") }
+        }
+        return
+    }
+    Text("Kaggle account (free, about 30 GPU hours a week)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Kaggle username") }, singleLine = true,
+        colors = fieldColors, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("Kaggle API token") }, singleLine = true,
+        visualTransformation = PasswordVisualTransformation(), colors = fieldColors, modifier = Modifier.fillMaxWidth())
+    Row {
+        TextButton(onClick = { if (user.isNotBlank() && key.isNotBlank()) { vm.saveKaggle(user.trim(), key.trim()); user = ""; key = "" } }) { Text("Save") }
+        TextButton(onClick = { uri.openUri("https://www.kaggle.com/settings") }) { Text("Get it (Settings → API → Generate New Token)") }
+    }
+    Text("Verify your phone number on Kaggle once (Settings) — it's needed for its free GPUs.",
+        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
 }
 
 /** Talk to the director while the film is being made: notes steer the shots that aren't filmed yet. */

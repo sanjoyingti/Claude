@@ -38,6 +38,11 @@ HF_TOKEN = TOKENS[0] if TOKENS else ""
 # "perchance": every picture comes from Perchance (made by Arin before this runs) — no other picture source is used.
 PICTURES = os.environ.get("ARIN_PICTURES", "").strip()
 MODELS = "/root/movie-models"
+# Kaggle's free GPUs make the moving and speaking shots (owner's request, 2026-12-06), with the owner's own key.
+KAGGLE_USER = os.environ.get("ARIN_KAGGLE_USER", "").strip()
+KAGGLE_KEY = os.environ.get("ARIN_KAGGLE_KEY", "").strip()
+KAGGLE = bool(KAGGLE_USER and KAGGLE_KEY) and os.environ.get("ARIN_KAGGLE", "0") == "1"
+KAGGLE_JOB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kaggle_job.py")
 TALK_OFFLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "talk_offline.py")
 SPACE = os.environ.get("ARIN_SPACE", "").strip()
 SPACE_API = os.environ.get("ARIN_SPACE_API", "generate_video").strip()
@@ -170,7 +175,11 @@ if not PROJECT:
 
 
 def shot_prompt(s):
-    looks = [f'{CHARS[c]["name"]}: {CHARS[c]["look"]}' for c in s.get("characters", []) if c in CHARS]
+    pos = s.get("positions") or {}
+    looks = [f'{CHARS[c]["name"]}' + (f' (on the {pos[c]})' if pos.get(c) else "") + f': {CHARS[c]["look"]}'
+             for c in s.get("characters", []) if c in CHARS]
+    if len(looks) > 1:
+        looks.append(f"all {len(looks)} of them fully in the frame")
     parts = [s.get("shot", ""), s.get("action", "")]
     if looks:
         parts.append("Characters (keep exactly): " + "; ".join(looks))
@@ -225,6 +234,10 @@ def get_image(i, s):
         return True
     if PICTURES == "perchance":
         return False   # Perchance only: Arin makes this picture again on Resume
+    if PICTURES == "kaggle" and os.path.exists(f"s{i}.raw.mp4"):
+        # Kaggle made this shot from its description: its first frame is the picture.
+        if run(["ffmpeg", "-y", "-i", f"s{i}.raw.mp4", "-frames:v", "1", "-q:v", "2", path], 60) and image_ok(path)[0]:
+            return True
     prompt = urllib.parse.quote(shot_prompt(s))
     for attempt in range(MAX_IMAGE_TRIES):
         seed = shot_seed(i, s) + attempt * 7919
@@ -338,6 +351,8 @@ def offline_kit():
     if ok:
         ok = fetch(HF_FILES.format(repo="bluefoxcreation/Wav2lip-Onnx", path="wav2lip_gan.onnx"), f"{MODELS}/wav2lip_gan.onnx") \
             and fetch(HF_FILES.format(repo="opencv/face_detection_yunet", path="face_detection_yunet_2023mar.onnx"), f"{MODELS}/yunet.onnx")
+        # A sharp mouth (GFPGAN redraws the face after lip-sync); without it the lip-sync still works.
+        fetch(HF_FILES.format(repo="facefusion/models-3.0.0", path="gfpgan_1.4.onnx"), f"{MODELS}/gfpgan_1.4.onnx", 1800)
     if not ok:
         log("offline tools could not be set up")
     _offline["kit"] = ok
@@ -600,6 +615,135 @@ def build_clip(i, s, motion, src=None):
     return ok and p and p[1] and p[2] and p[0] > 1.5
 
 
+# ---------- Kaggle: the moving (and speaking) shots on free GPUs ----------
+
+def kaggle(args, timeout=600):
+    # A new Kaggle API token, or an older username + 32-character key: both work.
+    if re.fullmatch(r"[0-9a-f]{32}", KAGGLE_KEY):
+        env = dict(os.environ, KAGGLE_USERNAME=KAGGLE_USER, KAGGLE_KEY=KAGGLE_KEY)
+    else:
+        env = dict(os.environ, KAGGLE_API_TOKEN=KAGGLE_KEY)
+    try:
+        r = subprocess.run(["python3", "-m", "kaggle"] + args, capture_output=True, text=True, timeout=timeout, env=env)
+        log("kaggle " + " ".join(args[:2]) + ": " + (r.stdout + r.stderr)[-400:].replace("\n", " | "))
+        return r.returncode == 0, (r.stdout + r.stderr)
+    except Exception as e:
+        log(f"kaggle failed: {e}")
+        return False, str(e)
+
+
+def kaggle_ready():
+    ok, _ = kaggle(["--version"], 120)
+    if not ok:
+        if not run(["python3", "-m", "pip", "--version"], 60):
+            run(["sh", "-c", "apt-get update >/dev/null 2>&1; apt-get install -y python3-pip >/dev/null 2>&1"], 1800)
+        run(["python3", "-m", "pip", "install", "--break-system-packages", "-q", "kaggle"], 1200)
+        ok, _ = kaggle(["--version"], 120)
+    return ok
+
+
+def kaggle_pass(state):
+    """Sends the shots that aren't finished to Kaggle in one run and brings back their moving/speaking clips."""
+    if not KAGGLE or MODE == "motion":
+        return
+    todo = []
+    for i, s in enumerate(SHOTS):
+        rec = state.get(str(i), {})
+        if rec.get("status") in ("motion", "talk") and (probe(f"s{i}.mp4") or (0, 0))[1]:
+            continue
+        if os.path.exists(f"s{i}.raw.mp4"):
+            continue
+        todo.append(i)
+    if not todo:
+        return
+    if not kaggle_ready():
+        say("Kaggle: couldn't set up its tools — the shots are made the other ways.")
+        return
+    say(f"Kaggle: getting {len(todo)} shot(s) ready (pictures and voices)…")
+    inp = os.path.join(D, "kaggle_in")
+    os.makedirs(inp, exist_ok=True)
+    for f in os.listdir(inp):
+        os.remove(os.path.join(inp, f))
+    jobs = []
+    for i in todo:
+        s = SHOTS[i]
+        get_voice(i, s)
+        job = {"i": i, "prompt": motion_prompt(s) if os.path.exists(f"s{i}.jpg") else shot_prompt(s),
+               "vertical": FORMAT == "9:16"}
+        if os.path.exists(f"s{i}.jpg") and image_ok(f"s{i}.jpg")[0]:
+            fit_frame(f"s{i}.jpg")
+            subprocess.run(["cp", f"s{i}.jpg", os.path.join(inp, f"s{i}.jpg")])
+            job["image"] = f"s{i}.jpg"
+        elif PICTURES != "kaggle":
+            continue   # a picture still to come from Perchance: this shot isn't sent yet
+        sp = s.get("speaker", "")
+        if TALK and (s.get("line") or "").strip() and sp in CHARS and sp in (s.get("characters") or []):
+            subprocess.run(["cp", f"s{i}.mp3", os.path.join(inp, f"s{i}.mp3")])
+            job["audio"] = f"s{i}.mp3"
+            where = ((s.get("positions") or {}).get(sp) or "center").lower()
+            job["where"] = "left" if "left" in where else "right" if "right" in where else "center"
+        jobs.append(job)
+    if not jobs:
+        return
+    with open(os.path.join(inp, "jobs.json"), "w") as f:
+        json.dump(jobs, f)
+    subprocess.run(["cp", TALK_OFFLINE, os.path.join(inp, "talk_offline.py")])
+    ds = f"{KAGGLE_USER}/arin-movie-input"
+    with open(os.path.join(inp, "dataset-metadata.json"), "w") as f:
+        json.dump({"title": "arin-movie-input", "id": ds, "licenses": [{"name": "CC0-1.0"}]}, f)
+    say("Kaggle: uploading the shots…")
+    ok, msg = kaggle(["datasets", "version", "-p", inp, "-m", "Arin movie shots", "-r", "skip"], 1800)
+    if not ok:
+        ok, msg = kaggle(["datasets", "create", "-p", inp, "-r", "skip"], 1800)
+    if not ok:
+        say("Kaggle: couldn't upload the shots (" + msg.strip()[-120:] + ") — the shots are made the other ways.")
+        return
+    for _ in range(60):   # the new files are processed before a notebook can read them
+        ok, msg = kaggle(["datasets", "status", ds], 120)
+        if "ready" in msg.lower():
+            break
+        time.sleep(20)
+    kd = os.path.join(D, "kaggle_kernel")
+    os.makedirs(kd, exist_ok=True)
+    subprocess.run(["cp", KAGGLE_JOB, os.path.join(kd, "job.py")])
+    kid = f"{KAGGLE_USER}/arin-movie-job"
+    with open(os.path.join(kd, "kernel-metadata.json"), "w") as f:
+        json.dump({"id": kid, "title": "arin-movie-job", "code_file": "job.py", "language": "python",
+                   "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
+                   "dataset_sources": [ds], "competition_sources": [], "kernel_sources": []}, f)
+    say(f"Kaggle: making {len(jobs)} moving shot(s) on its free GPUs — this takes a while…")
+    ok, msg = kaggle(["kernels", "push", "-p", kd, "--accelerator", "NvidiaTeslaT4"], 600)
+    if not ok:
+        low = msg.lower()
+        why = "phone verification is needed on kaggle.com for GPUs and internet" if "verif" in low or "phone" in low \
+            else "the weekly free GPU time is used up" if "quota" in low else msg.strip()[-120:]
+        say(f"Kaggle: couldn't start ({why}) — the shots are made the other ways.")
+        return
+    t0, status = time.time(), ""
+    while time.time() - t0 < 12 * 3600:
+        time.sleep(90)
+        ok, msg = kaggle(["kernels", "status", kid], 120)
+        status = msg.lower()
+        mins = int((time.time() - t0) / 60)
+        say(f"Kaggle: working on {len(jobs)} shot(s) — {mins} min so far")
+        if any(k in status for k in ("complete", "error", "cancel")):
+            break
+    out_dir = os.path.join(D, "kaggle_out")
+    os.makedirs(out_dir, exist_ok=True)
+    kaggle(["kernels", "output", kid, "-p", out_dir, "-o"], 3600)
+    rep_ = load(os.path.join(out_dir, "report.json"), {})
+    got = 0
+    for f in os.listdir(out_dir):
+        if re.match(r"s\d+\.(raw|talk)\.mp4$", f) or (PICTURES == "kaggle" and re.match(r"s\d+\.jpg$", f)):
+            os.replace(os.path.join(out_dir, f), os.path.join(D, f))
+            got += 1
+    for e in (rep_.get("errors") or [])[:20]:
+        log("kaggle job: " + e)
+    if "error" in status and not rep_:
+        say("Kaggle: the run stopped with an error (often the weekly free GPU time) — the rest is made the other ways.")
+    say(f"Kaggle: {len(rep_.get('done') or [])} moving shot(s), {len(rep_.get('talk') or [])} speaking — back in Arin.")
+
+
 # ---------- main ----------
 
 def main():
@@ -609,6 +753,7 @@ def main():
     say(f"Production: {PROJECT.get('title', 'Untitled')} — {n} shots, {len(CHARS)} characters")
     if MODE == "motion" and not (TOKENS and SPACE):
         say("Add a Hugging Face token first to get real motion.")
+    kaggle_pass(state)
 
     i = -1
     while True:
@@ -645,7 +790,8 @@ def main():
         say(f"Shot {i + 1}/{n}: voice")
         get_voice(i, s)
 
-        motion = False
+        # Made on Kaggle already: the moving shot (and maybe the speaking one) are here.
+        motion = bool((probe(f"s{i}.raw.mp4") or (0, False))[1])
         fails = 0
         while not motion and fails < MAX_MOTION_TRIES and gpu_available():
             tok = live_token()
@@ -670,11 +816,11 @@ def main():
         sp = s.get("speaker", "")
         if (MODE != "motion" and TALK and (s.get("line") or "").strip() and sp in CHARS
                 and sp in (s.get("characters") or []) and (probe(f"s{i}.mp3") or (0,))[0] > 0.3):
-            talked = False
+            talked = bool((probe(f"s{i}.talk.mp4") or (0, False))[1])   # spoken on Kaggle already
             who = CHARS[sp].get("name", "character")
             where = ((s.get("positions") or {}).get(sp) or "center").lower()
             where = "left" if "left" in where else "right" if "right" in where else "center"
-            if motion:
+            if motion and not talked:
                 # A moving shot: the mouth is synced onto the movement, frame by frame, on the phone.
                 say(f"Shot {i + 1}/{n}: {who} speaking (lip-sync on the moving shot)")
                 talked = offline_talk(i, f"s{i}.raw.mp4", where)

@@ -1720,6 +1720,43 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             .putString("hf_tokens", movieExtraTokens.joinToString("\n") { it.trim() }).apply()
 
     fun addMovieToken() { movieExtraTokens += ""; saveExtraTokens() }
+
+    /** A new token, saved once and hidden from then on. */
+    fun saveNewMovieToken(t: String) {
+        if (movieHfToken.isBlank()) updateMovieHfToken(t) else { movieExtraTokens += t; saveExtraTokens() }
+    }
+
+    fun removeAnyMovieToken(t: String) {
+        if (movieHfToken == t) {
+            // The next one moves up to first place.
+            updateMovieHfToken(movieExtraTokens.firstOrNull { it.isNotBlank() }.orEmpty())
+            movieExtraTokens.indexOfFirst { it.isNotBlank() }.takeIf { it >= 0 }?.let { movieExtraTokens.removeAt(it) }
+        } else movieExtraTokens.remove(t)
+        saveExtraTokens()
+    }
+
+    private fun moviePrefs() = getApplication<Application>().getSharedPreferences("movie", android.content.Context.MODE_PRIVATE)
+
+    /** Kaggle makes the moving and speaking shots on its free GPUs (owner's request, 2026-12-06). */
+    var movieKaggle by mutableStateOf(moviePrefs().getBoolean("kaggle", false))
+        private set
+    var movieKaggleUser by mutableStateOf(moviePrefs().getString("kaggle_user", "").orEmpty())
+        private set
+    var movieKaggleKey by mutableStateOf(moviePrefs().getString("kaggle_key", "").orEmpty())
+        private set
+
+    fun saveKaggle(user: String, key: String) {
+        movieKaggleUser = user; movieKaggleKey = key
+        moviePrefs().edit().putString("kaggle_user", user).putString("kaggle_key", key).apply()
+    }
+
+    /** Perchance, Kaggle, or both — at least one stays on. */
+    fun setMakeWith(perchance: Boolean, kaggle: Boolean) {
+        if (!perchance && !kaggle) return
+        updateMoviePictures(if (perchance) "perchance" else "pollinations")
+        movieKaggle = kaggle
+        moviePrefs().edit().putBoolean("kaggle", kaggle).apply()
+    }
     fun setMovieToken(i: Int, v: String) { if (i in movieExtraTokens.indices) { movieExtraTokens[i] = v; saveExtraTokens() } }
     fun removeMovieToken(i: Int) { if (i in movieExtraTokens.indices) { movieExtraTokens.removeAt(i); saveExtraTokens() } }
 
@@ -1928,7 +1965,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val perchanceOnly = perchancePictures(app)
         if (perchanceStop) return false
         if (!com.arin.movie.MovieMaker.startRender(app, movieTokens().joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
-                movieTalkSpace, pictures = if (perchanceOnly) "perchance" else "any", format = movieFormat)) {
+                movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; movieKaggle -> "kaggle"; else -> "any" },
+                format = movieFormat, kaggleUser = if (movieKaggle) movieKaggleUser else "", kaggleKey = if (movieKaggle) movieKaggleKey else "")) {
             movieFail("Couldn't start rendering.")
             return false
         }

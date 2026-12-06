@@ -106,7 +106,20 @@ def find_face(img, models, where="center"):
         det = _det[(w, h)] = cv2.FaceDetectorYN.create(os.path.join(models, "yunet.onnx"), "", (w, h), 0.6, 0.3, 5000)
     n, faces = det.detect(img)
     if faces is None or len(faces) == 0:
-        return None
+        # A character far away (a small face): looked for again in the picture enlarged 2x and 3x.
+        for up in (2, 3):
+            big_img = cv2.resize(img, (w * up, h * up), interpolation=cv2.INTER_CUBIC)
+            d2 = _det.get((w * up, h * up))
+            if d2 is None:
+                d2 = _det[(w * up, h * up)] = cv2.FaceDetectorYN.create(
+                    os.path.join(models, "yunet.onnx"), "", (w * up, h * up), 0.5, 0.3, 5000)
+            n, faces = d2.detect(big_img)
+            if faces is not None and len(faces) > 0:
+                faces = faces.copy()
+                faces[:, :14] /= up
+                break
+        if faces is None or len(faces) == 0:
+            return None
     # Big enough faces only (people in the background don't count), then the speaker by place in the frame.
     big = [f for f in faces if f[2] * f[3] >= 0.25 * max(g[2] * g[3] for g in faces)]
     big.sort(key=lambda f: f[0])
@@ -115,12 +128,54 @@ def find_face(img, models, where="center"):
     else:
         pick = big[0] if where == "left" else big[-1]
     x, y, fw, fh = pick[:4]
+    marks = np.array(pick[4:14], dtype=np.float32).reshape(5, 2)
     # Wav2Lip's crop: the face box, a little more below the chin.
     x1, y1 = max(0, int(x)), max(0, int(y))
     x2, y2 = min(w, int(x + fw)), min(h, int(y + fh + 0.1 * fh))
-    if x2 - x1 < 40 or y2 - y1 < 40:
+    if x2 - x1 < 10 or y2 - y1 < 10:
         return None
-    return x1, y1, x2, y2
+    return x1, y1, x2, y2, marks
+
+
+# ---------- a sharp face (GFPGAN): Wav2Lip draws the mouth small, this redraws it at full sharpness ----------
+
+FFHQ = np.array([[192.98138, 239.94708], [318.90277, 240.1936], [256.63416, 314.01935],
+                 [201.26117, 371.41043], [313.08905, 371.15118]], dtype=np.float32)
+_gfp = {}
+
+
+def gfpgan(models):
+    if "s" not in _gfp:
+        path = os.path.join(models, "gfpgan_1.4.onnx")
+        if not os.path.exists(path) or os.environ.get("ARIN_SHARP", "1") != "1":
+            _gfp["s"] = None
+        else:
+            prov = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
+            _gfp["s"] = ort.InferenceSession(path, providers=prov)
+    return _gfp["s"]
+
+
+def sharpen(frame, marks, sess):
+    """Redraws the face sharp (eyes, nose and mouth lined up with GFPGAN's face template), blended in softly."""
+    eyes = sorted(marks[:2].tolist(), key=lambda p: p[0])
+    mouth = sorted(marks[3:5].tolist(), key=lambda p: p[0])
+    src = np.array([eyes[0], eyes[1], marks[2].tolist(), mouth[0], mouth[1]], dtype=np.float32)
+    m, _ = cv2.estimateAffinePartial2D(src, FFHQ, method=cv2.LMEDS)
+    if m is None:
+        return frame
+    face = cv2.warpAffine(frame, m, (512, 512), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    x = (cv2.cvtColor(face, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0 - 0.5) / 0.5
+    y = sess.run(None, {sess.get_inputs()[0].name: x.transpose(2, 0, 1)[None]})[0][0]
+    y = ((y.transpose(1, 2, 0).clip(-1, 1) + 1) / 2 * 255).astype(np.uint8)
+    y = cv2.cvtColor(y, cv2.COLOR_RGB2BGR)
+    inv = cv2.invertAffineTransform(m)
+    h, w = frame.shape[:2]
+    back = cv2.warpAffine(y, inv, (w, h), flags=cv2.INTER_LINEAR)
+    mask = np.zeros((512, 512), np.float32)
+    cv2.ellipse(mask, (256, 280), (170, 215), 0, 0, 360, 1.0, -1)
+    mask = cv2.GaussianBlur(mask, (0, 0), 18)
+    mask = cv2.warpAffine(mask, inv, (w, h))[:, :, None]
+    return (back.astype(np.float32) * mask + frame.astype(np.float32) * (1 - mask)).astype(np.uint8)
 
 
 def read_frames(path):
@@ -180,6 +235,7 @@ def main():
         print("no face in the picture"); return 1
     first = next(b for b in boxes if b)
     boxes = [b or first for b in boxes]
+    sharp = gfpgan(models)
 
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
@@ -196,7 +252,7 @@ def main():
             idx = list(range(b, min(b + BATCH, n_frames)))
             refs = []
             for k in idx:
-                x1, y1, x2, y2 = boxes[k]
+                x1, y1, x2, y2, _ = boxes[k]
                 face = cv2.resize(frames[k][y1:y2, x1:x2], (96, 96))
                 masked = face.copy()
                 masked[96 // 2:] = 0
@@ -205,7 +261,7 @@ def main():
             vid_b = (np.stack(refs).astype(np.float32) / 255.0)                             # (B, 6, 96, 96)
             gen = sess.run(None, {"mel": mel_b, "vid": vid_b})[0]                           # (B, 3, 96, 96)
             for k, g in zip(idx, gen):
-                x1, y1, x2, y2 = boxes[k]
+                x1, y1, x2, y2, marks = boxes[k]
                 bh, bw = y2 - y1, x2 - x1
                 # Only the lower face changes, blended in softly: the eyes and the rest keep the picture's sharpness.
                 ys = np.clip((np.arange(bh) / bh - 0.45) / 0.2, 0, 1)
@@ -216,6 +272,12 @@ def main():
                 patch = cv2.resize(mouth, (bw, bh))
                 region = frame[y1:y2, x1:x2].astype(np.float32)
                 frame[y1:y2, x1:x2] = (patch * blend + region * (1 - blend)).astype(np.uint8)
+                if sharp is not None and (x2 - x1) >= 48:   # a far-away face is too small to redraw
+                    try:
+                        frame = sharpen(frame, marks, sharp)
+                    except Exception as e:
+                        print(f"sharpen skipped: {e}")
+                        sharp = None
                 enc.stdin.write(frame.tobytes())
             print(f"frames {idx[-1] + 1}/{n_frames}", flush=True)
     finally:
