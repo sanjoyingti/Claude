@@ -280,7 +280,9 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
-            if (vm.movieKaggle) KaggleKey(vm, fieldColors)
+            if (vm.movieKaggle) KaggleAccounts(vm, fieldColors)
+            // Are Hugging Face and Kaggle connected? (owner's request) — checked on tap, shown under each key.
+            TextButton(onClick = { vm.checkConnections() }) { Text("Check connections") }
             if (open) {
                 // Keys are hidden once saved: only "saved", with Remove (owner's request).
                 SavedKeys(
@@ -289,6 +291,7 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                     onRemove = { vm.removeAnyMovieToken(it) },
                     onAdd = { vm.saveNewMovieToken(it) },
                     fieldColors = fieldColors,
+                    status = { vm.connection["hf:$it"] },
                 )
                 Text(
                     "When a token's free time is used up (or it expired), the next one is used. When all are used up, characters " +
@@ -346,6 +349,7 @@ private fun SavedKeys(
     onRemove: (String) -> Unit,
     onAdd: (String) -> Unit,
     fieldColors: androidx.compose.material3.TextFieldColors,
+    status: (String) -> String? = { null },
 ) {
     val colors = MaterialTheme.colorScheme
     var adding by rememberSaveable { mutableStateOf(false) }
@@ -357,6 +361,7 @@ private fun SavedKeys(
             Text("✓ Key ${i + 1} saved  ••••${k.takeLast(4)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = { onRemove(k) }) { Text("Remove") }
         }
+        status(k)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("✓")) colors.primary else colors.error) }
     }
     if (adding) {
         OutlinedTextField(
@@ -375,31 +380,45 @@ private fun SavedKeys(
     } else TextButton(onClick = { adding = true }) { Text("+ Add a key") }
 }
 
-/** The Kaggle account Arin uses for its free GPUs: typed once, then shown only as saved. */
+/** Kaggle accounts Arin uses for its free GPUs, in turn: typed once, then shown only as saved, with their status. */
 @Composable
-private fun KaggleKey(vm: ChatViewModel, fieldColors: androidx.compose.material3.TextFieldColors) {
+private fun KaggleAccounts(vm: ChatViewModel, fieldColors: androidx.compose.material3.TextFieldColors) {
     val colors = MaterialTheme.colorScheme
     val uri = LocalUriHandler.current
+    var adding by rememberSaveable { mutableStateOf(false) }
     var user by rememberSaveable { mutableStateOf("") }
     var key by rememberSaveable { mutableStateOf("") }
-    if (vm.movieKaggleUser.isNotBlank() && vm.movieKaggleKey.isNotBlank()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("✓ Kaggle saved (${vm.movieKaggleUser})", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { vm.saveKaggle("", "") }) { Text("Remove") }
+    Text("Kaggle accounts (free, about 30 GPU hours a week each)", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(top = 8.dp))
+    vm.movieKaggleAccounts.forEach { (u, _) ->
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("✓ $u saved", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = { vm.removeKaggleAccount(u) }) { Text("Remove") }
+            }
+            vm.connection["kaggle:$u"]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("✓")) colors.primary else colors.error) }
         }
-        return
     }
-    Text("Kaggle account (free, about 30 GPU hours a week)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Kaggle username") }, singleLine = true,
-        colors = fieldColors, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("Kaggle API token") }, singleLine = true,
-        visualTransformation = PasswordVisualTransformation(), colors = fieldColors, modifier = Modifier.fillMaxWidth())
-    Row {
-        TextButton(onClick = { if (user.isNotBlank() && key.isNotBlank()) { vm.saveKaggle(user.trim(), key.trim()); user = ""; key = "" } }) { Text("Save") }
-        TextButton(onClick = { uri.openUri("https://www.kaggle.com/settings") }) { Text("Get it (Settings → API → Generate New Token)") }
-    }
-    Text("Verify your phone number on Kaggle once (Settings) — it's needed for its free GPUs.",
-        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    if (vm.movieKaggleAccounts.isEmpty() && !adding) adding = true
+    if (adding) {
+        OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Kaggle username") }, singleLine = true,
+            colors = fieldColors, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("Kaggle API token") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), colors = fieldColors, modifier = Modifier.fillMaxWidth())
+        Row {
+            TextButton(onClick = {
+                if (user.isNotBlank() && key.isNotBlank()) { vm.addKaggleAccount(user.trim(), key.trim()); user = ""; key = ""; adding = false }
+            }) { Text("Save") }
+            if (vm.movieKaggleAccounts.isNotEmpty()) TextButton(onClick = { user = ""; key = ""; adding = false }) { Text("Cancel") }
+            TextButton(onClick = { uri.openUri("https://www.kaggle.com/settings") }) { Text("Get a token") }
+        }
+        Text("On kaggle.com: Settings → verify your phone number (needed for free GPUs), then API → Generate New Token.",
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    } else TextButton(onClick = { adding = true }) { Text("+ Add another Kaggle account") }
+    if (vm.movieKaggleAccounts.size > 1)
+        Text("When one account's weekly GPU time is used up (or its token stops working), the next is used. Kaggle allows one " +
+            "account per person: only add accounts of different people who agreed.",
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
 }
 
 /** Talk to the director while the film is being made: notes steer the shots that aren't filmed yet. */

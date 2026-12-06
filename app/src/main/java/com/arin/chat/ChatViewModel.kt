@@ -33,6 +33,8 @@ import com.arin.llm.Turn
 import com.arin.llm.WebSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.launch
@@ -1679,7 +1681,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 for ((k, i) in missing.withIndex()) {
                     if (perchanceStop) break
                     val f = com.arin.movie.MovieMaker.stillFile(app, i)
-                    movieStatus("Pictures from Perchance: shot ${i + 1}/${bible.shots.size}" + if (round > 1) " (again)" else "",
+                    movieStatus("Pictures: shot ${i + 1}/${bible.shots.size}" + (if (round > 1) " (again)" else "") + " · by Perchance",
                         (bible.shots.size - missing.size + k) * 0.3f / bible.shots.size)
                     val shot = bible.shots[i]
                     val vertical = movieFormat == "9:16"
@@ -1740,14 +1742,67 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Kaggle makes the moving and speaking shots on its free GPUs (owner's request, 2026-12-06). */
     var movieKaggle by mutableStateOf(moviePrefs().getBoolean("kaggle", false))
         private set
-    var movieKaggleUser by mutableStateOf(moviePrefs().getString("kaggle_user", "").orEmpty())
-        private set
-    var movieKaggleKey by mutableStateOf(moviePrefs().getString("kaggle_key", "").orEmpty())
-        private set
+    /** Kaggle accounts (username to token), used in turn: the next when one's weekly GPU time is used up. */
+    val movieKaggleAccounts = androidx.compose.runtime.mutableStateListOf<Pair<String, String>>().apply {
+        runCatching {
+            val arr = org.json.JSONArray(moviePrefs().getString("kaggle_accounts", "[]"))
+            for (k in 0 until arr.length()) arr.optJSONObject(k)?.let { add(it.optString("user") to it.optString("key")) }
+        }
+        // The one account saved before several were possible.
+        val u = moviePrefs().getString("kaggle_user", "").orEmpty(); val k = moviePrefs().getString("kaggle_key", "").orEmpty()
+        if (u.isNotBlank() && k.isNotBlank() && none { it.first == u }) add(0, u to k)
+    }
 
-    fun saveKaggle(user: String, key: String) {
-        movieKaggleUser = user; movieKaggleKey = key
-        moviePrefs().edit().putString("kaggle_user", user).putString("kaggle_key", key).apply()
+    private fun saveKaggleAccounts() {
+        val arr = org.json.JSONArray()
+        movieKaggleAccounts.forEach { arr.put(org.json.JSONObject().put("user", it.first).put("key", it.second)) }
+        moviePrefs().edit().putString("kaggle_accounts", arr.toString()).remove("kaggle_user").remove("kaggle_key").apply()
+    }
+
+    fun addKaggleAccount(user: String, key: String) {
+        movieKaggleAccounts.removeAll { it.first == user }
+        movieKaggleAccounts += user to key
+        saveKaggleAccounts()
+    }
+
+    fun removeKaggleAccount(user: String) { movieKaggleAccounts.removeAll { it.first == user }; saveKaggleAccounts(); connection.remove("kaggle:$user") }
+
+    /** "Connected" checks (owner's request): per Hugging Face token / Kaggle account, a short plain status. */
+    val connection = androidx.compose.runtime.mutableStateMapOf<String, String>()
+
+    fun checkConnections() {
+        val tokens = movieTokens()
+        val accounts = movieKaggleAccounts.toList()
+        tokens.forEach { connection["hf:$it"] = "checking…" }
+        accounts.forEach { connection["kaggle:${it.first}"] = "checking…" }
+        ArinApp.scope.launch(Dispatchers.IO) {
+            val http = com.arin.builder.Http.client
+            for (t in tokens) {
+                val r = runCatching {
+                    http.newCall(okhttp3.Request.Builder().url("https://huggingface.co/api/whoami-v2")
+                        .header("Authorization", "Bearer $t").build()).execute().use { res ->
+                        if (res.isSuccessful) "✓ connected as " + (org.json.JSONObject(res.body?.string().orEmpty()).optString("name").ifBlank { "your account" })
+                        else if (res.code == 401) "✗ not working (the token was refused — expired or wrong)"
+                        else "✗ not working (Hugging Face answered ${res.code})"
+                    }
+                }.getOrElse { "✗ couldn't reach Hugging Face (${it.message?.take(60)})" }
+                withContext(Dispatchers.Main) { connection["hf:$t"] = r }
+            }
+            for ((u, k) in accounts) {
+                val r = runCatching {
+                    val body = """{"group":"PROFILE","kernelType":"all","language":"all","outputType":"all","page":1,"pageSize":1}"""
+                        .toRequestBody("application/json".toMediaType())
+                    val req = okhttp3.Request.Builder().url("https://api.kaggle.com/v1/kernels.KernelsApiService/ListKernels").post(body)
+                        .header("Authorization", if (Regex("[0-9a-f]{32}").matches(k)) okhttp3.Credentials.basic(u, k) else "Bearer $k").build()
+                    http.newCall(req).execute().use { res ->
+                        if (res.isSuccessful) "✓ connected ($u)"
+                        else if (res.code == 401 || res.code == 403) "✗ not working (the token was refused — expired or wrong)"
+                        else "✗ not working (Kaggle answered ${res.code})"
+                    }
+                }.getOrElse { "✗ couldn't reach Kaggle (${it.message?.take(60)})" }
+                withContext(Dispatchers.Main) { connection["kaggle:$u"] = r }
+            }
+        }
     }
 
     /** Perchance, Kaggle, or both — at least one stays on. */
@@ -1860,7 +1915,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (!movieToolsReady(app)) return@launch
                 var parts = com.arin.movie.MovieMaker.splitScript(script)
                 var steps = parts.size + 1
-                movieStatus("Planning: cast and look (step 1 of $steps)", 0f)
+                movieStatus("Planning: cast and look (step 1 of $steps) · by $movieDirectorLabel (main model)", 0f)
                 val castRaw = askDirector(com.arin.movie.MovieMaker.CAST, script)
                 val cast = com.arin.movie.MovieMaker.parseCast(castRaw)
                     ?: com.arin.movie.MovieMaker.parseCast(askDirector(com.arin.movie.MovieMaker.CAST, script))
@@ -1875,7 +1930,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 var sceneSecs: Int? = null
                 if (target != null && target > 90) {
                     val count = (target / 60).coerceIn(2, 40)
-                    movieStatus("Planning: the story in $count scenes", 0.5f / steps)
+                    movieStatus("Planning: the story in $count scenes · by $movieDirectorLabel (main model)", 0.5f / steps)
                     var scenes = com.arin.movie.MovieMaker.parseScenes(askDirector(com.arin.movie.MovieMaker.scenesPrompt(count, target), script))
                     if (scenes.size < 2) scenes = com.arin.movie.MovieMaker.parseScenes(askDirector(com.arin.movie.MovieMaker.scenesPrompt(count, target), script))
                     if (scenes.size >= 2) {
@@ -1887,7 +1942,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val shots = mutableListOf<com.arin.movie.MovieMaker.Shot>()
                 for ((k, part) in parts.withIndex()) {
-                    movieStatus("Planning: writing shots — part ${k + 1} of ${parts.size}", (k + 1f) / steps)
+                    movieStatus("Planning: writing shots — part ${k + 1} of ${parts.size} · by $movieDirectorLabel (main model)", (k + 1f) / steps)
                     val previous = shots.takeLast(2).joinToString(" / ") { it.action }
                     val partText = sceneSecs?.let { part + "\n\n" + com.arin.movie.MovieMaker.sceneLengthNote(it) } ?: part
                     var got = com.arin.movie.MovieMaker.parseShots(askDirector(com.arin.movie.MovieMaker.shotsPrompt(castJson, previous, movieNotes.toList()), partText))
@@ -1966,7 +2021,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (perchanceStop) return false
         if (!com.arin.movie.MovieMaker.startRender(app, movieTokens().joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
                 movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; movieKaggle -> "kaggle"; else -> "any" },
-                format = movieFormat, kaggleUser = if (movieKaggle) movieKaggleUser else "", kaggleKey = if (movieKaggle) movieKaggleKey else "")) {
+                format = movieFormat, kaggleAccounts = if (movieKaggle) movieKaggleAccounts.toList() else emptyList())) {
             movieFail("Couldn't start rendering.")
             return false
         }

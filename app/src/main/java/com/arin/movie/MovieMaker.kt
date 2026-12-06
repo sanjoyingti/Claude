@@ -360,7 +360,7 @@ object MovieMaker {
 
     suspend fun startRender(context: Context, hfToken: String, space: String, subtitles: Boolean, motion: Boolean,
                             talk: Boolean = false, talkSpace: String = "", pictures: String = "", format: String = "16:9",
-                            kaggleUser: String = "", kaggleKey: String = ""): Boolean {
+                            kaggleAccounts: List<Pair<String, String>> = emptyList()): Boolean {
         val d = dir(context)
         if (!File(d, "project.json").exists()) return false
         context.assets.open("movie-render.py").use { input -> File(d, "render.py").outputStream().use { input.copyTo(it) } }
@@ -374,8 +374,8 @@ object MovieMaker {
             "ARIN_TALK=${if (talk) 1 else 0} ARIN_TALK_SPACE=\"$(echo '${b64(talkSpace)}' | base64 -d)\" " +
             "ARIN_PICTURES=${if (pictures == "perchance" || pictures == "kaggle") pictures else "any"} " +
             "ARIN_FORMAT=${if (format == "9:16") "9:16" else "16:9"} " +
-            "ARIN_KAGGLE=${if (kaggleUser.isNotBlank() && kaggleKey.isNotBlank()) 1 else 0} " +
-            "ARIN_KAGGLE_USER=\"$(echo '${b64(kaggleUser)}' | base64 -d)\" ARIN_KAGGLE_KEY=\"$(echo '${b64(kaggleKey)}' | base64 -d)\""
+            "ARIN_KAGGLE=${if (kaggleAccounts.isNotEmpty()) 1 else 0} " +
+            "ARIN_KAGGLE_ACCOUNTS=\"$(echo '${b64(JSONArray(kaggleAccounts.map { JSONObject().put("user", it.first).put("key", it.second) }).toString())}' | base64 -d)\""
         val r = Shell.run(
             context,
             "cd $DIR && pkill -f 'movie/[r]ender.py' 2>/dev/null; rm -f progress; " +

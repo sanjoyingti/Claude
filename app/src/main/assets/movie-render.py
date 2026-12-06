@@ -39,9 +39,20 @@ HF_TOKEN = TOKENS[0] if TOKENS else ""
 PICTURES = os.environ.get("ARIN_PICTURES", "").strip()
 MODELS = "/root/movie-models"
 # Kaggle's free GPUs make the moving and speaking shots (owner's request, 2026-12-06), with the owner's own key.
-KAGGLE_USER = os.environ.get("ARIN_KAGGLE_USER", "").strip()
-KAGGLE_KEY = os.environ.get("ARIN_KAGGLE_KEY", "").strip()
-KAGGLE = bool(KAGGLE_USER and KAGGLE_KEY) and os.environ.get("ARIN_KAGGLE", "0") == "1"
+# Several Kaggle accounts (owner's request): when one's weekly GPU time is used up or its token stops working, the next.
+KAGGLE_ACCOUNTS = []
+try:
+    for _a in json.loads(os.environ.get("ARIN_KAGGLE_ACCOUNTS", "") or "[]"):
+        if _a.get("user") and _a.get("key"):
+            KAGGLE_ACCOUNTS.append((_a["user"].strip(), _a["key"].strip()))
+except Exception:
+    pass
+if os.environ.get("ARIN_KAGGLE_USER", "").strip() and os.environ.get("ARIN_KAGGLE_KEY", "").strip():
+    _one = (os.environ["ARIN_KAGGLE_USER"].strip(), os.environ["ARIN_KAGGLE_KEY"].strip())
+    if _one not in KAGGLE_ACCOUNTS:
+        KAGGLE_ACCOUNTS.insert(0, _one)
+KAGGLE_USER, KAGGLE_KEY = KAGGLE_ACCOUNTS[0] if KAGGLE_ACCOUNTS else ("", "")
+KAGGLE = bool(KAGGLE_ACCOUNTS) and os.environ.get("ARIN_KAGGLE", "0") == "1"
 KAGGLE_JOB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kaggle_job.py")
 TALK_OFFLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "talk_offline.py")
 SPACE = os.environ.get("ARIN_SPACE", "").strip()
@@ -252,6 +263,9 @@ def get_image(i, s):
     return False
 
 
+VOICE_BY = {}   # shot -> who made its voice (shown in the log)
+
+
 def get_voice(i, s):
     path = f"s{i}.mp3"
     line = (s.get("line") or "").strip()
@@ -264,11 +278,13 @@ def get_voice(i, s):
             run(["curl", "-sL", "--max-time", "120", "-A", "Arin", "-e", "https://arin.app", url, "-o", path], 140)
             p = probe(path)
             if p and p[2] and p[0] > 0.3:
+                VOICE_BY[i] = "Pollinations (online voice)"
                 return True
             log(f"shot {i}: voice failed, attempt {attempt + 1}")
             backoff(attempt)
         # The free online voice didn't come: the same line, spoken offline on the phone (Piper).
         if line and piper_voice(i, s, line):
+            VOICE_BY[i] = "Piper (offline voice on the phone)"
             return True
     # No line, or TTS unavailable: room-tone silence so the shot still has its planned length.
     secs = str(max(2.5, float(s.get("seconds") or 4)))
@@ -643,9 +659,33 @@ def kaggle_ready():
 
 
 def kaggle_pass(state):
-    """Sends the shots that aren't finished to Kaggle in one run and brings back their moving/speaking clips."""
+    """Kaggle accounts in turn: the next one when an account's weekly GPU time is used up or its token is refused."""
+    global KAGGLE_USER, KAGGLE_KEY
     if not KAGGLE or MODE == "motion":
         return
+    if not kaggle_ready():
+        say("Kaggle: couldn't set up its tools — the shots are made the other ways.")
+        return
+    rested = load("kaggle_accounts.json", {})
+    for user, key in KAGGLE_ACCOUNTS:
+        if time.time() < rested.get(user, 0):
+            continue
+        KAGGLE_USER, KAGGLE_KEY = user, key
+        result = kaggle_run(state)
+        if result in ("quota", "auth"):
+            rested[user] = time.time() + (7 * 24 * 3600 if result == "auth" else 24 * 3600)
+            save("kaggle_accounts.json", rested)
+            say(f"Kaggle account {user}: " + ("its token was refused" if result == "auth" else "its free GPU time is used up")
+                + (" — trying the next account." if len(KAGGLE_ACCOUNTS) > 1 else "."))
+            continue
+        if result != "more":
+            return
+    # Every account tried (or resting): the rest of the shots are made the other ways.
+
+
+def kaggle_run(state):
+    """Sends the shots that aren't finished to Kaggle in one run and brings back their moving/speaking clips.
+    Returns "nothing", "ok", "more" (some shots still to do), "quota", "auth" or "fail"."""
     todo = []
     for i, s in enumerate(SHOTS):
         rec = state.get(str(i), {})
@@ -655,11 +695,8 @@ def kaggle_pass(state):
             continue
         todo.append(i)
     if not todo:
-        return
-    if not kaggle_ready():
-        say("Kaggle: couldn't set up its tools — the shots are made the other ways.")
-        return
-    say(f"Kaggle: getting {len(todo)} shot(s) ready (pictures and voices)…")
+        return "nothing"
+    say(f"Kaggle ({KAGGLE_USER}): getting {len(todo)} shot(s) ready (pictures and voices)…")
     inp = os.path.join(D, "kaggle_in")
     os.makedirs(inp, exist_ok=True)
     for f in os.listdir(inp):
@@ -684,7 +721,7 @@ def kaggle_pass(state):
             job["where"] = "left" if "left" in where else "right" if "right" in where else "center"
         jobs.append(job)
     if not jobs:
-        return
+        return "nothing"
     with open(os.path.join(inp, "jobs.json"), "w") as f:
         json.dump(jobs, f)
     subprocess.run(["cp", TALK_OFFLINE, os.path.join(inp, "talk_offline.py")])
@@ -696,8 +733,11 @@ def kaggle_pass(state):
     if not ok:
         ok, msg = kaggle(["datasets", "create", "-p", inp, "-r", "skip"], 1800)
     if not ok:
+        low = msg.lower()
+        if "401" in low or "unauthenticated" in low or "authentication required" in low or "unauthorized" in low:
+            return "auth"
         say("Kaggle: couldn't upload the shots (" + msg.strip()[-120:] + ") — the shots are made the other ways.")
-        return
+        return "fail"
     for _ in range(60):   # the new files are processed before a notebook can read them
         ok, msg = kaggle(["datasets", "status", ds], 120)
         if "ready" in msg.lower():
@@ -711,21 +751,25 @@ def kaggle_pass(state):
         json.dump({"id": kid, "title": "arin-movie-job", "code_file": "job.py", "language": "python",
                    "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
                    "dataset_sources": [ds], "competition_sources": [], "kernel_sources": []}, f)
-    say(f"Kaggle: making {len(jobs)} moving shot(s) on its free GPUs — this takes a while…")
+    say(f"Kaggle: making {len(jobs)} moving shot(s) · by Kaggle ({KAGGLE_USER}, Wan 2.2 on free T4 GPUs) — this takes a while…")
     ok, msg = kaggle(["kernels", "push", "-p", kd, "--accelerator", "NvidiaTeslaT4"], 600)
     if not ok:
         low = msg.lower()
+        if "quota" in low or "exceed" in low:
+            return "quota"
+        if "401" in low or "unauthenticated" in low or "unauthorized" in low:
+            return "auth"
         why = "phone verification is needed on kaggle.com for GPUs and internet" if "verif" in low or "phone" in low \
-            else "the weekly free GPU time is used up" if "quota" in low else msg.strip()[-120:]
-        say(f"Kaggle: couldn't start ({why}) — the shots are made the other ways.")
-        return
+            else msg.strip()[-120:]
+        say(f"Kaggle ({KAGGLE_USER}): couldn't start ({why}).")
+        return "auth" if "verif" in low or "phone" in low else "fail"
     t0, status = time.time(), ""
     while time.time() - t0 < 12 * 3600:
         time.sleep(90)
         ok, msg = kaggle(["kernels", "status", kid], 120)
         status = msg.lower()
         mins = int((time.time() - t0) / 60)
-        say(f"Kaggle: working on {len(jobs)} shot(s) — {mins} min so far")
+        say(f"Kaggle: working on {len(jobs)} shot(s) · by Kaggle ({KAGGLE_USER}) — {mins} min so far")
         if any(k in status for k in ("complete", "error", "cancel")):
             break
     out_dir = os.path.join(D, "kaggle_out")
@@ -739,9 +783,12 @@ def kaggle_pass(state):
             got += 1
     for e in (rep_.get("errors") or [])[:20]:
         log("kaggle job: " + e)
-    if "error" in status and not rep_:
-        say("Kaggle: the run stopped with an error (often the weekly free GPU time) — the rest is made the other ways.")
     say(f"Kaggle: {len(rep_.get('done') or [])} moving shot(s), {len(rep_.get('talk') or [])} speaking — back in Arin.")
+    errs = " ".join(rep_.get("errors") or []).lower()
+    if ("error" in status and not rep_.get("done")) or "quota" in errs:
+        return "quota"   # usually the account's weekly free GPU time
+    left = [i for i in todo if not os.path.exists(f"s{i}.raw.mp4")]
+    return "more" if left else "ok"
 
 
 # ---------- main ----------
@@ -781,7 +828,9 @@ def main():
         if done and not (MODE == "motion" and rec["status"] == "still" and gpu_available()):
             continue
 
-        say(f"Shot {i + 1}/{n}: picture")
+        say(f"Shot {i + 1}/{n}: picture · by " + ("Perchance" if PICTURES == "perchance" else
+            "Kaggle (Wan 2.2)" if PICTURES == "kaggle" and os.path.exists(f"s{i}.raw.mp4") else
+            "Perchance" if os.path.exists(f"s{i}.jpg") else "Pollinations"))
         if not get_image(i, s):
             state[key] = {"status": "failed", "reason": "image provider failed"}
             save("state.json", state)
@@ -789,14 +838,18 @@ def main():
             continue
         say(f"Shot {i + 1}/{n}: voice")
         get_voice(i, s)
+        if VOICE_BY.get(i):
+            say(f"Shot {i + 1}/{n}: voice · by {VOICE_BY[i]}")
 
         # Made on Kaggle already: the moving shot (and maybe the speaking one) are here.
         motion = bool((probe(f"s{i}.raw.mp4") or (0, False))[1])
+        if motion:
+            say(f"Shot {i + 1}/{n}: real motion · by Kaggle (Wan 2.2) — made earlier")
         fails = 0
         while not motion and fails < MAX_MOTION_TRIES and gpu_available():
             tok = live_token()
             try:
-                say(f"Shot {i + 1}/{n}: real motion (Hugging Face)")
+                say(f"Shot {i + 1}/{n}: real motion · by Hugging Face ({SPACE}, token {TOKENS.index(tok) + 1})")
                 motion = get_motion(i, s, tok)
             except Quota as e:
                 log(f"shot {i}: a token's free GPU time is used up: {e}")
@@ -817,19 +870,21 @@ def main():
         if (MODE != "motion" and TALK and (s.get("line") or "").strip() and sp in CHARS
                 and sp in (s.get("characters") or []) and (probe(f"s{i}.mp3") or (0,))[0] > 0.3):
             talked = bool((probe(f"s{i}.talk.mp4") or (0, False))[1])   # spoken on Kaggle already
+            if talked:
+                say(f"Shot {i + 1}/{n}: {CHARS[sp].get('name', 'character')} speaking · by Kaggle (Wav2Lip + GFPGAN) — made earlier")
             who = CHARS[sp].get("name", "character")
             where = ((s.get("positions") or {}).get(sp) or "center").lower()
             where = "left" if "left" in where else "right" if "right" in where else "center"
             if motion and not talked:
                 # A moving shot: the mouth is synced onto the movement, frame by frame, on the phone.
-                say(f"Shot {i + 1}/{n}: {who} speaking (lip-sync on the moving shot)")
+                say(f"Shot {i + 1}/{n}: {who} speaking · by the phone (Wav2Lip + GFPGAN, on the moving shot)")
                 talked = offline_talk(i, f"s{i}.raw.mp4", where)
             # 1) The talking Space, with the first token that still has free GPU time (the next one when it runs out).
             fails = 0
             while not talked and fails < 2 and talk_available():
                 tok = live_token()
                 try:
-                    say(f"Shot {i + 1}/{n}: {who} speaking (lip-sync, Hugging Face)")
+                    say(f"Shot {i + 1}/{n}: {who} speaking · by Hugging Face ({TALK_SPACE}, token {TOKENS.index(tok) + 1})")
                     talked = get_talk(i, s, tok)
                 except Quota as e:
                     log(f"shot {i}: a token's free GPU time is used up: {e}")
@@ -845,7 +900,7 @@ def main():
                     backoff(fails)
             # 2) No token left (or the Space failed): offline on the phone.
             if not talked:
-                say(f"Shot {i + 1}/{n}: {who} speaking (lip-sync on the phone)")
+                say(f"Shot {i + 1}/{n}: {who} speaking · by the phone (Wav2Lip + GFPGAN)")
                 talked = offline_talk(i, f"s{i}.jpg", where)
             if talked:
                 say(f"Shot {i + 1}/{n}: editing")
@@ -869,7 +924,7 @@ def main():
     n = len(SHOTS)
     state = {k: v for k, v in state.items() if k.isdigit() and int(k) < n}
     # ---- assemble the film ----
-    say("Final cut: assembling")
+    say("Final cut: assembling · by the phone (ffmpeg)")
     clips = [i for i in range(n) if state.get(str(i), {}).get("status") in ("motion", "still", "talk")]
     if not clips:
         say("FAILED")
