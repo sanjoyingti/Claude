@@ -646,6 +646,12 @@ def build_clip(i, s, motion, src=None):
 _KT = threading.local()
 
 
+# With many accounts (owner: "as many as he wants"), only a few Kaggle tools run at once on the phone: each is a
+# whole Python program, and dozens together would run the phone out of memory.
+_KSEM = threading.Semaphore(4)
+_KFOLLOW = threading.Semaphore(8)   # live progress readers (each stays open for the whole run)
+
+
 def _kuser():
     return getattr(_KT, "user", KAGGLE_USER)
 
@@ -679,7 +685,8 @@ def kaggle_whoami():
     code = ("from kaggle.api.kaggle_api_extended import KaggleApi\n"
             "a = KaggleApi(); a.authenticate(); print('USER=' + str(a.get_config_value('username')))")
     try:
-        r = subprocess.run(["python3", "-c", code], capture_output=True, text=True, timeout=120, env=kaggle_env())
+        with _KSEM:
+            r = subprocess.run(["python3", "-c", code], capture_output=True, text=True, timeout=120, env=kaggle_env())
         m = re.search(r"USER=(\S+)", r.stdout)
         if m and m.group(1) not in ("None", ""):
             return m.group(1)
@@ -698,7 +705,8 @@ def kaggle(args, timeout=600):
             f.write(_kkey())
         os.chmod(tok, 0o600)
     try:
-        r = subprocess.run(["python3", "-m", "kaggle"] + args, capture_output=True, text=True, timeout=timeout, env=env)
+        with _KSEM:
+            r = subprocess.run(["python3", "-m", "kaggle"] + args, capture_output=True, text=True, timeout=timeout, env=env)
         text = (r.stdout + r.stderr)
         log(f"kaggle ({_kuser()}) " + " ".join(args[:2]) + ": " + text[-400:].replace("\n", " | "))
         if r.returncode != 0:
@@ -711,6 +719,53 @@ def kaggle(args, timeout=600):
     except Exception as e:
         log(f"kaggle failed: {e}")
         return False, str(e)
+
+
+def kaggle_gpu_left():
+    """This account's free GPU time left this week, in hours, and when it refills (None when Kaggle doesn't say)."""
+    code = ("from kaggle.api.kaggle_api_extended import KaggleApi\n"
+            "a = KaggleApi(); a.authenticate(); r = a.quota_view(); q = r.gpu_quota\n"
+            "left = (q.total_time_allowed - q.time_used - (q.time_reserved or q.time_used * 0)).total_seconds() / 3600\n"
+            "print('LEFT=%.2f' % left); print('REFILL=' + str(r.quota_refresh_time))")
+    try:
+        with _KSEM:
+            r = subprocess.run(["python3", "-c", code], capture_output=True, text=True, timeout=120, env=kaggle_env())
+        m = re.search(r"LEFT=(-?[\d.]+)", r.stdout)
+        if m:
+            refill = re.search(r"REFILL=(.*)", r.stdout)
+            return float(m.group(1)), (refill.group(1).strip() if refill else "")
+        log(f"kaggle quota ({_kuser()}): " + (r.stdout + r.stderr)[-300:].replace("\n", " | "))
+    except Exception as e:
+        log(f"kaggle quota failed: {e}")
+    return None, ""
+
+
+def kaggle_with_gpu(accounts, rested):
+    """Only the accounts that still have free GPU time this week (owner's request, 2026-12-07): one that ran out
+    rests until Kaggle refills it, and the others take its shots."""
+    found = {}
+
+    def one(user, key):
+        _KT.user, _KT.key = user, key
+        found[user] = kaggle_gpu_left()
+    threads = [threading.Thread(target=one, args=a, daemon=True) for a in accounts]   # all accounts checked together
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    keep = []
+    for user, key in accounts:
+        left, refill = found.get(user, (None, ""))
+        if left is not None and left < 0.5:
+            rested[user] = time.time() + 24 * 3600
+            save("kaggle_accounts.json", rested)
+            say(f"Kaggle account {user}: no free GPU time left this week ({max(left, 0):.1f} h)"
+                + (f", refills {refill[:16]}" if refill else "") + " — the other accounts take its shots.")
+            continue
+        if left is not None:
+            log(f"kaggle ({user}): {left:.1f} h of GPU time left this week")
+        keep.append((user, key))
+    return keep
 
 
 def kaggle_version():
@@ -777,6 +832,8 @@ _KPROG_SAID = [-1]
 def kaggle_follow(kid, env, user, stop):
     """Reads the Kaggle run's live log (its ARIN_PROGRESS lines) until the run ends."""
     while not stop.is_set():
+        if not _KFOLLOW.acquire(timeout=60):
+            continue   # other accounts' readers are open: wait for a free one (this run's bar fills when it's back)
         try:
             p = subprocess.Popen(["python3", "-m", "kaggle", "kernels", "logs", kid, "-f"], stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
@@ -792,6 +849,8 @@ def kaggle_follow(kid, env, user, stop):
             p.kill()
         except Exception as e:
             log(f"kaggle ({user}) live log: {e}")
+        finally:
+            _KFOLLOW.release()
         stop.wait(20)   # the stream ended or dropped: read it again while the run goes on
 
 
@@ -809,7 +868,22 @@ def kaggle_progress_say(user):
     say(f"Kaggle progress: {pct}%" + (f" — {what} · {user}" if what else ""))
 
 
-def _kaggle_account(user, key, jobs, results):
+# Kaggle runs still going when the film was stopped (owner's request, 2026-12-07): picked up again on Resume
+# instead of being sent again. user -> {"kid": …, "jobs": […]}
+_KRUNS_LOCK = threading.Lock()
+
+
+def kaggle_run_saved(user, rec):
+    with _KRUNS_LOCK:
+        runs = load("kaggle_runs.json", {})
+        if rec is None:
+            runs.pop(user, None)
+        else:
+            runs[user] = rec
+        save("kaggle_runs.json", runs)
+
+
+def _kaggle_account(user, key, jobs, results, resume=None):
     """One account's share of the shots, in its own thread."""
     _KT.user, _KT.key, _KT.err = user, key, ""
     try:
@@ -818,7 +892,7 @@ def _kaggle_account(user, key, jobs, results):
             real = kaggle_whoami()
             if real:
                 _KT.user = real
-        results[user] = (kaggle_run(jobs), _kerr())
+        results[user] = (kaggle_run(jobs, resume), _kerr())
     except Exception as e:
         log(f"kaggle ({user}) crashed: {e}")
         results[user] = ("fail", str(e))
@@ -833,8 +907,28 @@ def kaggle_pass(state):
         say("Kaggle: couldn't set up its tools — the shots are made the other ways.")
         return
     rested = load("kaggle_accounts.json", {})
-    working = [(u, k) for u, k in KAGGLE_ACCOUNTS if time.time() >= rested.get(u, 0)]
-    jobs = kaggle_prepare(kaggle_todo(state))
+    # Runs that were still going on Kaggle when the film was stopped: waited for and brought back, not sent again.
+    keys = dict(KAGGLE_ACCOUNTS)
+    again = [(u, keys[u], r) for u, r in load("kaggle_runs.json", {}).items()
+             if u in keys and any(not os.path.exists(f"s{j['i']}.raw.mp4") for j in r.get("jobs") or [])]
+    if again:
+        say(f"Kaggle: picking up {len(again)} run(s) that kept going on Kaggle while the film was stopped.")
+        results, threads = {}, []
+        with _KPROG_LOCK:
+            _KPROG.clear()
+            _KPROG_SAID[0] = -1
+            for u, _, r in again:
+                _KPROG[u] = [0, len(r["jobs"]), ""]
+        for u, k, r in again:
+            t = threading.Thread(target=_kaggle_account, args=(u, k, r["jobs"], results, r), daemon=True)
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join()
+    working = kaggle_with_gpu([(u, k) for u, k in KAGGLE_ACCOUNTS if time.time() >= rested.get(u, 0)], rested)
+    if not working:
+        say("Kaggle: no account has free GPU time left — the shots are made the other ways.")
+    jobs = kaggle_prepare(kaggle_todo(state)) if working else []
     while jobs and working:
         n = min(len(working), len(jobs))
         share = [jobs[j::n] for j in range(n)]   # an even split: shot 1 to account 1, shot 2 to account 2…
@@ -866,19 +960,23 @@ def kaggle_pass(state):
                     + (" — its shots go to the other accounts." if jobs and len(working) > 1 else "."))
             elif result != "fail":
                 still.append((user, key))   # this account worked: it can take more shots
-        working = still
+        working = kaggle_with_gpu(still, rested) if jobs else still   # one that just ran out hands its shots on
         if len(jobs) == before:
             break   # nothing came back this round: the rest of the shots are made the other ways
     # Every account tried (or resting): the rest of the shots are made the other ways.
 
 
-def kaggle_run(jobs):
+def kaggle_run(jobs, resume=None):
     """Sends this account's shots to Kaggle in one run and brings back their moving/speaking clips.
     Returns "nothing", "ok", "more" (some shots still to do), "quota", "auth" or "fail"."""
     if not jobs:
         return "nothing"
     user = _kuser()
     tag = re.sub(r"[^A-Za-z0-9_-]", "_", user)
+    kid = f"{user}/arin-movie-job"
+    if resume:
+        say(f"Kaggle ({user}): picking up its run for shots " + ", ".join(str(j["i"] + 1) for j in jobs) + " — not sent again.")
+        return kaggle_wait(jobs, kid, user, tag)
     inp = os.path.join(D, "kaggle_in", tag)
     os.makedirs(inp, exist_ok=True)
     for f in os.listdir(inp):
@@ -911,7 +1009,6 @@ def kaggle_run(jobs):
     kd = os.path.join(D, "kaggle_kernel", tag)
     os.makedirs(kd, exist_ok=True)
     subprocess.run(["cp", KAGGLE_JOB, os.path.join(kd, "job.py")])
-    kid = f"{user}/arin-movie-job"
     with open(os.path.join(kd, "kernel-metadata.json"), "w") as f:
         json.dump({"id": kid, "title": "arin-movie-job", "code_file": "job.py", "language": "python",
                    "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
@@ -928,6 +1025,12 @@ def kaggle_run(jobs):
             else msg.strip()[-120:]
         say(f"Kaggle ({user}): couldn't start ({why}).")
         return "auth" if "verif" in low or "phone" in low else "fail"
+    kaggle_run_saved(user, {"kid": kid, "jobs": jobs, "t": int(time.time())})
+    return kaggle_wait(jobs, kid, user, tag)
+
+
+def kaggle_wait(jobs, kid, user, tag):
+    """Follows the account's Kaggle run until it ends, then brings its clips back into the film."""
     t0, status = time.time(), ""
     stop = threading.Event()
     threading.Thread(target=kaggle_follow, args=(kid, kaggle_env(), user, stop), daemon=True).start()
@@ -951,6 +1054,7 @@ def kaggle_run(jobs):
     out_dir = os.path.join(D, "kaggle_out", tag)
     os.makedirs(out_dir, exist_ok=True)
     kaggle(["kernels", "output", kid, "-p", out_dir, "-o"], 3600)
+    kaggle_run_saved(user, None)   # brought back: nothing left to pick up
     rep_ = load(os.path.join(out_dir, "report.json"), {})
     got = 0
     for f in os.listdir(out_dir):

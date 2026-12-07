@@ -317,6 +317,30 @@ object MovieMaker {
 
     fun hasProject(context: Context): Boolean = File(dir(context), "project.json").exists()
 
+    /**
+     * What has been made so far for each shot (owner's request, 2026-12-07): its picture, its moving clip from
+     * Kaggle / Hugging Face before lip-sync, and its finished clip — only files that are complete (the finished clip
+     * counts once the renderer has recorded it).
+     */
+    data class ShotFiles(val i: Int, val still: File?, val raw: File?, val clip: File?, val status: String)
+
+    fun shotFiles(context: Context): List<ShotFiles> {
+        val d = dir(context)
+        val count = runCatching { JSONObject(File(d, "project.json").readText()).optJSONArray("shots")?.length() ?: 0 }.getOrDefault(0)
+        val state = runCatching { JSONObject(File(d, "state.json").readText()) }.getOrNull()
+        return (0 until count).map { i ->
+            val status = state?.optJSONObject(i.toString())?.optString("status").orEmpty()
+            fun ok(name: String, min: Long) = File(d, name).takeIf { it.isFile && it.length() >= min }
+            ShotFiles(
+                i = i,
+                still = ok("s$i.jpg", 15_000),
+                raw = ok("s$i.raw.mp4", 10_000),
+                clip = if (status in setOf("motion", "talk", "still")) ok("s$i.mp4", 10_000) else null,
+                status = status,
+            )
+        }
+    }
+
     fun projectTitle(context: Context): String? = runCatching {
         JSONObject(File(dir(context), "project.json").readText()).optString("title")
     }.getOrNull()
@@ -386,7 +410,10 @@ object MovieMaker {
     }
 
     suspend fun stop(context: Context) {
-        Shell.run(context, "pkill -f 'movie/[r]ender.py' 2>/dev/null; echo ok", 30_000)
+        // The renderer and its Kaggle helpers (live log readers, uploads): a Kaggle run itself keeps going on Kaggle
+        // and is picked up on Resume.
+        Shell.run(context, "pkill -f 'movie/[r]ender.py' 2>/dev/null; pkill -f '[k]aggle kernels' 2>/dev/null; " +
+            "pkill -f '[k]aggle datasets' 2>/dev/null; echo ok", 30_000)
     }
 
     enum class State { Idle, Running, Done, Partial, Failed }

@@ -37,6 +37,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -1718,7 +1720,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         faceTries++
                         movieLogLine("Shot ${i + 1}: no clear face for the speaker — drawing it again, closer.")
                     }
-                    if (jpg != null) withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); f.writeBytes(jpg) }
+                    if (jpg != null) {
+                        // Written whole under another name first, so the shots list never shows a half-written picture.
+                        withContext(Dispatchers.IO) {
+                            f.parentFile?.mkdirs()
+                            val tmp = java.io.File(f.parentFile, f.name + ".part")
+                            tmp.writeBytes(jpg)
+                            if (!tmp.renameTo(f)) { f.writeBytes(jpg); tmp.delete() }
+                        }
+                        refreshShots()
+                    }
                     else if (rejected > 0) movieLogLine("Shot ${i + 1}: every picture came out distorted — it's drawn again in the next round.")
                     else movieLogLine("Perchance gave no picture for shot ${i + 1}: ${com.arin.movie.Perchance.lastReason.ifBlank { "no reason given" }}.")
                 }
@@ -1814,9 +1825,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun runChecks(tokens: List<String>, accounts: List<Pair<String, String>>): Pair<List<String>, List<Pair<String, String>>> {
         val http = com.arin.builder.Http.client
-        val goodTokens = mutableListOf<String>()
-        val goodAccounts = mutableListOf<Pair<String, String>>()
-        for (t in tokens) {
+        // Checked several at a time (any number of keys and accounts), not one after another.
+        val goodTokens = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val goodAccounts = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        val gate = kotlinx.coroutines.sync.Semaphore(8)
+        kotlinx.coroutines.coroutineScope { tokens.map { t -> async(Dispatchers.IO) { gate.acquire(); try {
             val r = runCatching {
                 http.newCall(okhttp3.Request.Builder().url("https://huggingface.co/api/whoami-v2")
                     .header("Authorization", "Bearer $t").build()).execute().use { res ->
@@ -1827,8 +1840,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }.getOrElse { "✗ couldn't reach Hugging Face (${it.message?.take(60)})" }
             if (r.startsWith("✓")) goodTokens += t
             withContext(Dispatchers.Main) { connection["hf:$t"] = r }
-        }
-        for ((u, k) in accounts) {
+        } finally { gate.release() } } }.awaitAll() }
+        kotlinx.coroutines.coroutineScope { accounts.map { (u, k) -> async(Dispatchers.IO) { gate.acquire(); try {
             if (!Regex("[0-9a-f]{32}").matches(k)) {
                 val r = runCatching {
                     val req = okhttp3.Request.Builder().url("https://api.kaggle.com/v1/security.OAuthService/IntrospectToken")
@@ -1848,7 +1861,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }.getOrElse { u to "✗ couldn't reach Kaggle (${it.message?.take(60)})" }
                 withContext(Dispatchers.Main) { connection["kaggle:${r.first}"] = r.second }
-                continue
+                return@async
             }
             val r = runCatching {
                 val body = """{"group":"PROFILE","kernelType":"all","language":"all","outputType":"all","page":1,"pageSize":1}"""
@@ -1863,8 +1876,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }.getOrElse { "✗ couldn't reach Kaggle (${it.message?.take(60)})" }
             if (r.startsWith("✓")) goodAccounts += u to k
             withContext(Dispatchers.Main) { connection["kaggle:$u"] = r }
-        }
-        return goodTokens to goodAccounts
+        } finally { gate.release() } } }.awaitAll() }
+        return goodTokens.toList() to goodAccounts.toList()
     }
 
     /** What the pre-start check found working (used for this film only). */
@@ -2172,11 +2185,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Poll the renderer until it finishes. Free GPU queues can be slow, so allow hours, not minutes. */
+    /** What has been made so far, shot by shot (owner's request, 2026-12-07): seen and played while filming goes on. */
+    var movieShots by mutableStateOf<List<com.arin.movie.MovieMaker.ShotFiles>>(emptyList())
+
+    fun refreshShots() {
+        val app = getApplication<Application>()
+        ArinApp.scope.launch(Dispatchers.IO) {
+            val now = com.arin.movie.MovieMaker.shotFiles(app)
+            withContext(Dispatchers.Main) { if (now != movieShots) movieShots = now }
+        }
+    }
+
     private suspend fun watchMovie(app: Application): Boolean {
         val deadline = System.currentTimeMillis() + 5 * 3600_000L
         kotlinx.coroutines.delay(2000)
         while (System.currentTimeMillis() < deadline) {
             val (state, lines) = com.arin.movie.MovieMaker.status(app)
+            refreshShots()
             movieProgress = lines.takeLast(2).joinToString("\n")
             // Kaggle's steps stay in the log (the progress box shows only the last two lines).
             lines.filter { it.startsWith("Kaggle") && !it.startsWith("Kaggle progress") }.forEach { if (it !in movieLog) movieLogLine(it) }
@@ -2248,6 +2273,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Called when the screen opens: show the saved film and keep watching a render that is still going. */
     fun refreshMovie() {
         val app = getApplication<Application>()
+        refreshShots()
         ArinApp.scope.launch {
             movieHasProject = com.arin.movie.MovieMaker.hasProject(app)
             movieTitle = com.arin.movie.MovieMaker.projectTitle(app).orEmpty()

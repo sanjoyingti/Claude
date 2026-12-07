@@ -188,6 +188,9 @@ fun MovieMakerScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 }
             }
 
+            // Everything made so far, playable while the film goes on (owner's request, 2026-12-07).
+            if (vm.movieHasProject) ShotsSoFar(vm.movieShots)
+
             if (vm.movieBusy || vm.movieHasProject || vm.movieChat.isNotEmpty()) {
                 DirectorChat(vm, fieldColors)
             }
@@ -413,8 +416,21 @@ private fun KaggleAccounts(vm: ChatViewModel, fieldColors: androidx.compose.mate
     var adding by rememberSaveable { mutableStateOf(false) }
     var user by rememberSaveable { mutableStateOf("") }
     var key by rememberSaveable { mutableStateOf("") }
-    Text("Kaggle accounts (free, about 30 GPU hours a week each)", style = MaterialTheme.typography.titleSmall,
-        modifier = Modifier.padding(top = 8.dp))
+    // Folded under their own tab until tapped (owner's request, 2026-12-07): any number of accounts, without
+    // covering the page.
+    var open by rememberSaveable { mutableStateOf(false) }
+    val connected = vm.movieKaggleAccounts.count { vm.connection["kaggle:${it.first}"]?.startsWith("✓") == true }
+    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Kaggle accounts (${vm.movieKaggleAccounts.size})", style = MaterialTheme.typography.titleSmall)
+            Text(
+                (if (connected > 0) "$connected connected · " else "") + "free, about 30 GPU hours a week each",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+            )
+        }
+        Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
+    }
+    if (!open) return
     vm.movieKaggleAccounts.forEach { (u, _) ->
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
