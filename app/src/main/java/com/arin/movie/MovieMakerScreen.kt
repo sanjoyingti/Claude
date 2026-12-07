@@ -295,25 +295,36 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
             if (vm.moviePictures == "perchance")
                 TextButton(onClick = { com.arin.movie.Perchance.watch(true) }) { Text("Show Perchance page") }
             if (vm.movieKaggle) KaggleAccounts(vm, fieldColors)
+            // Hugging Face tokens stay reachable even when Hugging Face is off (owner's request, 2026-12-07):
+            // they also check the Perchance pictures for distorted bodies. Folded under their own tab until tapped.
+            var hfOpen by rememberSaveable { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().clickable { hfOpen = !hfOpen }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Hugging Face tokens (${(listOf(vm.movieHfToken) + vm.movieExtraTokens).count { it.isNotBlank() }})",
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Icon(if (hfOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
+            }
+            if (hfOpen) {
+            SavedKeys(
+                title = "Hugging Face tokens",
+                keys = (listOf(vm.movieHfToken) + vm.movieExtraTokens).filter { it.isNotBlank() },
+                onRemove = { vm.removeAnyMovieToken(it) },
+                onAdd = { vm.saveNewMovieToken(it) },
+                fieldColors = fieldColors,
+                status = { vm.connection["hf:$it"] },
+            )
+            Text(
+                (if (vm.movieUseHf) "When a token's free time is used up (or it expired), the next one is used. When all are used up, " +
+                    "characters still talk — offline on the phone (slower), with offline voices. "
+                else "Hugging Face is off for motion and speaking. ") +
+                    "The tokens also check every Perchance picture for distorted bodies.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            TextButton(onClick = { uri.openUri("https://huggingface.co/settings/tokens") }) { Text("Get a free token (Read access is enough)") }
+            }
             // Are Hugging Face and Kaggle connected? (owner's request) — checked on tap, shown under each key.
             TextButton(onClick = { vm.checkConnections() }) { Text("Check connections") }
             if (open) {
-                // Keys are hidden once saved: only "saved", with Remove (owner's request).
-                SavedKeys(
-                    title = "Hugging Face tokens",
-                    keys = (listOf(vm.movieHfToken) + vm.movieExtraTokens).filter { it.isNotBlank() },
-                    onRemove = { vm.removeAnyMovieToken(it) },
-                    onAdd = { vm.saveNewMovieToken(it) },
-                    fieldColors = fieldColors,
-                    status = { vm.connection["hf:$it"] },
-                )
-                Text(
-                    "When a token's free time is used up (or it expired), the next one is used. When all are used up, characters " +
-                        "still talk — offline on the phone (slower), with offline voices.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-                TextButton(onClick = { uri.openUri("https://huggingface.co/settings/tokens") }) { Text("Get a free token (Read access is enough)") }
                 OutlinedTextField(
                     value = vm.movieSpace,
                     onValueChange = { vm.updateMovieSpace(it) },

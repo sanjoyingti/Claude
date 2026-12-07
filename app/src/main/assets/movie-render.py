@@ -768,6 +768,47 @@ def kaggle_prepare(todo):
     return jobs
 
 
+# Real progress of each account's Kaggle run, read live from its log: user -> [percent, number of shots, what it's doing]
+_KPROG = {}
+_KPROG_LOCK = threading.Lock()
+_KPROG_SAID = [-1]
+
+
+def kaggle_follow(kid, env, user, stop):
+    """Reads the Kaggle run's live log (its ARIN_PROGRESS lines) until the run ends."""
+    while not stop.is_set():
+        try:
+            p = subprocess.Popen(["python3", "-m", "kaggle", "kernels", "logs", kid, "-f"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+            for line in p.stdout:
+                if stop.is_set():
+                    break
+                m = re.search(r"ARIN_PROGRESS (\d+) (.*)", line)
+                if m:
+                    with _KPROG_LOCK:
+                        if user in _KPROG:
+                            _KPROG[user][0] = int(m.group(1))
+                            _KPROG[user][2] = m.group(2).strip()
+            p.kill()
+        except Exception as e:
+            log(f"kaggle ({user}) live log: {e}")
+        stop.wait(20)   # the stream ended or dropped: read it again while the run goes on
+
+
+def kaggle_progress_say(user):
+    """One line with the real progress of all the accounts' runs together (weighted by their shots)."""
+    with _KPROG_LOCK:
+        if not _KPROG:
+            return
+        total = sum(v[1] for v in _KPROG.values()) or 1
+        pct = int(sum(v[0] * v[1] for v in _KPROG.values()) / total)
+        what = (_KPROG.get(user) or [0, 0, ""])[2]
+        if pct == _KPROG_SAID[0]:
+            return
+        _KPROG_SAID[0] = pct
+    say(f"Kaggle progress: {pct}%" + (f" — {what} · {user}" if what else ""))
+
+
 def _kaggle_account(user, key, jobs, results):
     """One account's share of the shots, in its own thread."""
     _KT.user, _KT.key, _KT.err = user, key, ""
@@ -800,6 +841,11 @@ def kaggle_pass(state):
         if n > 1:
             say(f"Kaggle: splitting {len(jobs)} shot(s) between {n} accounts — they film at the same time.")
         results, threads = {}, []
+        with _KPROG_LOCK:
+            _KPROG.clear()
+            _KPROG_SAID[0] = -1
+            for (user, _), part in zip(working[:n], share):
+                _KPROG[user] = [0, len(part), ""]
         for (user, key), part in zip(working[:n], share):
             say(f"Kaggle ({user}): shots " + ", ".join(str(j["i"] + 1) for j in part))
             t = threading.Thread(target=_kaggle_account, args=(user, key, part, results), daemon=True)
@@ -883,14 +929,25 @@ def kaggle_run(jobs):
         say(f"Kaggle ({user}): couldn't start ({why}).")
         return "auth" if "verif" in low or "phone" in low else "fail"
     t0, status = time.time(), ""
-    while time.time() - t0 < 12 * 3600:
-        time.sleep(90)
-        ok, msg = kaggle(["kernels", "status", kid], 120)
-        status = msg.lower()
-        mins = int((time.time() - t0) / 60)
-        say(f"Kaggle: working on {len(jobs)} shot(s) · by Kaggle ({user}) — {mins} min so far")
-        if any(k in status for k in ("complete", "error", "cancel")):
-            break
+    stop = threading.Event()
+    threading.Thread(target=kaggle_follow, args=(kid, kaggle_env(), user, stop), daemon=True).start()
+    try:
+        while time.time() - t0 < 12 * 3600:
+            for _ in range(6):   # the real progress every 15 s, Kaggle's status every 90 s
+                time.sleep(15)
+                kaggle_progress_say(user)
+            ok, msg = kaggle(["kernels", "status", kid], 120)
+            status = msg.lower()
+            mins = int((time.time() - t0) / 60)
+            say(f"Kaggle: working on {len(jobs)} shot(s) · by Kaggle ({user}) — {mins} min so far")
+            if any(k in status for k in ("complete", "error", "cancel")):
+                break
+    finally:
+        stop.set()
+        with _KPROG_LOCK:
+            if user in _KPROG:
+                _KPROG[user][0] = 100   # this account's run is over
+        kaggle_progress_say(user)
     out_dir = os.path.join(D, "kaggle_out", tag)
     os.makedirs(out_dir, exist_ok=True)
     kaggle(["kernels", "output", kid, "-p", out_dir, "-o"], 3600)

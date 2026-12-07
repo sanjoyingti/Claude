@@ -1670,6 +1670,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (moviePictures != "perchance") return false
         if (!com.arin.movie.Perchance.supported()) { movieLogLine("Perchance: this phone's WebView can't run it — using the free picture source."); return false }
         val bible = withContext(Dispatchers.IO) { com.arin.movie.MovieMaker.loadProject(app) } ?: return false
+        // The distorted-picture check uses the saved Hugging Face tokens (a vision model on Hugging Face's router).
+        val pictureTokens = movieTokens()
+        com.arin.movie.PictureCheck.reset()
+        movieLogLine(if (pictureTokens.isEmpty()) "Pictures: no Hugging Face token saved — distorted pictures can't be checked."
+            else "Pictures: each Perchance picture is checked for distorted bodies · by Hugging Face (vision model)")
         // Every picture comes from Perchance (owner's rule, 2026-12-06): shots it missed are tried again, up to 3 rounds.
         try {
             for (round in 1..3) {
@@ -1687,16 +1692,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val vertical = movieFormat == "9:16"
                     var jpg: ByteArray? = null
                     // A speaking shot needs the speaker's face in the picture: drawn again (closer) until it has one.
-                    for (attempt in 0 until if (com.arin.movie.MovieMaker.speaks(shot)) 3 else 1) {
+                    // A distorted picture (extra legs, twisted hands…) is rejected and drawn again (owner's request, 2026-12-07).
+                    var faceTries = 0
+                    var rejected = 0
+                    for (attempt in 0 until 4) {
                         if (perchanceStop) break
                         val got = com.arin.movie.Perchance.picture(app,
-                            com.arin.movie.MovieMaker.shotPrompt(bible, shot, vertical, faceFirst = attempt > 0), vertical = vertical)
+                            com.arin.movie.MovieMaker.shotPrompt(bible, shot, vertical, faceFirst = faceTries > 0), vertical = vertical)
                         if (got == null || got.size < 15_000) continue
+                        if (pictureTokens.isNotEmpty()) {
+                            movieStatus("Pictures: checking shot ${i + 1}'s picture for a distorted body…", movieFraction)
+                            val v = com.arin.movie.PictureCheck.check(got, pictureTokens)
+                            if (v == com.arin.movie.PictureCheck.Verdict.Bad) {
+                                movieLogLine("Shot ${i + 1}: picture rejected — distorted" +
+                                    com.arin.movie.PictureCheck.lastWhy.let { if (it.isBlank()) " body" else " ($it)" } +
+                                    " · checked by ${com.arin.movie.PictureCheck.lastBy} — drawing it again.")
+                                rejected++
+                                continue
+                            }
+                            if (v == com.arin.movie.PictureCheck.Verdict.Unknown && attempt == 0)
+                                movieLogLine("Shot ${i + 1}: the picture couldn't be checked (Hugging Face didn't answer) — kept.")
+                        }
                         jpg = got
-                        if (!com.arin.movie.MovieMaker.speaks(shot) || hasFace(got)) break
+                        if (!com.arin.movie.MovieMaker.speaks(shot) || hasFace(got) || faceTries >= 2) break
+                        faceTries++
                         movieLogLine("Shot ${i + 1}: no clear face for the speaker — drawing it again, closer.")
                     }
                     if (jpg != null) withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); f.writeBytes(jpg) }
+                    else if (rejected > 0) movieLogLine("Shot ${i + 1}: every picture came out distorted — it's drawn again in the next round.")
                     else movieLogLine("Perchance gave no picture for shot ${i + 1}: ${com.arin.movie.Perchance.lastReason.ifBlank { "no reason given" }}.")
                 }
             }
@@ -2105,6 +2128,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         moviePartial = false
         moviePhase = MoviePhase.Filming
         if (!preflight(app)) return false
+        kagglePct = null
+        kaggleMade = false
         movieStatus("Filming: starting", 0f)
         perchanceStop = false
         val perchanceOnly = perchanceWorks && perchancePictures(app)
@@ -2118,13 +2143,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return watchMovie(app)
     }
 
-    /** "Shot 12/40: voice" -> 12/40 of the way; the final cut is the last 5%. */
+    /** Kaggle's real progress (from its live log) and whether Kaggle made shots, for this film's progress bar. */
+    private var kagglePct: Int? = null
+    private var kaggleMade = false
+
+    /**
+     * The real progress (owner's request, 2026-12-07): while Kaggle films, its own progress (download, every sampling
+     * step, lip-sync) fills the first 85%; then "Shot 12/40" -> the phone's remaining steps. Without Kaggle,
+     * "Shot 12/40" -> 12/40 of the way. The final cut is the last few %.
+     */
     private fun renderFraction(lines: List<String>): Float? {
         val last = lines.lastOrNull().orEmpty()
         if (last.startsWith("Final cut")) return 0.97f
-        val m = lines.reversed().firstNotNullOfOrNull { Regex("""Shot (\d+)/(\d+)""").find(it) } ?: return null
-        val (i, n) = m.destructured
-        return ((i.toFloat() - 1f) / n.toFloat() * 0.95f).coerceIn(0f, 0.95f)
+        for (l in lines) {
+            Regex("""Kaggle progress: (\d+)%""").find(l)?.let { kagglePct = it.groupValues[1].toInt() }
+            Regex("""Kaggle \(.*\): (\d+) moving shot""").find(l)?.let { if (it.groupValues[1].toInt() > 0) kaggleMade = true }
+        }
+        val shot = lines.indexOfLast { Regex("""Shot (\d+)/(\d+)""").containsMatchIn(it) }
+        val kag = lines.indexOfLast { it.startsWith("Kaggle") }
+        if (shot < 0 || kag > shot) {
+            // Kaggle's part is going on (or the shots haven't started yet).
+            if (kag >= 0) return if (kaggleMade && kagglePct == 100) 0.85f else (kagglePct ?: 0) / 100f * 0.85f
+            return null
+        }
+        val (i, n) = Regex("""Shot (\d+)/(\d+)""").find(lines[shot])!!.destructured
+        val f = (i.toFloat() - 1f) / n.toFloat()
+        return (if (kaggleMade) 0.85f + f * 0.12f else f * 0.95f).coerceIn(0f, 0.97f)
     }
 
     /** Poll the renderer until it finishes. Free GPU queues can be slow, so allow hours, not minutes. */
@@ -2135,7 +2179,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val (state, lines) = com.arin.movie.MovieMaker.status(app)
             movieProgress = lines.takeLast(2).joinToString("\n")
             // Kaggle's steps stay in the log (the progress box shows only the last two lines).
-            lines.filter { it.startsWith("Kaggle") }.forEach { if (it !in movieLog) movieLogLine(it) }
+            lines.filter { it.startsWith("Kaggle") && !it.startsWith("Kaggle progress") }.forEach { if (it !in movieLog) movieLogLine(it) }
             val shot = lines.lastOrNull { it.startsWith("Shot ") }?.substringBefore(":")
             movieStatus("Filming: " + (shot?.lowercase() ?: lines.lastOrNull().orEmpty()), renderFraction(lines))
             when (state) {

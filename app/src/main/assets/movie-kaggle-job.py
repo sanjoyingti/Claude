@@ -23,6 +23,11 @@ OUT = "/kaggle/working"
 MODELS = "/kaggle/working/models"
 
 
+def prog(pct, text):
+    """Real progress for Arin's progress bar (Arin reads these lines from the live Kaggle log)."""
+    print(f"ARIN_PROGRESS {int(max(0, min(100, pct)))} {text}", flush=True)
+
+
 def sh(cmd):
     print("$", cmd, flush=True)
     return subprocess.run(cmd, shell=True).returncode == 0
@@ -46,6 +51,7 @@ def save_report():
 
 
 if not (len(sys.argv) > 2 and sys.argv[1] == "worker"):
+    prog(1, "installing the video tools")
     sh("pip install -q 'diffusers>=0.35' transformers accelerate ftfy sentencepiece imageio imageio-ffmpeg "
        "opencv-python-headless onnxruntime-gpu")
 import numpy as np  # noqa: E402
@@ -63,6 +69,7 @@ def load(kind):
     if kind in pipes:
         return pipes[kind]
     from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline
+    watch = download_watch(MID, ("transformer/", "text_encoder/", "vae/"), "Wan 2.2")
     for p in list(pipes):
         del pipes[p]
     torch.cuda.empty_cache()
@@ -78,6 +85,7 @@ def load(kind):
         print("balanced placement not possible:", e, flush=True)
         pipe = cls.from_pretrained(MID, vae=vae, torch_dtype=torch.float16)
         pipe.enable_model_cpu_offload()
+    watch.set()
     report["model"] = f"Wan2.2 TI2V-5B ({kind})"
     pipes[kind] = pipe
     return pipe
@@ -90,11 +98,54 @@ def svd():
         for p in list(pipes):
             del pipes[p]
         torch.cuda.empty_cache()
+        watch = download_watch("stabilityai/stable-video-diffusion-img2vid-xt", ("unet/", "vae/", "image_encoder/"),
+                               "Stable Video Diffusion")
         pipe = StableVideoDiffusionPipeline.from_pretrained(
             "stabilityai/stable-video-diffusion-img2vid-xt", torch_dtype=torch.float16, variant="fp16")
+        watch.set()
         pipe.enable_model_cpu_offload()
         pipes["svd"] = pipe
     return pipes["svd"]
+
+
+def download_watch(repo, folders, name):
+    """While a model downloads: its real progress (bytes on disk against the model's size), 5% to 20% of the job."""
+    import threading
+    stop = threading.Event()
+
+    def size_on_disk():
+        total = 0
+        for root, _, files in os.walk(os.environ["HF_HOME"]):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+        return total
+
+    def run():
+        try:
+            from huggingface_hub import HfApi
+            info = HfApi().model_info(repo, files_metadata=True)
+            need = sum((x.size or 0) for x in info.siblings if x.rfilename.startswith(folders))
+        except Exception:
+            need = 0
+        start = size_on_disk()
+        while not stop.wait(20):
+            if need:
+                got = size_on_disk() - start
+                prog(5 + 15 * min(1.0, got / need), f"downloading {name} ({got / 1e9:.1f} of {need / 1e9:.1f} GB)")
+    threading.Thread(target=run, daemon=True).start()
+    return stop
+
+
+def film_progress(k, n, engine):
+    """Each sampling step of shot k (of n): 20% to 92% of the job."""
+    def cb(pipe, step, timestep, kw):
+        steps = getattr(pipe, "_num_timesteps", None) or 30
+        prog(20 + 72 * (k + (step + 1) / steps) / n, f"filming shot {k + 1} of {n} (step {step + 1}/{steps}, {engine})")
+        return kw
+    return cb
 
 
 def as_uint8(frame):
@@ -111,7 +162,7 @@ def good(frames):
     return as_uint8(frames[len(frames) // 2]).mean() > 8
 
 
-def make_clip(job, engine):
+def make_clip(job, engine, k=0, n=1):
     from diffusers.utils import export_to_video
     i = job["i"]
     w, h = (480, 832) if job.get("vertical") else (832, 480)
@@ -122,7 +173,7 @@ def make_clip(job, engine):
     if engine == "wan":
         pipe = load("i2v" if image is not None else "t2v")
         kw = dict(prompt=job["prompt"], negative_prompt=NEG, height=h, width=w, num_frames=81,
-                  guidance_scale=5.0, num_inference_steps=30)
+                  guidance_scale=5.0, num_inference_steps=30, callback_on_step_end=film_progress(k, n, "Wan 2.2"))
         if image is not None:
             kw["image"] = image.resize((w, h))
         frames = pipe(**kw).frames[0]
@@ -133,7 +184,8 @@ def make_clip(job, engine):
         if image is None:
             return False   # SVD needs a picture
         size = (576, 1024) if job.get("vertical") else (1024, 576)
-        frames = svd()(image.resize(size), decode_chunk_size=4, motion_bucket_id=120, noise_aug_strength=0.02).frames[0]
+        frames = svd()(image.resize(size), decode_chunk_size=4, motion_bucket_id=120, noise_aug_strength=0.02,
+                       callback_on_step_end=film_progress(k, n, "Stable Video Diffusion")).frames[0]
         fps = 7
     export_to_video(frames, os.path.join(OUT, f"s{i}.raw.mp4"), fps=fps)
     if image is None:
@@ -155,7 +207,7 @@ def talk_models():
 def worker(engine):
     """Runs in its own process: if the GPU or memory gives out, only this process dies — the job goes on."""
     done = []
-    for job in JOBS:
+    for k, job in enumerate(JOBS):
         if time.time() - START > LIMIT:
             break
         i = job["i"]
@@ -163,7 +215,7 @@ def worker(engine):
             continue
         print(f"=== {engine}: shot {i}", flush=True)
         try:
-            if make_clip(job, engine):
+            if make_clip(job, engine, k, len(JOBS)):
                 done.append(i)
                 json.dump(done, open(os.path.join(OUT, f"done_{engine}.json"), "w"))
         except Exception as e:
@@ -180,8 +232,18 @@ def run_worker(engine):
     if left < 600:
         return
     logf = os.path.join(OUT, f"worker_{engine}.log")
+    # The worker's own log goes to its file; its progress lines also go to the main log (Arin reads them live).
     with open(logf, "w") as lf:
-        r = subprocess.run([sys.executable, __file__, "worker", engine], stdout=lf, stderr=subprocess.STDOUT, timeout=left)
+        r = subprocess.Popen([sys.executable, "-u", __file__, "worker", engine], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, errors="replace")
+        for line in r.stdout:
+            lf.write(line)
+            if line.startswith("ARIN_PROGRESS"):
+                print(line, end="", flush=True)
+            if time.time() - START > LIMIT + 1800:
+                r.kill()
+                break
+        r.wait()
     if r.returncode != 0:
         tail = open(logf, errors="replace").read().strip().splitlines()[-1:] or [""]
         why = "killed — out of memory?" if r.returncode in (-9, 137) else f"exit {r.returncode}"
@@ -199,18 +261,21 @@ def main():
         report["errors"].append("no GPU in this Kaggle session (turn on phone verification on kaggle.com, or the weekly GPU quota is used up)")
         save_report()
         return
+    prog(4, "getting the lip-sync models")
     talk_models()
+    prog(5, "loading the video model")
     # 1) Wan 2.2 for every shot; 2) Stable Video Diffusion for pictures Wan couldn't move (in their own processes).
     run_worker("wan")
     report["model"] = "Wan2.2 TI2V-5B"
     if any(j.get("image") and not os.path.exists(os.path.join(OUT, f"s{j['i']}.raw.mp4")) for j in JOBS):
         run_worker("svd")
         report["model"] += " + Stable Video Diffusion"
-    for job in JOBS:
+    for k, job in enumerate(JOBS):
         i = job["i"]
         if os.path.exists(os.path.join(OUT, f"s{i}.raw.mp4")):
             report["done"].append(i)
             if job.get("audio") and time.time() - START < LIMIT + 1800:
+                prog(92 + 7 * k / len(JOBS), f"lip-syncing shot {k + 1} of {len(JOBS)}")
                 ok = sh(f"python3 {os.path.join(IN, 'talk_offline.py')} {MODELS} {OUT}/s{i}.raw.mp4 "
                         f"{os.path.join(IN, job['audio'])} {OUT}/s{i}.talk.mp4 {job.get('where', 'center')}")
                 if ok:
@@ -218,6 +283,7 @@ def main():
         save_report()
     sh(f"rm -rf {MODELS}")   # only the results are downloaded
     save_report()
+    prog(100, "done — sending the shots back")
 
 
 if len(sys.argv) > 2 and sys.argv[1] == "worker":
