@@ -2489,6 +2489,55 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun chatBuildSessionId(): String? = linkedBuild(chatId)
 
+    /** An uploaded source .zip of Arin itself (its applicationId is com.arin.app). */
+    private fun isArinSource(zipPath: String): Boolean = runCatching {
+        java.util.zip.ZipFile(zipPath).use { z ->
+            z.entries().asSequence().filter { it.name.endsWith("app/build.gradle.kts") || it.name.endsWith("app/build.gradle") }
+                .take(3).any { e -> z.getInputStream(e).bufferedReader().readText().contains(Regex("""applicationId\s*=?\s*"com\.arin\.app"""")) }
+        }
+    }.getOrDefault(false)
+
+    /** Updates the person's uploaded app source (.zip) with only what was asked, and builds it — the same app, not a new one. */
+    private fun startZipUpdate(zip: com.arin.data.Attachment, description: String, target: BuildTarget, writeFirst: Boolean): String? {
+        val app = getApplication<Application>()
+        val token = githubToken()
+        val onPhone = target == BuildTarget.PHONE
+        if (token.isBlank() && !onPhone) return "To update ${zip.name}, sign in with GitHub in Settings → GitHub first."
+        val session = com.arin.builder.BuildRunner.createSession()
+        markBuildOwner(session)
+        val name = zip.name.removeSuffix(".zip").removeSuffix(".ZIP")
+        com.arin.builder.BuildService.start(
+            app,
+            com.arin.builder.BuildRequest(
+                helperTab = "chat",
+                chatEnv = envNow(),
+                description = description,
+                appName = name,
+                provider = provider,
+                model = model,
+                apiKey = settings.key(provider),
+                customBaseUrl = if (provider == Provider.Custom) customBaseUrl else "",
+                customFormat = customFormat.name,
+                testApp = testApps,
+                effort = effort,
+                githubToken = token,
+                allowOtherSites = true,
+                zipPath = zip.path,
+                zipName = zip.name,
+                zipChange = true,
+                localOnly = onPhone,
+            ),
+            session,
+        )
+        followBuildInChat("Updating $name (the source you uploaded) — only what you asked", session)
+        return null
+    }
+
+    /** "update my app", "change the app", "fix it", "add dark mode to it"… (owner's rule: an update never makes a new app). */
+    private val updateWords = Regex("""\b(update|upgrade|modify|change|edit|fix|improve|add|remove|delete|replace|tweak|redesign|rename)\b""", RegexOption.IGNORE_CASE)
+    private val appRefWords = Regex("""\b((my|the|this|our|that|existing|same|current) (app|application|project)|it)\b""", RegexOption.IGNORE_CASE)
+    private val newAppWords = Regex("""\b(new app|another app|second app|separate app|different app|from scratch|brand new)\b""", RegexOption.IGNORE_CASE)
+
     private val retryWords = Regex("""\b(try again|retry|again|continue|resume|fix( it| the)?( build| error)?s?|keep going|carry on)\b""", RegexOption.IGNORE_CASE)
 
     // ---- Chat builds survive restarts: each chat remembers its build project, so it can resume or restart ----
@@ -2992,10 +3041,65 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             else -> {
                 // A follow-up in the same chat ("try again", "add dark mode") keeps working on the same app.
                 // This chat's saved build (survives restarts). Other builds may be running at the same time.
-                val linked = chatBuildSession()
+                // ARIN-STRICT (owner's rule, 2026-12-07): "update my app" only changes the existing app, with only what was
+                // asked — it never builds a new app. The app is this chat's app, or the saved app the person names; when
+                // it isn't clear which app, Arin asks instead of making a new one.
+                // What the person asked lately (the update may have been discussed before they said "build").
+                val asked = messages.filter { it.fromUser }.takeLast(6).joinToString("\n") { it.text }
+                // ARIN-STRICT (owner's rule, 2026-12-07): an attached app is the app to change — an APK is changed itself
+                // (decoded, changed, rebuilt and signed); an uploaded source .zip is updated (Arin's own source updates
+                // Arin). Only a request with no attached app or source makes a new app.
+                val recentFiles = messages.filter { it.fromUser }.takeLast(6).flatMap { it.attachments }
+                val wantsNew = newAppWords.containsMatchIn(asked)
+                val apkFile = recentFiles.lastOrNull { Regex("""(?i).*\.(apk|apks|xapk|apkm)$""").matches(it.name) }
+                val zipFile = recentFiles.lastOrNull { it.name.endsWith(".zip", ignoreCase = true) && java.io.File(it.path).isFile }
+                if (apkFile != null && !wantsNew) {
+                    val base = apkFile.name.substringBeforeLast('.').lowercase()
+                    val decoded = com.arin.builder.ApkRebuild.projects(app).let { all ->
+                        all.firstOrNull { it.name.lowercase().contains(base.take(12)) } ?: all.firstOrNull { System.currentTimeMillis() - it.modified < 2 * 3600_000L }
+                    }
+                    if (decoded != null) {
+                        rebuildAndInstall(decoded.linuxPath)
+                        return "Rebuilding and signing ${apkFile.name} with the change (from its decoded copy ${decoded.name}) — the APK you attached, not a new app."
+                    }
+                    return "You attached ${apkFile.name}, so no new app was made: the change goes into that APK itself (decoded, changed, " +
+                        "then rebuilt and signed). Tell me again what to change and I'll do it in the APK."
+                }
+                if (zipFile != null && !wantsNew) {
+                    if (isArinSource(zipFile.path)) return startSelfUpdate(description)?.let { it }
+                        ?: run { notice = "This is Arin's source, so Arin itself is updated (from its GitHub source) — not a new app."; null }
+                    return startZipUpdate(zipFile, description, target, writeFirst)
+                }
+                val update = updateWords.containsMatchIn(asked) && !wantsNew &&
+                    (appRefWords.containsMatchIn(asked) || chatBuildSession()?.project != null)
+                val ownLinked = chatBuildSession()
+                val savedApps = if (update) com.arin.builder.BuildRunner.list(app)
+                    .filter { it.project != null && it.project?.selfUpdate != true && it.project?.appName?.isNotBlank() == true } else emptyList()
+                val namedApp = savedApps.firstOrNull { p ->
+                    val n = p.project!!.appName
+                    n.equals(name, ignoreCase = true) || Regex("\\b" + Regex.escape(n) + "\\b", RegexOption.IGNORE_CASE).containsMatchIn(asked)
+                }
+                // "Update Arin" / an update of an app called Arin: Arin's own update (its own code), never a copy of Arin.
+                if (update && (name.equals("Arin", ignoreCase = true) || Regex("""\barin\b""", RegexOption.IGNORE_CASE).containsMatchIn(asked)) &&
+                    savedApps.none { it.project!!.appName.equals("Arin", ignoreCase = true) } && ownLinked?.project?.appName?.equals(name, ignoreCase = true) != true)
+                    return startSelfUpdate(description)
+                val linked = when {
+                    !update -> ownLinked
+                    namedApp != null && namedApp.id != ownLinked?.id -> com.arin.builder.BuildRunner.sessionFor(app, namedApp.id)
+                    ownLinked?.project != null && ownLinked.project?.selfUpdate != true -> ownLinked
+                    else -> null
+                }
+                if (update && linked?.project == null) {
+                    return if (savedApps.isEmpty())
+                        "There's no app built in Arin yet to update, so nothing was built. Tell me which app it is (or say \"update Arin\" " +
+                            "to change Arin itself) — an update never makes a new app."
+                    else "Which app should I update? Your apps: " + savedApps.take(12).joinToString(", ") { it.project!!.appName } +
+                        " — or Arin itself. Say its name and I'll change only what you asked — I won't make a new app."
+                }
+                if (update && linked!!.running) return "${linked.project?.appName} is building right now. Wait for it or tap Stop, then ask again."
                 val current = linked?.project
                 val same = linked != null && current != null && !current.selfUpdate && !linked.running &&
-                    (name.isBlank() || name.equals(current.appName, ignoreCase = true) ||
+                    (update || name.isBlank() || name.equals(current.appName, ignoreCase = true) ||
                         retryWords.containsMatchIn(description.take(80)))
                 val tl = linked?.timeline?.toList() ?: emptyList()
                 val lastFailed = tl.indexOfLast { it is com.arin.builder.TimelineItem.User } > tl.indexOfLast { it is com.arin.builder.TimelineItem.Result } ||

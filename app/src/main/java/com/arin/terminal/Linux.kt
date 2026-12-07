@@ -869,6 +869,8 @@ object Shell {
                 "If an REA Android/APK tool says JADX, a JDK or apktool is missing, run: bash ${Linux.ANDROID_TOOLS_SCRIPT} " +
                 "(then call the tool again; REA restarts automatically). Other APK tools you can install yourself: " +
                 "pip install androguard, or use unzip/apktool on files in /root/files. " +
+                "STRICT (owner's rule): when the person attached an APK and asks to update, modify or change it, change THAT APK " +
+                "the way below — never send <build> and never write a new app for it. " +
                 "To CHANGE any app and produce an installable APK: decode it for editing with apkeditor d -f -i <app.apk> -o " +
                 "/root/files/rea/<name> (-f lets you decode again over an old folder; split bundles .apks/.xapk/.apkm: first " +
                 "apkeditor m -i <bundle> -o /root/files/<name>.apk), edit the smali/resources under that folder (sed, python or the " +

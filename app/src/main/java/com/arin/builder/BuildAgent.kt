@@ -63,6 +63,8 @@ data class BuildRequest(
     val helperTab: String = "",
     /** A build started from a chat runs with that chat's own switches (Helper Mode, AI helper…), null otherwise. */
     val chatEnv: com.arin.chat.ChatEnv.Env? = null,
+    /** [zipPath] is the person's app to UPDATE with [description] (owner's rule, 2026-12-07), not only to compile. */
+    val zipChange: Boolean = false,
 )
 
 data class BuildResult(
@@ -758,6 +760,11 @@ class BuildAgent(
             }
             pendingFiles[".github/workflows/${ProjectTemplate.IMPORT_WORKFLOW_FILE}"] = ProjectTemplate.importWorkflow.toByteArray()
             step(BuildEvent.Kind.STEP, "Found ${zip.count} files in \"${zip.name}\"" + if (zip.skipped > 0) " (skipped ${zip.skipped} build/cache files)" else "")
+            // The uploaded app is updated with only what was asked — the same app, not a new one (owner's rule).
+            val changeNotes = if (req.zipChange && resumeZip == null) {
+                step(BuildEvent.Kind.THINKING, "Working out the changes to ${zip.name} with ${req.provider.label}")
+                apply(ask(changePrompt() + addAttachedAssets(), req.attachments))
+            } else null
             val repoName = zip.name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "project" }.take(40) +
                 "-" + SimpleDateFormat("yyMMdd-HHmm", Locale.US).format(Date())
             repo = if (existing != null) {
@@ -765,7 +772,7 @@ class BuildAgent(
             } else {
                 createRepoOrLocal(repoName, "Uploaded to Arin: ${zip.name}")
             }
-            notes = emptyList()
+            notes = changeNotes ?: emptyList()
         } else if (self) {
             // Arin updating itself: read its source from GitHub, change it, build it with its own workflow.
             // Find the repository with Arin's source that this GitHub account can push to (else GitHub says "Not Found").
@@ -2398,6 +2405,9 @@ class BuildAgent(
             appendLine()
         }
         appendLine("Make this change: ${req.description}")
+        // Owner's strict rule (2026-12-07): an update only changes the existing app, never makes a new one.
+        if (!self) appendLine("This is an UPDATE of the existing app: change only what this request asks for. Keep the app's name, package, " +
+            "screens, features, look and every other file exactly as they are; don't rewrite, recreate or restructure the app.")
         if (self) appendLine(com.arin.selffix.SelfUpdateRules.RULE_FOR_MODEL)
         if (self && req.unlockProtected) appendLine("The owner APPROVED changing the protected rules this change needs (only those, exactly as described).")
         appendLine(attemptNotes())
