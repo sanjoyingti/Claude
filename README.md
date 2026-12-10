@@ -1,6 +1,10 @@
 # Arin downloads
 
-Latest (Claude Code tab works with your Custom API behind Cloudflare):
+Latest (Claude Code tab: all tools on, web search with any API, 24-hour tasks):
+- [Arin-v336-claude-code-full.apk](https://github.com/sanjoyingti/Claude/raw/downloads/Arin-v336-claude-code-full.apk)
+- [Arin-source-v336-claude-code-full.zip](https://github.com/sanjoyingti/Claude/raw/downloads/Arin-source-v336-claude-code-full.zip)
+
+Before (Claude Code tab works with your Custom API behind Cloudflare):
 - [Arin-v336-claude-code-fix.apk](https://github.com/sanjoyingti/Claude/raw/downloads/Arin-v336-claude-code-fix.apk)
 - [Arin-source-v336-claude-code-fix.zip](https://github.com/sanjoyingti/Claude/raw/downloads/Arin-source-v336-claude-code-fix.zip)
 
