@@ -1,6 +1,10 @@
 # Arin downloads
 
-Latest (wake word, phone actions, screen control, schedules, voice camera):
+Latest (Claude Code tab works with your Custom API behind Cloudflare):
+- [Arin-v336-claude-code-fix.apk](https://github.com/sanjoyingti/Claude/raw/downloads/Arin-v336-claude-code-fix.apk)
+- [Arin-source-v336-claude-code-fix.zip](https://github.com/sanjoyingti/Claude/raw/downloads/Arin-source-v336-claude-code-fix.zip)
+
+Before (wake word, phone actions, screen control, schedules, voice camera):
 - [Arin-v336-assistant.apk](https://github.com/sanjoyingti/Claude/raw/downloads/Arin-v336-assistant.apk)
 - [Arin-source-v336-assistant.zip](https://github.com/sanjoyingti/Claude/raw/downloads/Arin-source-v336-assistant.zip)
 
