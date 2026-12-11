@@ -27,11 +27,19 @@ object CustomApi {
         Preset("Token Harbor", "https://tokenharbor.ai/v1", ApiFormat.OpenAI, "tokenharbor.ai/dashboard/api-keys"),
         Preset("OpenRouter", "https://openrouter.ai/api/v1", ApiFormat.OpenAI, "openrouter.ai/keys"),
         // Lists free DeepSeek V4.1 Flash models, including an abliterated (uncensored) build with no safety filtering.
+        // DeepSeek V4.1 Flash Abliterated (uncensored) on OrcaRouter: model id orca/orcacyber-flash-1.0.
+        Preset(
+            "DeepSeek V4.1 Flash uncensored", "https://api.orcarouter.ai/v1", ApiFormat.OpenAI, "orcarouter.ai",
+            models = listOf(
+                "DeepSeek V4.1 Flash uncensored" to "orca/orcacyber-flash-1.0",
+                "DeepSeek V4.1 Flash (free)" to "deepseek/deepseek-v4.1-flash-free",
+            ),
+        ),
         Preset(
             "OrcaRouter", "https://api.orcarouter.ai/v1", ApiFormat.OpenAI, "orcarouter.ai",
             models = listOf(
                 "DeepSeek V4.1 Flash (free)" to "deepseek/deepseek-v4.1-flash-free",
-                "DeepSeek V4.1 Flash uncensored (free)" to "orca/orcacyber-flash-1.0-free",
+                "DeepSeek V4.1 Flash uncensored" to "orca/orcacyber-flash-1.0",
             ),
         ),
         Preset("DeepSeek", "https://api.deepseek.com/v1", ApiFormat.OpenAI, "platform.deepseek.com/api_keys"),
@@ -46,6 +54,26 @@ object CustomApi {
     )
 
     const val DEFAULT_BASE = "https://tokenharbor.ai/v1"
+
+    /**
+     * One API's address and format, fixed for a whole reply or build. Each chat can use a different API, and a
+     * running task keeps its own even when another chat switches the app's current API.
+     */
+    data class Endpoint(val baseUrl: String, val format: ApiFormat) {
+        fun chatUrl(): String = when (format) {
+            ApiFormat.OpenAI -> "$baseUrl/chat/completions"
+            ApiFormat.Anthropic -> (if (baseUrl.endsWith("/v1")) baseUrl else "$baseUrl/v1") + "/messages"
+        }
+    }
+
+    /** The API in use right now, as a fixed [Endpoint]. */
+    fun current(): Endpoint = Endpoint(baseUrl, format)
+
+    /** One free provider the person added in the Free tokens tab (OpenAI-compatible). */
+    data class FreeEntry(val baseUrl: String, val model: String, val key: String)
+
+    /** Free providers the person added, pooled under the Free provider with fallover. Updated by the app. */
+    @Volatile var freePool: List<FreeEntry> = emptyList()
 
     @Volatile var baseUrl: String = DEFAULT_BASE
     @Volatile var format: ApiFormat = ApiFormat.OpenAI

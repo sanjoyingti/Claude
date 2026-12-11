@@ -7,6 +7,15 @@ enum class Provider(val label: String, val needsKey: Boolean, val keyHint: Strin
     Gemini("Gemini", needsKey = true, keyHint = "aistudio.google.com → Get API key"),
     ChatGPT("ChatGPT", needsKey = true, keyHint = "platform.openai.com → API keys"),
     Custom("Custom API", needsKey = true, keyHint = "your service's dashboard"),
+    /** The person's Claude Pro/Max login from the Claude Code tab: no API key needed. */
+    ClaudeCode("Claude (Claude Code login)", needsKey = false, keyHint = "Claude Code tab → sign in"),
+    ;
+
+    /**
+     * ARIN-PROTECTED: keyless-base-url — true when this provider can't be used without a key and none is saved. A Custom API may be keyless — added
+     * with only its base URL — so it is never blocked here; the service itself answers if it does need a key.
+     */
+    fun keyMissing(key: String): Boolean = needsKey && key.isBlank() && this != Custom
 }
 
 /** One model a provider offers. */
@@ -51,6 +60,11 @@ object DefaultModels {
         Provider.ChatGPT to listOf(
             ModelOption("gpt-5", "GPT-5"),
             ModelOption("gpt-5-mini", "GPT-5 mini"),
+        ),
+        Provider.ClaudeCode to listOf(
+            ModelOption("sonnet", "Claude Sonnet (Claude Code login)"),
+            ModelOption("opus", "Claude Opus (Claude Code login)"),
+            ModelOption("haiku", "Claude Haiku (Claude Code login)"),
         ),
     )
 

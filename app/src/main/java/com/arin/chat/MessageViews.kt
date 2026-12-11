@@ -1,5 +1,9 @@
 package com.arin.chat
 
+import kotlinx.coroutines.launch
+
+import com.arin.builder.BuildEvent.Kind as StepKind
+
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloat
@@ -87,7 +91,7 @@ fun UserMessage(message: Message, onEdit: (() -> Unit)?) {
     viewing?.let { ImageViewer(it) { viewing = null } }
 }
 
-/** Sanjoyingti's reply: full width under the Sanjoyingti mark, with Copy and (for the last reply) Retry. */
+/** Arin's reply: full width under the Arin mark, with Copy and (for the last reply) Retry. */
 @Composable
 fun ArinMessage(
     message: Message,
@@ -95,11 +99,11 @@ fun ArinMessage(
     isLast: Boolean,
     onRetry: () -> Unit,
     onSummary: (() -> Unit)? = null,
+    /** Set on a reply that was cut off (crash, closed app, lost connection): Resume / Start over buttons. */
+    onResume: (() -> Unit)? = null,
+    onStartOver: (() -> Unit)? = null,
     onConfirmBuild: ((BuildTarget) -> Unit)? = null,
-    /** Shows the questions asked before compiling (only on the newest such message). */
-    compileQuestions: (@Composable () -> Unit)? = null,
-    /** Buttons under a failed build (only on the newest one). */
-    failActions: (@Composable () -> Unit)? = null,
+    onFork: (() -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     Row(Modifier.fillMaxWidth()) {
@@ -107,7 +111,7 @@ fun ArinMessage(
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             if (showThinking && message.thinking.isNotBlank()) {
-                ThinkingPanel(message.thinking, message.thoughtSeconds, live = false)
+                ThinkingPanel(message.thinking, message.thoughtSeconds, live = false, who = message.by)
                 Spacer(Modifier.size(8.dp))
             }
             message.commands.forEach { CommandCard(it) }
@@ -119,9 +123,10 @@ fun ArinMessage(
                 ) {
                     Text(message.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
                 }
-            } else if (onSummary != null && com.arin.builder.BuildRunner.running && !message.text.contains("— steps**")) {
+            } else if (onSummary != null && message.text.startsWith("🛠️") && com.arin.builder.BuildRunner.anyRunning && !message.text.contains("— steps**")) {
+                // Only a build's own progress message turns into the one-line step view; ordinary replies always show their text.
                 // A build in progress: one line with the current step; tap it for the full Summary.
-                BuildNowLine(onSummary)
+                BuildNowLine(onSummary, message.text)
             } else {
                 SelectionContainer { MarkdownText(message.text) }
                 val artifacts = remember(message.text) { Artifacts.find(message.text) }
@@ -137,16 +142,32 @@ fun ArinMessage(
             if (onConfirmBuild != null && message.pendingBuild.isNotBlank()) {
                 if (message.pendingBuild.startsWith("update\u0000")) {
                     androidx.compose.material3.Button(onClick = { onConfirmBuild(BuildTarget.CHAT) }, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Update Sanjoyingti now")
+                        Text("Update Arin now")
                     }
+                } else if (message.pendingBuild.startsWith("where\u0000")) {
+                    // The code is written: where to build it.
+                    com.arin.selffix.WhereToBuild(onPick = { w ->
+                        onConfirmBuild(when (w) {
+                            "phone" -> BuildTarget.PHONE; "codespace" -> BuildTarget.CODESPACE; "buildtab" -> BuildTarget.BUILD_TAB
+                            "auto" -> BuildTarget.AUTO; else -> BuildTarget.CHAT
+                        })
+                    }, showChat = false)
                 } else {
+                    // Write the code first; where to build is asked once it's written.
                     androidx.compose.material3.Button(onClick = { onConfirmBuild(BuildTarget.AUTO) }, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Build it")
+                        Text("✍️ Write the code")
                     }
                 }
             }
-            compileQuestions?.invoke()
-            failActions?.invoke()
+            // Every signed APK gets its card: Save to Phone (Downloads), the exact saved file name, Install APK.
+            message.deliveredFiles.forEach { DeliveredFileCard(it) }
+            if (message.apkPath.isNotBlank()) ApkCard(message.apkPath)
+            if (onResume != null || onStartOver != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    if (onResume != null) androidx.compose.material3.Button(onClick = onResume) { Text("Resume") }
+                    if (onStartOver != null) androidx.compose.material3.OutlinedButton(onClick = onStartOver) { Text("Start over") }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (onSummary != null) TextButton(onClick = onSummary) { Text("Summary") }
                 if (!message.failed) {
@@ -161,9 +182,11 @@ fun ArinMessage(
                             context.startActivity(Intent.createChooser(send, "Share reply").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         }
                     }) { Text("Share") }
+                    if (onFork != null) TextButton(onClick = onFork) { Text("Fork") }
                 }
                 if (isLast) TextButton(onClick = onRetry) { Text("Retry") }
             }
+            if (isLast) com.arin.selffix.HelperConnectedBadge()
         }
     }
 }
@@ -172,7 +195,7 @@ fun ArinMessage(
 @Composable
 fun CommandCard(run: com.arin.data.CommandRun) {
     if (run.kind == "steer") {
-        // A message the person sent while Sanjoyingti was working, shown where Sanjoyingti picked it up.
+        // A message the person sent while Arin was working, shown where Arin picked it up.
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.Top) {
             Text("↪ ", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
             Text(
@@ -263,13 +286,15 @@ fun LiveReply(
     showThinking: Boolean,
     status: String?,
     commands: List<com.arin.data.CommandRun> = emptyList(),
+    onSummary: (() -> Unit)? = null,
+    who: String = "",
 ) {
     Row(Modifier.fillMaxWidth()) {
         ArinMark(size = 22.dp, modifier = Modifier.padding(top = 2.dp))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             if (showThinking && thinking.isNotBlank()) {
-                ThinkingPanel(thinking, 0, live = text.isEmpty())
+                ThinkingPanel(thinking, 0, live = text.isEmpty(), who = who)
                 Spacer(Modifier.size(8.dp))
             }
             commands.forEach { CommandCard(it) }
@@ -283,16 +308,138 @@ fun LiveReply(
                 thinking.isEmpty() || !showThinking -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text("Sanjoyingti is thinking…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Arin is thinking…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onSummary != null && commands.any { it.kind != "steer" }) TextButton(onClick = onSummary) { Text("Summary") }
+                // Helper Mode: a small green "AI helper connected" note once a helper really did work (nothing otherwise).
+                com.arin.selffix.HelperConnectedBadge()
             }
         }
     }
 }
 
+/** The steps a chat reply took (commands, installs, file reads/writes/edits, tool calls), for the Summary sheet. */
+fun chatSteps(runs: List<com.arin.data.CommandRun>, finished: Boolean, failed: Boolean = false): List<Pair<String, com.arin.builder.BuildEvent.Kind>> {
+    val out = runs.map { r ->
+        val label = r.command.lineSequence().first().trim()
+        when {
+            r.kind == "steer" -> "You said: ${label.take(160)}" to StepKind.THINKING
+            !r.ran -> "Skipped (you didn't allow it)" to StepKind.ERROR
+            r.exitCode != null && r.exitCode != 0 -> (plainStep(r, label).first + " — didn't work") to StepKind.ERROR
+            label.startsWith("install ") -> "Installing ${label.removePrefix("install ")}" to StepKind.LIBRARY
+            label.startsWith("write ") -> "Writing ${filePart(label.removePrefix("write "))}" to StepKind.FILE
+            label.startsWith("edit ") -> "Editing ${filePart(label.removePrefix("edit "))}" to StepKind.FILE
+            label.startsWith("read ") -> "Reading ${filePart(label.removePrefix("read "))}" to StepKind.STEP
+            label.startsWith("fetch ") -> "Reading a web page" to StepKind.WEB
+            label.startsWith("download ") -> "Downloading ${label.removePrefix("download ")}" to StepKind.WEB
+            label.startsWith("pictures: ") -> "Finding pictures: ${label.removePrefix("pictures: ")}" to StepKind.WEB
+            label.startsWith("videos: ") -> "Finding videos: ${label.removePrefix("videos: ")}" to StepKind.WEB
+            r.kind == "tool" -> plainTool(label)
+            else -> plainStep(r, label)
+        }
+    }
+    return if (finished) out + ((if (failed) "Stopped with an error" else "Done — the answer is in the chat") to (if (failed) StepKind.ERROR else StepKind.DONE)) else out
+}
+
+/** Short file name from a path (keeps the last folder for context). */
+private fun filePart(path: String): String {
+    val p = path.trim().trim('"', '\'').substringBefore(' ')
+    val parts = p.trimEnd('/').split('/').filter { it.isNotEmpty() }
+    return parts.takeLast(2).joinToString("/").ifBlank { p }
+}
+
+/** An MCP tool call in plain words (tool names like open_binary → "Open binary"). */
+private fun plainTool(label: String): Pair<String, StepKind> {
+    if (label.startsWith("find_tools")) return "Looking up the right tool" to StepKind.STEP
+    if (label.startsWith("recall:")) return "Remembering an earlier chat" to StepKind.STEP
+    val name = label.substringBefore(' ').substringAfterLast('.').replace('_', ' ')
+        .replaceFirstChar { it.uppercase() }
+    return name to StepKind.STEP
+}
+
+/**
+ * Turns a shell command into a plain-English sentence for the Summary, so the person reads what Arin is doing
+ * instead of raw code. Reads the meaningful part of a compound command (after cd … &&, before the first pipe).
+ */
+fun plainStep(r: com.arin.data.CommandRun, labelIn: String): Pair<String, StepKind> {
+    var c = labelIn.trim()
+    // Drop a leading "cd <path> &&" or "cd <path>;" — it just sets the folder.
+    Regex("""^cd\s+\S+\s*(&&|;)\s*""").find(c)?.let { c = c.removeRange(it.range) }
+    // The first real action in a chain (skip echo/cd/mkdir/rm-temp noise when something better follows).
+    val parts = c.split(Regex("""\s*(&&|;)\s*""")).map { it.trim() }.filter { it.isNotEmpty() }
+    val main = parts.firstOrNull { p ->
+        val w = p.substringBefore(' ')
+        w !in setOf("echo", "cd", "true", "false", "set", "export") &&
+            !(w == "mkdir") && !(w == "rm" && (p.contains("/tmp") || p.contains("-rf")))
+    } ?: parts.firstOrNull() ?: c
+    val head = main.substringBefore('|').trim()
+    val word = head.substringBefore(' ').substringAfterLast('/')
+    val rest = head.substringAfter(' ', "")
+    fun arg() = rest.split(' ').lastOrNull { it.isNotBlank() && !it.startsWith('-') }?.let { filePart(it) }.orEmpty()
+    val text = when (word) {
+        "python3", "python", "python2" -> "Running a Python script"
+        "node", "nodejs" -> "Running a script"
+        "bash", "sh" -> "Running a script"
+        "javac" -> "Compiling Java code"
+        "java" -> "Running a Java tool"
+        "kotlinc" -> "Compiling Kotlin code"
+        "gcc", "g++", "cc", "make", "cmake" -> "Compiling code"
+        "pip", "pip3" -> if (rest.contains("install")) "Installing a Python package" else "Using pip"
+        "npm", "npx", "yarn", "pnpm" -> if (rest.contains("install") || rest.contains("i ")) "Installing a package" else "Running a Node tool"
+        "apt", "apt-get", "pkg", "dpkg" -> if (rest.contains("install")) "Installing a tool" else "Updating the package list"
+        "curl", "wget" -> "Downloading from the web"
+        "git" -> when {
+            rest.startsWith("clone") -> "Downloading a code repository"
+            rest.startsWith("pull") -> "Updating a repository"
+            rest.startsWith("commit") -> "Saving changes"
+            rest.startsWith("push") -> "Uploading changes"
+            else -> "Using git"
+        }
+        "grep", "rg", "egrep", "fgrep", "ag" -> {
+            val inFile = rest.split(' ').lastOrNull { it.isNotBlank() && !it.startsWith('-') && !it.startsWith('"') }?.let { filePart(it) }
+            val pat = Regex(""""([^"]{1,40})"""").find(rest)?.groupValues?.get(1)
+            when {
+                pat != null && inFile != null -> "Searching $inFile for \"$pat\""
+                inFile != null -> "Searching $inFile"
+                else -> "Searching for text"
+            }
+        }
+        "ls", "find", "tree", "stat", "du", "wc" -> "Listing files" + (arg().takeIf { it.isNotEmpty() }?.let { " in $it" } ?: "")
+        "cat", "head", "tail", "less", "nl", "sed", "awk", "jq" -> "Reading ${arg().ifBlank { "a file" }}"
+        "cp" -> "Copying files"
+        "mv" -> "Moving files"
+        "rm" -> "Removing files"
+        "mkdir" -> "Making a folder"
+        "chmod", "chown" -> "Setting file permissions"
+        "unzip", "jar", "tar", "7z", "unrar", "gzip", "gunzip" -> "Extracting files"
+        "zip" -> "Packing files into an archive"
+        "strings" -> "Scanning a file for text"
+        "aapt", "aapt2" -> "Reading the app's details"
+        "apktool" -> if (rest.trimStart().startsWith("b")) "Rebuilding the app" else "Unpacking the app"
+        "keytool" -> "Making a signing key"
+        "jarsigner", "apksigner" -> "Signing the app"
+        "d2j-dex2jar", "dex2jar", "baksmali", "smali", "jadx", "d2j" -> "Reading the app's code"
+        "adb" -> "Talking to a device over ADB"
+        "ffmpeg", "ffprobe" -> "Converting media"
+        "echo", "printf" -> "Writing a note"
+        "" -> "Working"
+        else -> "Running $word"
+    }
+    val kind = when (word) {
+        "javac", "java", "kotlinc", "gcc", "g++", "cc", "make", "cmake", "apktool", "jarsigner", "apksigner", "keytool" -> StepKind.BUILD
+        "pip", "pip3", "npm", "npx", "yarn", "apt", "apt-get", "pkg" -> StepKind.LIBRARY
+        "curl", "wget", "git" -> StepKind.WEB
+        "unzip", "tar", "zip", "jar", "7z" -> StepKind.DOWNLOAD
+        else -> StepKind.STEP
+    }
+    return text to kind
+}
+
 /** The model's reasoning: open while it streams, then folded to "Reasoned for N s" (tap to open). */
 @Composable
-fun ThinkingPanel(text: String, seconds: Int, live: Boolean) {
+fun ThinkingPanel(text: String, seconds: Int, live: Boolean, who: String = "") {
     var open by remember(live) { mutableStateOf(live) }
     val extras = LocalArinExtras.current
     Column(
@@ -307,9 +454,9 @@ fun ThinkingPanel(text: String, seconds: Int, live: Boolean) {
             Spacer(Modifier.width(8.dp))
             Text(
                 when {
-                    live -> "Reasoning…"
-                    seconds > 0 -> "Reasoned for $seconds s"
-                    else -> "Reasoning"
+                    live -> if (who.isNotBlank()) "$who is reasoning…" else "Reasoning…"
+                    seconds > 0 -> (if (who.isNotBlank()) "$who reasoned" else "Reasoned") + " for $seconds s"
+                    else -> if (who.isNotBlank()) "$who's reasoning" else "Reasoning"
                 } + if (live) "" else if (open) "  ▴" else "  ▾",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -377,9 +524,10 @@ fun FileChip(file: Attachment, onRemove: (() -> Unit)?) {
 
 /** The build's current step on one line, with moving dots, opening the Summary when tapped. */
 @Composable
-private fun BuildNowLine(onOpen: () -> Unit) {
-    val step = (com.arin.builder.BuildRunner.timeline.lastOrNull { it is com.arin.builder.TimelineItem.Event }
-        as? com.arin.builder.TimelineItem.Event)?.event?.text?.lines()?.firstOrNull()?.take(120) ?: "Starting the build"
+private fun BuildNowLine(onOpen: () -> Unit, progressText: String) {
+    // This message's own build (several can run at once): its newest step is the last "- " line of its progress text.
+    val step = progressText.lines().lastOrNull { it.startsWith("- ") }?.removePrefix("- ")?.substringAfter(' ')?.trim()?.take(120)
+        ?.ifBlank { null } ?: "Starting the build"
     val accent = androidx.compose.ui.graphics.Color(0xFFD97757)
     val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "dots")
     val phase by t.animateFloat(
@@ -415,3 +563,66 @@ private fun BuildNowLine(onOpen: () -> Unit) {
 private fun Modifier.androidx_background(c: androidx.compose.ui.graphics.Color) =
     this.background(c, androidx.compose.foundation.shape.CircleShape)
 
+/** The build-location chooser shown under a prepared build: pick where to build it. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun BuildWhere(onPick: (BuildTarget) -> Unit) {
+    Column(Modifier.padding(top = 8.dp)) {
+        Text("Where should I build it?", style = MaterialTheme.typography.labelLarge)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.Button(onClick = { onPick(BuildTarget.CHAT) }) { Text("In chat") }
+            androidx.compose.material3.OutlinedButton(onClick = { onPick(BuildTarget.BUILD_TAB) }) { Text("Build tab") }
+            androidx.compose.material3.OutlinedButton(onClick = { onPick(BuildTarget.PHONE) }) { Text("On phone") }
+            androidx.compose.material3.OutlinedButton(onClick = { onPick(BuildTarget.CODESPACE) }) { Text("Codespace") }
+            androidx.compose.material3.OutlinedButton(onClick = { onPick(BuildTarget.AUTO) }) { Text("Let Arin decide") }
+        }
+    }
+}
+
+
+/** Interactive downloadable file chip shown directly inside a chat reply (like Gemini's file download card). */
+@Composable
+fun DeliveredFileCard(path: String) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val file = remember(path) { FileDeliver.locate(context, path) }
+    val name = remember(path, file) { file?.name ?: path.substringAfterLast('/') }
+    val sizeText = remember(file) { file?.takeIf { it.isFile }?.let { FileDeliver.readableSize(it.length()) } ?: "" }
+    var saveState by remember(path) { mutableStateOf("") }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("📦 ", style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                    if (sizeText.isNotBlank() || saveState.isNotBlank()) {
+                        Text(
+                            listOf(sizeText, saveState).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val res = FileDeliver.save(context, path)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                saveState = res.fold({ "Saved to Download/Arin/$it ✓" }, { "Couldn't save: ${it.message}" })
+                            }
+                        }
+                    },
+                ) { Text("Download") }
+                androidx.compose.material3.OutlinedButton(onClick = { FileDeliver.openFile(context, path) }) { Text("Open") }
+                androidx.compose.material3.OutlinedButton(onClick = { FileDeliver.shareFile(context, path) }) { Text("Share") }
+            }
+        }
+    }
+}

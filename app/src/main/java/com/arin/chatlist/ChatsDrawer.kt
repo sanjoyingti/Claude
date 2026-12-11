@@ -10,6 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
@@ -18,7 +22,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -57,6 +65,13 @@ fun ChatsDrawer(
     onProjects: () -> Unit,
     onBuild: () -> Unit = {},
     onLogs: () -> Unit = {},
+    onFree: () -> Unit = {},
+    onClaudeCode: () -> Unit = {},
+    onMovieMaker: () -> Unit = {},
+    onSecurity: () -> Unit = {},
+    onWebAi: () -> Unit = {},
+    onArinUpdate: () -> Unit = {},
+    onGames: () -> Unit = {},
     onProject: (com.arin.data.Project) -> Unit,
 ) {
     var renaming by remember { mutableStateOf<ChatSummary?>(null) }
@@ -72,7 +87,7 @@ fun ChatsDrawer(
                 ArinMark(size = 26.dp)
                 Spacer(Modifier.width(10.dp))
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
-                    Text("Sanjoyingti", style = MaterialTheme.typography.titleLarge)
+                    Text("Arin", style = MaterialTheme.typography.titleLarge)
                     Text(
                         "  v" + com.arin.ArinApp.versionLabel(androidx.compose.ui.platform.LocalContext.current),
                         style = MaterialTheme.typography.labelMedium,
@@ -143,17 +158,50 @@ fun ChatsDrawer(
                             onMove = { moving = c },
                             onDelete = { deleting = c },
                             onPin = { vm.togglePin(c.id, !c.pinned) },
+                            working = vm.runs.containsKey(c.id)
                         )
                     }
                 }
             }
-            DrawerRow(icon = { Icon(Icons.Filled.Build, contentDescription = null) }, label = "Build an app (APK)", onClick = onBuild)
+            // Tools fold into one row (tap the arrow), so they never crowd out projects and chats.
+            var toolsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             DrawerRow(
-                icon = { Icon(Icons.Filled.Build, contentDescription = null) },
-                label = "Reverse engineering (REA)",
-                onClick = { vm.openReverseEngineering(); onPick() },
+                icon = {
+                    Icon(
+                        if (toolsOpen) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                        contentDescription = if (toolsOpen) "Hide tools" else "Show tools",
+                    )
+                },
+                label = if (toolsOpen) "Tools" else "Tools (Build, Claude Code, Arin Update…)",
+                onClick = { toolsOpen = !toolsOpen },
             )
-            DrawerRow(icon = { Icon(Icons.Filled.Info, contentDescription = null) }, label = "Logs", onClick = onLogs)
+            if (toolsOpen) {
+                Column(
+                    Modifier.heightIn(max = 300.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                ) {
+                    DrawerRow(icon = { Icon(Icons.Filled.Star, contentDescription = null) }, label = "Free tokens", onClick = onFree)
+                    DrawerRow(icon = { Icon(Icons.Filled.Build, contentDescription = null) }, label = "Claude Code (your Pro login)", onClick = onClaudeCode)
+                    DrawerRow(icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) }, label = "Movie Maker", onClick = onMovieMaker)
+                    DrawerRow(icon = { Icon(Icons.Filled.Lock, contentDescription = null) }, label = "Security", onClick = onSecurity)
+                    DrawerRow(icon = { Text("🌐") }, label = "Web AI (your AI websites)", onClick = onWebAi)
+                    DrawerRow(icon = { Icon(Icons.Filled.Build, contentDescription = null) }, label = "Build an app (APK)", onClick = onBuild)
+                    DrawerRow(icon = { Text("🎮") }, label = "Games (make a game for Android or Windows)", onClick = onGames)
+                    DrawerRow(icon = { Icon(Icons.Filled.Refresh, contentDescription = null) }, label = "Arin Update (updates Arin only)", onClick = onArinUpdate)
+                    // Hidden when the owner removed REA / reverse engineering from the app (Settings → Hidden features).
+                    if (com.arin.data.Features.reaAllowed) DrawerRow(
+                        icon = { Icon(Icons.Filled.Build, contentDescription = null) },
+                        label = "Reverse engineering (REA)",
+                        onClick = { vm.openReverseEngineering(); onPick() },
+                    )
+                    if (com.arin.data.Features.reverseEngineeringAllowed) DrawerRow(
+                        icon = { Icon(Icons.Filled.Build, contentDescription = null) },
+                        label = "Rebuild APK (change & reinstall)",
+                        onClick = { vm.openRebuild(); onPick() },
+                    )
+                    DrawerRow(icon = { Icon(Icons.Filled.Info, contentDescription = null) }, label = "Logs", onClick = onLogs)
+                }
+            }
             DrawerRow(icon = { Icon(Icons.Filled.Settings, contentDescription = null) }, label = "Settings", onClick = onSettings)
         }
     }
@@ -224,6 +272,7 @@ private fun ChatRow(
     onMove: () -> Unit,
     onDelete: () -> Unit,
     onPin: () -> Unit = {},
+    working: Boolean = false,
 ) {
     var menu by remember { mutableStateOf(false) }
     Row(
@@ -237,7 +286,7 @@ private fun ChatRow(
             .padding(horizontal = 16.dp, vertical = 11.dp),
     ) {
         Text(
-            (if (c.pinned) "📌 " else "") + c.title,
+            (if (working) "⏳ " else "") + (if (c.pinned) "📌 " else "") + c.title,
             style = MaterialTheme.typography.bodyLarge,
             color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,

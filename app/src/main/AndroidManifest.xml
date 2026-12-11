@@ -1,20 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Long builds run the phone's CPU hard; without this some phones (Samsung) kill Arin for "excessive CPU". -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Run commands in Termux (the person grants this in Settings → Terminal). -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <!-- Build mode: install the APKs it builds, and keep building with the screen off. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Wake word, phone actions and screen control (owner's request, 2026-12-09). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Android 9 and older: save built APKs to the public Download folder (Android 10+ uses MediaStore, no permission). -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- REA chats: list the phone's installed apps so their APK can be picked for analysis. -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
 
     <!-- Android 11+: let Arin find the phone's speech recognition and voice. -->
     <queries>
         <package android:name="com.termux" />
+        <!-- Virtual Master (on-device VM), offered as a test target when installed. -->
+        <package android:name="com.clone.android.dual.space" />
+        <package android:name="com.virtual.master" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
@@ -37,6 +70,8 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:showWhenLocked="false"
+            android:turnScreenOn="false"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -73,21 +108,72 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Arin's Linux commands run in this separate process: if the phone runs out of memory, Android closes it, not Arin. -->
+        <service
+            android:name=".terminal.LinuxWorker"
+            android:exported="false"
+            android:process=":linux" />
+
+        <!-- Movie Maker: keeps a film planning/rendering with Arin in the background or the screen off. -->
+        <service
+            android:name=".movie.MovieService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Build mode: builds apps on GitHub, keeps going when Arin is closed. -->
         <service
             android:name=".builder.BuildService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Always-on wake word: listens on the phone, opens voice mode even when locked or closed. -->
+        <service
+            android:name=".voice.WakeService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <receiver
+            android:name=".voice.WakeService$BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Screen control: Arin taps, types and reads other apps' screens when you ask (you turn it on in Accessibility). -->
+        <service
+            android:name=".device.ArinAccessibility"
+            android:exported="false"
+            android:label="Arin screen control"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/arin_accessibility" />
+        </service>
+
+        <!-- Scheduled tasks: Arin runs a task at the time you set, even when closed. -->
+        <receiver
+            android:name=".device.Schedules$Fire"
+            android:exported="false" />
+
         <!-- Results of commands run in Termux. -->
         <receiver
             android:name=".terminal.TermuxResultReceiver"
             android:exported="false" />
 
+        <!-- The pairing code typed into the "Pair Arin for testing on this phone" notification. -->
+        <receiver
+            android:name=".terminal.DeviceTest$PairReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".widget.ArinWidget"
             android:exported="false"
-            android:label="Sanjoyingti">
+            android:label="Arin">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

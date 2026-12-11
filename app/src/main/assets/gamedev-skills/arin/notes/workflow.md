@@ -1,0 +1,1 @@
+In Arin the result is an **Android APK** (built on GitHub and tested on its Android emulator) or a **Windows .zip** with the game's .exe (built with Electron on GitHub Actions). Steps that need a desktop, Steam's tools or console SDKs don't apply; itch.io accepts the APK, the Windows zip and HTML5 builds.

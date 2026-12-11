@@ -18,15 +18,14 @@ sealed class TimelineItem {
     @Serializable
     data class Event(val event: BuildEvent) : TimelineItem()
 
+    /** The model's plan for the app (before any code): improve it by replying, then "Write the code". */
     @Serializable
-    data class Result(
-        val success: Boolean,
-        val message: String,
-        val apkUrl: String? = null,
-        val repoUrl: String? = null,
-        /** The code is written but not compiled: the card offers "View app" and "Build APK". */
-        val preview: Boolean = false,
-    ) : TimelineItem()
+    data class Plan(val text: String, val done: Boolean = true) : TimelineItem()
+
+    @Serializable
+    data class Result(val success: Boolean, val message: String, val apkUrl: String? = null, val repoUrl: String? = null,
+                      /** The owner's plain-English explanation of the code written, with suggestions (blank when no code was written). */
+                      val explanation: String = "") : TimelineItem()
 }
 
 /** The app being built, kept between requests so follow-ups edit the same project. */
@@ -55,14 +54,8 @@ data class Project(
     val pendingPaths: List<String> = emptyList(),
     /** Checkpoint: which fix round the build had reached. */
     val round: Int = 0,
-    /** This project is Sanjoyingti itself (self-update). */
+    /** This project is Arin itself (self-update). */
     val selfUpdate: Boolean = false,
     /** Everything the app must do: the full specification, plus every change asked for since. */
     val requirements: String = "",
-    /** The code is written and waiting to be looked at (View app) before it's compiled. */
-    val awaitingPreview: Boolean = false,
-    /** Answer to "make a preview first?" while the code waits: "" not asked yet, "made" or "skipped". */
-    val previewChoice: String = "",
-    /** Checkpoint: which of [pendingPaths] are files to delete rather than upload. */
-    val pendingDeletes: List<String> = emptyList(),
 )

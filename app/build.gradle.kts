@@ -15,17 +15,28 @@ android {
         // 28, like Termux: Android blocks running programs from app storage for apps targeting 29+,
         // and the built-in Linux (PRoot) needs that. Arin is installed from GitHub, not the Play Store.
         targetSdk = 28
-        versionCode = 62
-        versionName = "0.9.41"
+        versionCode = 340
+        versionName = "1.60.1-self-repair"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     signingConfigs {
         // Fixed key so each new build installs over the previous one.
+        // Signing: if the repo has signing secrets (ARIN_KEYSTORE_FILE / ARIN_STORE_PASSWORD / ARIN_KEY_ALIAS /
+        // ARIN_KEY_PASSWORD, set by the workflow from GitHub Secrets), they are used; otherwise the bundled key, so every
+        // existing install keeps updating (Android only accepts updates signed with the same key).
+        // NOTE: the bundled key and its password are public in this repo, so treat that key as known to anyone. Moving
+        // to a private key means one reinstall (uninstall + install) — see SIGNING.md.
         getByName("debug") {
-            storeFile = file("arin-debug.keystore")
-            storePassword = "arinandroid"
-            keyAlias = "arin"
-            keyPassword = "arinandroid"
+            val ks = System.getenv("ARIN_KEYSTORE_FILE")?.takeIf { it.isNotBlank() && file(it).exists() }
+            storeFile = if (ks != null) file(ks) else file("arin-debug.keystore")
+            storePassword = System.getenv("ARIN_STORE_PASSWORD")?.takeIf { ks != null && it.isNotBlank() } ?: "arinandroid"
+            keyAlias = System.getenv("ARIN_KEY_ALIAS")?.takeIf { ks != null && it.isNotBlank() } ?: "arin"
+            keyPassword = System.getenv("ARIN_KEY_PASSWORD")?.takeIf { ks != null && it.isNotBlank() } ?: "arinandroid"
         }
     }
 
@@ -66,6 +77,13 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    // Tests: JVM unit tests (testDebugUnitTest) and on-emulator tests (connected, run by the workflow).
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
@@ -78,4 +96,16 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     // Unpacks the Ubuntu image for the built-in Linux.
     implementation("org.apache.commons:commons-compress:1.27.1")
+    // Arin's natural female voice on the phone (Kokoro via sherpa-onnx, Apache-2.0; arm64 + x86_64 only).
+    implementation(files("libs/sherpa-onnx-1.12.20.aar"))
+    // Live camera in voice mode (owner's request, 2026-12-09).
+    implementation("androidx.camera:camera-core:1.4.1")
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("androidx.camera:camera-view:1.4.1")
+    // Reads text in pictures and video frames on the phone (offline), so models that can't see still get it.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    // Web AI tab: separate sign-in storage per website (WebView profiles).
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
 }

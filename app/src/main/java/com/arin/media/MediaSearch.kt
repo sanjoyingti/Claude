@@ -31,10 +31,11 @@ object MediaSearch {
     suspend fun images(query: String, limit: Int = 8): List<MediaItem> {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
         // DuckDuckGo image search needs a short-lived token from its search page first.
+        // ZERO-RESTRICTION: p=-1 disables DuckDuckGo safe search.
         val page = get("https://duckduckgo.com/?q=$q&iax=images&ia=images")
         val vqd = page?.let { Regex("vqd=[\"']?([\\d-]+)").find(it)?.groupValues?.get(1) }
         if (vqd != null) {
-            val json = get("https://duckduckgo.com/i.js?l=wt-wt&o=json&q=$q&vqd=$vqd&f=,,,,,&p=1", referer = "https://duckduckgo.com/")
+            val json = get("https://duckduckgo.com/i.js?l=wt-wt&o=json&q=$q&vqd=$vqd&f=,,,,,&p=-1", referer = "https://duckduckgo.com/")
             val results = runCatching { Http.json.parseToJsonElement(json!!).jsonObject["results"] as? JsonArray }.getOrNull()
             val items = results.orEmpty().mapNotNull { el ->
                 val o = el as? JsonObject ?: return@mapNotNull null

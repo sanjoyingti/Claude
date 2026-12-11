@@ -1,4 +1,5 @@
 <resources>
-    <string name="app_name">Sanjoyingti</string>
-    <string name="widget_description">Ask Sanjoyingti or talk to it from your home screen</string>
+    <string name="app_name">Arin</string>
+    <string name="widget_description">Ask Arin or talk to it from your home screen</string>
+    <string name="arin_accessibility_description">Lets Arin read the screen and tap, type and scroll in other apps — only when you ask Arin to do something on your phone. Arin also shows a small floating button to ask about what is on your screen.</string>
 </resources>

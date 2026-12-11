@@ -1,0 +1,11 @@
+{
+ "godot": "Godot",
+ "unity": "Unity",
+ "unreal": "Unreal Engine",
+ "ebitengine": "Ebitengine",
+ "bevy": "Bevy",
+ "defold": "Defold",
+ "love2d": "LÖVE",
+ "pygame": "pygame",
+ "roblox": "Roblox Studio"
+}

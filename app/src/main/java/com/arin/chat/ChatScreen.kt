@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,17 +94,27 @@ fun ChatScreen(
     onOpenProject: (com.arin.data.Project) -> Unit,
     onOpenBuild: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
+    onOpenFree: () -> Unit = {},
+    onOpenClaudeCode: () -> Unit = {},
+    onOpenMovieMaker: () -> Unit = {},
+    onOpenSecurity: () -> Unit = {},
+    onOpenWebAi: () -> Unit = {},
+    onOpenArinUpdate: () -> Unit = {},
+    onOpenGames: () -> Unit = {},
     startVoice: Boolean = false,
     onVoiceStarted: () -> Unit = {},
 ) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var input by rememberSaveable { mutableStateOf("") }
+    // Each chat keeps its own message box: what's typed in one chat never shows in another.
+    val draftKey = vm.chatKey()
+    var input by rememberSaveable(draftKey) { mutableStateOf(vm.draft(draftKey)) }
+    LaunchedEffect(draftKey, input) { vm.setDraft(draftKey, input) }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.attach(it) }
-    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { vm.attach(it) }
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { vm.attach(it) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    // Camera: the photo is written to a file Sanjoyingti shares with the camera app, then attached.
+    // Camera: the photo is written to a file Arin shares with the camera app, then attached.
     var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val uri = cameraUri
@@ -129,7 +141,7 @@ fun ChatScreen(
         if (has) voiceOpen = true else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
     }
     fun send() {
-        // Ask once, at the first message, so a finished reply can notify while Sanjoyingti is in the background.
+        // Ask once, at the first message, so a finished reply can notify while Arin is in the background.
         if (android.os.Build.VERSION.SDK_INT >= 33 && !vm.settings.askedNotifications) {
             vm.settings.askedNotifications = true
             notifyPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -140,7 +152,14 @@ fun ChatScreen(
     LaunchedEffect(startVoice) {
         if (startVoice) { onVoiceStarted(); openVoice() }
     }
-    if (voiceOpen) com.arin.voice.VoiceMode(vm, onClose = { voiceOpen = false })
+    if (voiceOpen) com.arin.voice.VoiceMode(vm, onClose = {
+        voiceOpen = false
+        // Opened by the wake word: back behind the lock screen when the talk is over.
+        if (com.arin.app.Launch.wakeOpen) { com.arin.app.Launch.wakeOpen = false; com.arin.app.Launch.onWakeDone?.invoke() }
+    })
+    // web-ask: the main model asked one of the owner's Web AI sites. Arin asks in the background; this sheet shows only
+    // when the site needs the owner (to sign in, say), who then sends it and brings the answer back.
+    com.arin.webai.WebAsk.pending[vm.chatKey()]?.takeIf { it.manual }?.let { p -> com.arin.webai.WebAskSheet(p) }
 
     LaunchedEffect(vm.sharedText) {
         val shared = vm.sharedText ?: return@LaunchedEffect
@@ -150,7 +169,7 @@ fun ChatScreen(
     vm.commandToApprove?.let { cmd ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = {},
-            title = { Text(if (vm.approvingTool) "Allow this tool call?" else "Run this command in Termux?") },
+            title = { Text(if (vm.approvingTool) "Allow this tool call?" else "Allow this on your phone?") },
             text = {
                 Column {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
@@ -164,7 +183,7 @@ fun ChatScreen(
                     }
                     Text(
                         if (vm.approvingTool) "A connected MCP server will run it on your phone. Only allow what you're comfortable with."
-                        else "It runs on your phone with Termux's access. Only allow commands you're comfortable with.",
+                        else "Arin runs it in its Linux (or Termux) on your phone: commands, installs and file changes. Only allow what you're comfortable with.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 8.dp),
@@ -174,18 +193,42 @@ fun ChatScreen(
                     }
                 }
             },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { vm.answerCommand(true) }) { Text("Run") } },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { vm.answerCommand(false) }) { Text("Don't run") } },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { vm.answerCommand(true) }) { Text("Allow") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { vm.answerCommand(false) }) { Text("Don't allow") } },
         )
     }
 
     vm.crashReport?.let { report ->
         val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        // A "too much battery or CPU" kill (common on Samsung during a long build): the real cure is letting Arin run
+        // without battery limits, so offer that straight from the dialog.
+        val cpuKill = report.contains("battery or CPU", true) || report.contains("EXCESSIVE", true)
+        // Closed while it worked in the background: the same cure — let Arin run in the background without battery limits.
+        val backgroundKill = !cpuKill && report.contains("Out of memory", true) && report.contains("Arin was: in the background", true)
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { vm.dismissCrash() },
-            title = { Text("Sanjoyingti closed unexpectedly last time") },
+            title = { Text("Arin closed unexpectedly last time") },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    if (cpuKill || backgroundKill) {
+                        Text(if (cpuKill) "Your phone stopped Arin because a long build used the CPU hard in the background. To stop this " +
+                            "happening, let Arin keep running without battery limits."
+                            else "Your phone closed Arin while it was working in the background. To let Arin keep working in the " +
+                                "background, let it run without battery limits.", style = MaterialTheme.typography.bodyMedium)
+                        androidx.compose.material3.Button(onClick = {
+                            runCatching {
+                                ctx.startActivity(android.content.Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse("package:" + ctx.packageName),
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }.onFailure {
+                                runCatching { ctx.startActivity(android.content.Intent(
+                                    android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            }
+                        }, modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)) { Text("Allow unrestricted battery") }
+                    }
                     Text(
                         "Copy this report and send it to get the crash fixed. It's also saved in Logs (side panel).\n\n" + report.take(3_000),
                         style = MaterialTheme.typography.bodySmall,
@@ -220,6 +263,13 @@ fun ChatScreen(
                 onProject = { p -> scope.launch { drawer.close() }; onOpenProject(p) },
                 onBuild = { scope.launch { drawer.close() }; onOpenBuild() },
                 onLogs = { scope.launch { drawer.close() }; onOpenLogs() },
+                onFree = { scope.launch { drawer.close() }; onOpenFree() },
+                onClaudeCode = { scope.launch { drawer.close() }; onOpenClaudeCode() },
+                onMovieMaker = { scope.launch { drawer.close() }; onOpenMovieMaker() },
+                onSecurity = { scope.launch { drawer.close() }; onOpenSecurity() },
+                onWebAi = { scope.launch { drawer.close() }; onOpenWebAi() },
+                onArinUpdate = { scope.launch { drawer.close() }; onOpenArinUpdate() },
+                onGames = { scope.launch { drawer.close() }; onOpenGames() },
             )
         },
     ) {
@@ -227,32 +277,82 @@ fun ChatScreen(
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
-                TopBar(
-                    vm,
-                    onMenu = { scope.launch { drawer.open() } },
-                    onNew = { vm.newChat(vm.chatProject.takeIf { vm.messages.isEmpty() }); input = "" },
-                    onProject = onOpenProject,
-                )
+                Column {
+                    TopBar(
+                        vm,
+                        onMenu = { scope.launch { drawer.open() } },
+                        onNew = { vm.newChat(vm.chatProject.takeIf { vm.messages.isEmpty() }); input = "" },
+                        onProject = onOpenProject,
+                    )
+                    // Real usage, at the top (away from the message box).
+                    Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp)) { com.arin.claudecode.UsageBar(vm) }
+                }
             },
             bottomBar = {
-                Composer(
+              Column {
+                // A video being made (asked for in chat, made by Movie Maker in the background): its progress bar here.
+                if (vm.movieBusy) {
+                    androidx.compose.material3.Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable { onOpenMovieMaker() },
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("🎬 " + vm.movieStep.ifBlank { "Making your video…" }, style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1, modifier = Modifier.weight(1f))
+                                vm.movieFraction?.let { Text("${(it * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary) }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val f = vm.movieFraction
+                            if (f != null) androidx.compose.material3.LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().height(5.dp))
+                            else androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(5.dp))
+                        }
+                    }
+                }
+                vm.interactiveCardHere()?.let { card ->
+                    com.arin.claudecode.InteractivePromptCard(
+                        card = card,
+                        onSelect = { choice -> vm.dismissInteractiveCard(); vm.send(choice) },
+                        onDismiss = { vm.dismissInteractiveCard() },
+                    )
+                }
+                                Composer(
                     vm,
                     text = input,
                     onText = { input = it },
                     onSend = { send() },
                     onVoice = { openVoice() },
                     onPhotos = {
-                        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     },
                     onFiles = { pickFiles.launch(arrayOf("*/*")) },
                     onCamera = { openCamera() },
                     onCancelEdit = { vm.cancelEdit(); input = "" },
                 )
+              }
             },
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
                 if (vm.messages.isEmpty() && !vm.streaming) {
-                    Welcome(project = vm.chatProject?.name, onPick = { input = it })
+                    if (vm.isRebuildTab) {
+                        TabIntro(
+                            title = "Rebuild APK",
+                            summary = "Change an app and get an installable APK back — all on your phone, no REA needed.",
+                            steps = listOf(
+                                "Attach an APK: + → “APK file” (or “Installed app (APK)”).",
+                                "Say what to change, e.g. “decode this into /root/files/rea/test and change the app label”.",
+                                "Arin decodes (APKEditor) → edits → rebuilds → signs.",
+                                "Tap “Rebuild & install” to install the changed app.",
+                            ),
+                            note = "Re-signed apps install alongside the original; server-checked things like logins can’t be removed.",
+                            onPick = { input = it },
+                            starter = "Decode the attached APK for editing (in this chat's own folder): ",
+                        )
+                    } else {
+                        // REA tab and all normal chats keep the original welcome screen.
+                        Welcome(project = vm.chatProject?.name, onPick = { input = it })
+                    }
                 } else {
                     Conversation(vm, onEdit = { i -> vm.startEdit(i)?.let { input = it } })
                 }
@@ -264,6 +364,11 @@ fun ChatScreen(
 @Composable
 private fun TopBar(vm: ChatViewModel, onMenu: () -> Unit, onNew: () -> Unit, onProject: (com.arin.data.Project) -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    var addApi by remember { mutableStateOf(false) }
+    var editApi by remember { mutableStateOf<com.arin.data.SavedApi?>(null) }
+    if (addApi || editApi != null) {
+        com.arin.settings.ApiForm(vm, editApi, onClose = { addApi = false; editApi = null })
+    }
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -288,13 +393,19 @@ private fun TopBar(vm: ChatViewModel, onMenu: () -> Unit, onNew: () -> Unit, onP
                             )
                         }
                         Text(
-                            if (vm.temporary) "Temporary chat (not saved)" else vm.title.takeIf { vm.messages.isNotEmpty() } ?: "Sanjoyingti",
+                            if (vm.temporary) "Temporary chat (not saved)" else vm.title.takeIf { vm.messages.isNotEmpty() } ?: "Arin",
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            vm.modelLabel(),
+                            vm.modelLabel() + (if (vm.helperTalk && vm.claudeHelperOn) "  ·  🟣 with " + vm.helperLabel.substringBefore(" (") else "") + when {
+                                vm.isRebuildTab -> "  ·  Rebuild"
+                                !vm.reaActive() -> ""
+                                vm.reaMissing && vm.reaInstalled() -> "  ·  REA not running"
+                                vm.reaMissing -> "  ·  REA not installed"
+                                else -> "  ·  REA on"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -305,22 +416,37 @@ private fun TopBar(vm: ChatViewModel, onMenu: () -> Unit, onNew: () -> Unit, onP
                 }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                // Saved APIs: switch service with one tap.
-                if (vm.savedApis.isNotEmpty()) {
-                    Text(
-                        "Your APIs",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                com.arin.selffix.AiChoices(vm) { menu = false }
+                // Your APIs: every API you added, switch with one tap, add more right here.
+                Text(
+                    "Your APIs",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                vm.savedApis.forEach { api ->
+                    val inUse = vm.currentSavedApi()?.slotId == api.slotId
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(api.name + if (inUse) "  ✓" else "")
+                                Text(
+                                    (api.model.ifBlank { com.arin.llm.CustomApi.host(api.baseUrl) }) + if (vm.hasKeyFor(api)) "" else " · no key",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        },
+                        onClick = { vm.useSavedApi(api); menu = false },
+                        trailingIcon = { androidx.compose.material3.TextButton(onClick = { editApi = api; menu = false }) { Text("Edit") } },
                     )
-                    vm.savedApis.forEach { api ->
-                        DropdownMenuItem(
-                            text = { Text(api.name + if (vm.currentSavedApi() == api) "  ✓" else "") },
-                            onClick = { vm.useSavedApi(api); menu = false },
-                        )
-                    }
-                    androidx.compose.material3.HorizontalDivider()
                 }
+                DropdownMenuItem(
+                    text = { Text("+ Add API", color = MaterialTheme.colorScheme.primary) },
+                    onClick = { addApi = true; menu = false },
+                )
+                androidx.compose.material3.HorizontalDivider()
                 Text(
                     vm.currentSavedApi()?.name ?: vm.provider.label,
                     style = MaterialTheme.typography.labelMedium,
@@ -335,8 +461,7 @@ private fun TopBar(vm: ChatViewModel, onMenu: () -> Unit, onNew: () -> Unit, onP
                 }
             }
         }
-        // The menu is also where "View app" lives, so it shows as soon as there is an app to view.
-        if (vm.messages.isNotEmpty() || com.arin.builder.BuildRunner.project != null) ChatMenu(vm)
+        if (vm.messages.isNotEmpty()) ChatMenu(vm)
         IconButton(onClick = onNew) { Icon(Icons.Filled.Create, contentDescription = "New chat") }
     }
 }
@@ -351,7 +476,7 @@ private fun Welcome(project: String?, onPick: (String) -> Unit) {
     ) {
         ArinMark(size = 56.dp)
         Spacer(Modifier.height(18.dp))
-        Text(if (project != null) project else "Hi, I'm Sanjoyingti", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Text(if (project != null) project else "Hi, I'm Arin", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Spacer(Modifier.height(6.dp))
         Text(
             if (project != null) "New chat in this project. Its instructions and files are included."
@@ -367,13 +492,80 @@ private fun Welcome(project: String?, onPick: (String) -> Unit) {
     }
 }
 
+/** Intro/summary shown on a special tab (Rebuild, REA) when it's empty: what it does and the steps. */
+@Composable
+private fun TabIntro(
+    title: String,
+    summary: String,
+    steps: List<String>,
+    note: String?,
+    onPick: (String) -> Unit,
+    starter: String,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(24.dp))
+        ArinMark(size = 48.dp)
+        Spacer(Modifier.height(14.dp))
+        Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            summary,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                steps.forEachIndexed { i, s ->
+                    Row(Modifier.padding(vertical = 4.dp)) {
+                        Text("${i + 1}.  ", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(s, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+        if (note != null) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                note,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        AssistChip(onClick = { onPick(starter) }, label = { Text("Start") })
+    }
+}
+
 @Composable
 private fun Conversation(vm: ChatViewModel, onEdit: (Int) -> Unit) {
     val list = rememberLazyListState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val count = vm.messages.size + if (vm.streaming) 1 else 0
     var summaryOpen by remember { mutableStateOf(false) }
-    if (summaryOpen) com.arin.builder.BuildSummarySheet(onClose = { summaryOpen = false })
+    if (summaryOpen) com.arin.builder.BuildSummarySheet(onClose = { summaryOpen = false }, sessionId = vm.chatBuildSessionId())
+    // Summary of a chat reply that ran commands / installed tools / edited files (or of the reply still running).
+    var stepsFor by remember { mutableStateOf<String?>(null) }
+    stepsFor?.let { id ->
+        if (id == "live") com.arin.builder.StepsSummarySheet(
+            steps = chatSteps(vm.liveCommands.toList(), finished = !vm.streaming),
+            running = vm.streaming, doing = vm.status ?: "Working", onClose = { stepsFor = null },
+        ) else vm.messages.firstOrNull { it.id == id }?.let { m ->
+            com.arin.builder.StepsSummarySheet(
+                steps = chatSteps(m.commands, finished = true, failed = m.failed),
+                running = false, doing = "", onClose = { stepsFor = null },
+            )
+        }
+    }
     // Follow the newest text (to the very bottom) until the person scrolls up; the ↓ button turns it back on.
     var follow by remember { mutableStateOf(true) }
     val dragged by list.interactionSource.collectIsDraggedAsState()
@@ -405,34 +597,24 @@ private fun Conversation(vm: ChatViewModel, onEdit: (Int) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            // Only the newest question message, and only for the project that is waiting now.
-            val failId = vm.messages.lastOrNull()?.takeIf {
-                it.failActions.isNotEmpty() && it.failActions == com.arin.builder.BuildRunner.projectId
-            }?.id
-            val askId = vm.messages.lastOrNull { it.compileAsk.isNotEmpty() }
-                ?.takeIf { it.compileAsk == com.arin.builder.BuildRunner.projectId }?.id
             itemsIndexed(vm.messages, key = { _, m -> m.id }) { i, m ->
                 if (m.fromUser) UserMessage(m, onEdit = if (vm.streaming) null else ({ onEdit(i) }))
                 else ArinMessage(
-                    m, vm.showThinking, isLast = i == vm.messages.lastIndex && !vm.streaming, onRetry = vm::retry,
+                    m, vm.showThinking, isLast = i == vm.messages.lastIndex && !vm.streaming, onRetry = vm::retry, onFork = { vm.forkFrom(m.id) },
                     // Build progress in chat: a Summary of every step, like Build mode keeps.
-                    onSummary = if (m.text.startsWith("🛠️")) ({ summaryOpen = true }) else null,
+                    onSummary = when {
+                        m.text.startsWith("🛠️") -> ({ summaryOpen = true })
+                        m.commands.any { it.kind != "steer" } -> ({ stepsFor = m.id })
+                        else -> null
+                    },
+                    onResume = if (m.interrupted && i == vm.messages.lastIndex && !vm.streaming) vm::resumeInterrupted else null,
+                    onStartOver = if (m.interrupted && i == vm.messages.lastIndex && !vm.streaming) vm::startOverInterrupted else null,
                     // Only the newest reply can be built from, so an old plan never starts by accident.
                     onConfirmBuild = if (i == vm.messages.lastIndex && !vm.streaming) ({ t: com.arin.chat.BuildTarget -> vm.confirmBuildAt(m, t) }) else null,
-                    compileQuestions = if (m.id == askId && !vm.streaming) ({ com.arin.builder.CompileQuestions(vm) }) else null,
-                    failActions = if (m.id == failId && !vm.streaming && !com.arin.builder.BuildRunner.running) ({
-                        androidx.compose.foundation.layout.Row(
-                            Modifier.padding(top = 8.dp),
-                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                        ) {
-                            androidx.compose.material3.Button(onClick = { vm.retryFailedBuild() }) { Text("Try again") }
-                            androidx.compose.material3.OutlinedButton(onClick = { vm.startOverBuild() }) { Text("Start over") }
-                        }
-                    }) else null,
                 )
             }
             if (vm.streaming) {
-                item(key = "live") { LiveReply(vm.liveText, vm.liveThinking, vm.showThinking, vm.status, vm.liveCommands.toList()) }
+                item(key = "live") { LiveReply(vm.liveText, vm.liveThinking, vm.showThinking, vm.status, vm.liveCommands.toList(), onSummary = { stepsFor = "live" }, who = vm.liveWho) }
             }
         }
         androidx.compose.animation.AnimatedVisibility(
@@ -458,6 +640,7 @@ private fun Conversation(vm: ChatViewModel, onEdit: (Int) -> Unit) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(
     vm: ChatViewModel,
@@ -471,13 +654,49 @@ private fun Composer(
     onCancelEdit: () -> Unit,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
+    var pickApp by remember { mutableStateOf(false) }
+    if (pickApp) InstalledAppPicker(onPick = { vm.attachInstalledApp(it); pickApp = false }, onClose = { pickApp = false })
+    // An APK file from storage (e.g. a rebuilt APK, or one downloaded): attached as the real file for REA.
+    val pickApkFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.attach(listOf(it)) }
+    }
     Column(
         Modifier.fillMaxWidth()
             .navigationBarsPadding()
             .imePadding()
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
     ) {
-        if (vm.editing != null) {
+        val ctxSlash = androidx.compose.ui.platform.LocalContext.current
+        if (text.startsWith("/") && !text.contains("\n") && text.length <= 24) {
+            val q = text.removePrefix("/").trim()
+            val cmds = remember(q) {
+                com.arin.claudecode.SlashCommands.list(ctxSlash)
+                    .filter { q.isEmpty() || it.first.contains(q, ignoreCase = true) }
+                    .take(5)
+            }
+            if (cmds.isNotEmpty()) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                ) {
+                    cmds.forEach { (cmdName, cmdBody) ->
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { onText("/$cmdName $cmdBody") },
+                        ) { Text("/$cmdName", style = MaterialTheme.typography.labelMedium) }
+                    }
+                }
+            }
+        }
+        vm.replyStatsHere()?.let { stats ->
+            Text(
+                stats,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp, bottom = 2.dp),
+            )
+        }
+                if (vm.editing != null) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -491,7 +710,77 @@ private fun Composer(
                 androidx.compose.material3.TextButton(onClick = onCancelEdit) { Text("Cancel") }
             }
         }
-        vm.pending.forEach { f -> FileChip(f, onRemove = { vm.removePending(f) }) }
+        // Every build running from this chat, each with its own Stop (stops only that one, at once; resume later).
+        val builds = vm.runningBuildsHere()
+        builds.forEachIndexed { i, (sid, name) ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            ) {
+                Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        (if (builds.size > 1) "Build ${i + 1}: " else "") + "building $name… progress is saved as it goes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    androidx.compose.material3.TextButton(onClick = { vm.stopBuild(sid) }) { Text("Stop", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+        // This chat's last build didn't succeed (failed, or stopped when Arin closed): resume it or restart it.
+        vm.chatBuildState?.takeIf { it.outcome != "succeeded" && !vm.streaming && !vm.chatBuildRunning() }?.let { b ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            ) {
+                Column(Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)) {
+                    Text(
+                        "The last build of ${b.appName} ${b.outcome}." +
+                            if (b.canResume) " Resume keeps everything already built; Restart runs your last request again." else "",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (b.canResume) androidx.compose.material3.TextButton(onClick = { vm.resumeChatBuild(restart = false) }) { Text("Resume last build") }
+                        androidx.compose.material3.TextButton(onClick = { vm.resumeChatBuild(restart = true) }) { Text("Restart build") }
+                    }
+                }
+            }
+        }
+        // REA switched on but not installed: install it right from the chat. Installed but not running: start it.
+        if (vm.reaActive() && (vm.reaMissing || vm.linuxBusy)) {
+            val installed = vm.reaInstalled()
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            ) {
+                Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (vm.linuxBusy) "Installing REA… " + (vm.linuxLog.lastOrNull()?.take(90) ?: "")
+                        else if (vm.reaStarting) "Starting REA…"
+                        else if (installed) "REA is installed but isn't running right now."
+                        else "REA is switched on but isn't installed yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                    )
+                    if (!vm.linuxBusy && !vm.reaStarting) {
+                        if (installed) androidx.compose.material3.TextButton(onClick = { vm.startRea() }) { Text("Start REA") }
+                        else androidx.compose.material3.TextButton(onClick = { vm.setUpRea() }) { Text("Install REA") }
+                    }
+                }
+            }
+        }
+        com.arin.selffix.ActivityBar("chat") // what Arin is doing (helper help marked 🟣)
+        com.arin.selffix.HelperTalkBar(vm) // talking to the AI helper in this message box
+        // Waiting files in one compact row (swipe sideways), so the message box always stays on screen.
+        com.arin.selffix.PendingFiles(
+            vm.pending.map { it.name to it.size },
+            onRemove = { i -> vm.pending.getOrNull(i)?.let { vm.removePending(it) } },
+            onRemoveAll = { vm.pending.toList().forEach { vm.removePending(it) } },
+        )
         vm.steering.forEachIndexed { i, note ->
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -500,13 +789,29 @@ private fun Composer(
             ) {
                 Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "↪ Sanjoyingti will read this at its next step: $note",
+                        "↪ Arin will read this at its next step: $note",
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 3,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    androidx.compose.material3.TextButton(onClick = { vm.sendSteerNow() }) { Text("Send now") }
                     androidx.compose.material3.TextButton(onClick = { vm.removeSteer(i) }) { Text("✕") }
                 }
+            }
+        }
+        // Directions for this chat's running build (sent while the chat was replying): pinned at once.
+        vm.buildDirectionsHere().forEach { note ->
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.padding(bottom = 6.dp),
+            ) {
+                Text(
+                    "↪ Sent to the build — it follows this at its next step: $note",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 3,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                )
             }
         }
         vm.readingFile?.let { name ->
@@ -519,6 +824,25 @@ private fun Composer(
                 )
             }
         }
+        // Both the REA tab and the Rebuild tab show this: REA analysis and change-&-reinstall work together.
+        if (vm.isReverseEngineering) {
+            // After a restart, pick up any interrupted rebuild so the button can offer to resume it.
+            LaunchedEffect(Unit) { vm.refreshRebuildState() }
+            androidx.compose.material3.FilledTonalButton(
+                onClick = { vm.rebuildAndInstall() },
+                enabled = !vm.rebuilding,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            ) {
+                when {
+                    vm.rebuilding -> {
+                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("  Rebuilding & signing…")
+                    }
+                    vm.resumableRebuild != null -> Text("Resume rebuild")
+                    else -> Text("Rebuild & install")
+                }
+            }
+        }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RoundedCornerShape(28.dp),
@@ -529,8 +853,16 @@ private fun Composer(
                     IconButton(onClick = { attachMenu = true }) { Icon(Icons.Filled.Add, contentDescription = "Attach") }
                     DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
                         DropdownMenuItem(text = { Text("Camera") }, onClick = { attachMenu = false; onCamera() })
-                        DropdownMenuItem(text = { Text("Photos") }, onClick = { attachMenu = false; onPhotos() })
+                        DropdownMenuItem(text = { Text("Photos & videos") }, onClick = { attachMenu = false; onPhotos() })
                         DropdownMenuItem(text = { Text("Files (any type)") }, onClick = { attachMenu = false; onFiles() })
+                        DropdownMenuItem(text = { Text("Installed app (APK)") }, onClick = { attachMenu = false; pickApp = true })
+                        DropdownMenuItem(
+                            text = { Text("APK file") },
+                            onClick = {
+                                attachMenu = false
+                                pickApkFile.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"))
+                            },
+                        )
                         androidx.compose.material3.HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text((if (vm.webSearch) "✓ " else "") + "Web search") },
@@ -540,12 +872,17 @@ private fun Composer(
                             text = { Text((if (vm.deepResearch) "✓ " else "") + "Deep research") },
                             onClick = { vm.toggleDeepResearch(!vm.deepResearch); attachMenu = false },
                         )
+                        // Off: Arin works alone with its own models and never asks the Web AI sites.
+                        DropdownMenuItem(
+                            text = { Text((if (vm.askWeb) "✓ " else "") + "Ask web (your Web AI sites)") },
+                            onClick = { vm.toggleAskWeb(!vm.askWeb); attachMenu = false },
+                        )
                     }
                 }
                 TextField(
                     value = text,
                     onValueChange = onText,
-                    placeholder = { Text(if (vm.streaming) "Steer Sanjoyingti while it works…" else "Message Sanjoyingti") },
+                    placeholder = { Text(if (vm.streaming) "Steer Arin while it works…" else "Message Arin") },
                     maxLines = 6,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     colors = TextFieldDefaults.colors(
@@ -597,7 +934,7 @@ private fun Composer(
     }
 }
 
-/** The chat's ⋮ menu: view the app being built, export, copy everything, and how long the chat is. */
+/** The chat's ⋮ menu: export, copy everything, and how long the chat is. */
 @Composable
 private fun ChatMenu(vm: ChatViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -605,34 +942,82 @@ private fun ChatMenu(vm: ChatViewModel) {
     var open by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
-    var viewApp by remember { mutableStateOf(false) }
-    var projectApi by remember { mutableStateOf<String?>(null) }
+    var editInstructions by remember { mutableStateOf(false) }
+    var showTabDiff by remember { mutableStateOf(false) }
+    var showChatSearch by remember { mutableStateOf(false) }
+    var showSlashCmds by remember { mutableStateOf(false) }
+    var helperAdd by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
             Icon(Icons.Filled.MoreVert, contentDescription = "Chat options")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            // Try the app Build mode wrote, with working buttons, before (or after) it's compiled into an APK.
+            // Ask web: Arin's main model may ask the owner's Web AI sites in the background (off: Arin works alone).
             DropdownMenuItem(
-                text = { Text("View app") },
-                onClick = {
-                    open = false
-                    when {
-                        com.arin.builder.BuildRunner.project != null -> viewApp = true
-                        com.arin.builder.BuildRunner.running -> vm.notice = "The code is still being written. View app opens as soon as it's ready."
-                        else -> vm.notice = "No app to view yet. Ask Sanjoyingti to build an app first, then View app shows how it works."
-                    }
-                },
+                text = { Text(if (vm.askWeb) "✓ Ask web on (your Web AI sites)" else "Ask web off — Arin works alone") },
+                onClick = { open = false; vm.toggleAskWeb(!vm.askWeb) },
             )
-            // The API this chat's app builds with (each project can use its own).
-            vm.buildProjectId()?.let { pid ->
-                DropdownMenuItem(text = { Text("API for this app") }, onClick = { open = false; projectApi = pid })
-            }
-            androidx.compose.material3.HorizontalDivider()
-            // Turn REA (reverse engineering) on or off for this chat, so its tools work only where you want them.
-            DropdownMenuItem(
+            // Hidden when the owner removed REA (or all of reverse engineering) from the app.
+            if (com.arin.data.Features.reaAllowed) DropdownMenuItem(
                 text = { Text(if (vm.reaActive()) "✓ Reverse engineering (REA) on" else "Activate reverse engineering (REA)") },
                 onClick = { open = false; vm.toggleRea(!vm.reaActive()) },
+            )
+            // Helper Mode: the main model hands the heavy work to the helpers you assigned (saves its credit). Off = as before.
+            // This chat's own switch: other chats keep theirs.
+            DropdownMenuItem(
+                text = { Text(if (vm.chatHelperMode) "✓ Helper Mode on · ${com.arin.selffix.HelperMode.shortLabel(context)}" else "Activate Helper Mode") },
+                onClick = {
+                    open = false
+                    if (vm.chatHelperMode) vm.setChatHelperMode(false) else if (!vm.setChatHelperMode(true)) helperAdd = true
+                },
+            )
+            androidx.compose.material3.HorizontalDivider()
+            val effortNow = com.arin.claudecode.OpenClaude.reasoningEffort(context)
+            DropdownMenuItem(
+                text = { Text("Reasoning effort: $effortNow (tap to cycle)") },
+                onClick = {
+                    val levels = listOf("auto", "low", "medium", "high", "xhigh")
+                    val next = levels[(levels.indexOf(effortNow) + 1) % levels.size]
+                    com.arin.claudecode.OpenClaude.setReasoningEffort(context, next)
+                    vm.notice = "Reasoning effort: $next"
+                    open = false
+                },
+            )
+            val harnessNow = com.arin.claudecode.Harness.customOn(context)
+            DropdownMenuItem(
+                text = { Text(if (harnessNow) "✓ OpenClaude harness on (32 tools)" else "OpenClaude harness off") },
+                onClick = {
+                    val next = !harnessNow
+                    com.arin.claudecode.Harness.setCustomOn(context, next)
+                    vm.notice = if (next) "OpenClaude harness enabled" else "OpenClaude harness disabled"
+                    open = false
+                },
+            )
+            val codexNow = com.arin.claudecode.OpenClaude.forceCodexOn(context)
+            DropdownMenuItem(
+                text = { Text(if (codexNow) "✓ Force Codex (/responses) on" else "Force Codex (/responses) off") },
+                onClick = {
+                    val next = !codexNow
+                    com.arin.claudecode.OpenClaude.setForceCodexOn(context, next)
+                    vm.notice = if (next) "Force Codex (/responses) enabled" else "Force Codex (/responses) disabled"
+                    open = false
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Custom instructions") },
+                onClick = { open = false; editInstructions = true },
+            )
+            DropdownMenuItem(
+                text = { Text("Slash commands & skills") },
+                onClick = { open = false; showSlashCmds = true },
+            )
+            DropdownMenuItem(
+                text = { Text("View tab git diff") },
+                onClick = { open = false; showTabDiff = true },
+            )
+            DropdownMenuItem(
+                text = { Text("Search in this chat") },
+                onClick = { open = false; showChatSearch = true },
             )
             androidx.compose.material3.HorizontalDivider()
             DropdownMenuItem(text = { Text("New temporary chat") }, onClick = {
@@ -657,19 +1042,57 @@ private fun ChatMenu(vm: ChatViewModel) {
             )
         }
     }
-    projectApi?.let { pid ->
-        com.arin.builder.ProjectApiDialog(
-            projectId = pid,
-            projectName = com.arin.builder.BuildRunner.state(pid)?.project?.appName ?: "this app",
-            fallback = vm.provider to vm.model,
-            onClose = { projectApi = null },
+    // First time on: pick a helper (more can be added, ordered or removed in Settings → Helper Mode).
+    if (helperAdd) com.arin.selffix.HelperPickerDialog(vm, onPicked = { h ->
+        com.arin.selffix.HelperMode.addHelper(context, h)
+        vm.setChatHelperMode(true)
+        helperAdd = false
+        vm.notice = "Helper Mode on in this chat — ${com.arin.selffix.HelperMode.shortLabel(context)}. Add more helpers in Settings → Helper Mode."
+    }, onDismiss = { helperAdd = false })
+    if (showChatSearch) {
+        com.arin.claudecode.ChatSearchDialog(
+            messages = vm.messages.toList(),
+            onCopy = { txt ->
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(txt))
+                vm.notice = "Message copied"
+            },
+            onDismiss = { showChatSearch = false },
         )
     }
-    if (viewApp) {
-        com.arin.builder.AppPreviewDialog(
-            vm,
-            onClose = { viewApp = false },
-            onBuildApk = if (com.arin.builder.BuildRunner.project?.awaitingPreview == true) ({ vm.askCompile() }) else null,
+        if (showTabDiff) {
+        com.arin.claudecode.TabDiffDialog(chatId = vm.chatId ?: "current", onDismiss = { showTabDiff = false })
+    }
+    if (showSlashCmds) {
+        com.arin.claudecode.SlashCommandsDialog(
+            onRun = { prompt -> vm.send(prompt) },
+            onDismiss = { showSlashCmds = false },
+        )
+    }
+        if (editInstructions) {
+        var draft by remember { mutableStateOf(com.arin.data.Settings(context).secret("CUSTOM_INSTRUCTIONS")) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { editInstructions = false },
+            title = { Text("Custom instructions") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("How Arin should always reply or behave") },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    com.arin.data.Settings(context).setSecret("CUSTOM_INSTRUCTIONS", draft.trim())
+                    vm.notice = if (draft.isBlank()) "Custom instructions cleared" else "Custom instructions saved"
+                    editInstructions = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { editInstructions = false }) { Text("Cancel") }
+            },
         )
     }
     if (confirmClearAll) {
@@ -699,4 +1122,63 @@ private fun ChatMenu(vm: ChatViewModel) {
             confirmButton = { androidx.compose.material3.TextButton(onClick = { info = false }) { Text("OK") } },
         )
     }
+}
+
+
+/** Pick an app installed on this phone; its APK is attached to the REA chat. */
+@Composable
+internal fun InstalledAppPicker(onPick: (com.arin.data.InstalledApps.App) -> Unit, onClose: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var system by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<com.arin.data.InstalledApps.App>?>(null) }
+    LaunchedEffect(system) {
+        apps = null
+        apps = runCatching { com.arin.data.InstalledApps.list(context, system) }.getOrDefault(emptyList())
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Attach an installed app") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    placeholder = { Text("Search apps") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Include system apps", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Switch(checked = system, onCheckedChange = { system = it })
+                }
+                val list = apps
+                if (list == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("  Reading installed apps…", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    val shown = list.filter { query.isBlank() || it.label.contains(query, true) || it.packageName.contains(query, true) }
+                    if (shown.isEmpty()) Text("No apps match.", style = MaterialTheme.typography.bodySmall)
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        items(shown, key = { it.packageName }) { a ->
+                            Column(
+                                Modifier.fillMaxWidth().clickable { onPick(a) }.padding(vertical = 8.dp),
+                            ) {
+                                Text(a.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                                Text(
+                                    "${a.packageName}${if (a.version.isNotBlank()) " · v${a.version}" else ""} · " +
+                                        com.arin.data.Attachments.readableSize(a.sizeBytes) +
+                                        if (a.splits.isNotEmpty()) " · ${a.splits.size + 1} parts" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }

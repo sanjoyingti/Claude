@@ -18,21 +18,38 @@ import com.arin.MainActivity
 import com.arin.R
 
 /**
- * Keeps Sanjoyingti's process alive while a reply is being written, so it finishes even if the
- * person switches apps. Shows a quiet "Sanjoyingti is replying…" notification while it runs.
+ * Keeps Arin's process alive while a reply is being written, so it finishes even if the
+ * person switches apps. Shows a quiet "Arin is replying…" notification while it runs.
  */
 class ReplyService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            // ARIN-PROTECTED: safe-service-stop — new work may have started meanwhile (e.g. a reply sent right after
+            // another one ended or was stopped): its start request is still queued, and stopping the service under it
+            // makes Android kill the whole app ("did not then call startForeground"). So: keep running if anything holds
+            // it again, and stop only for the newest request (stopSelf(startId)), never a later one.
+            if (holders.isNotEmpty()) return START_NOT_STICKY
+            releaseLocks()
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
+        // Keep the processor and Wi-Fi awake with the screen off, so downloads, builds and replies keep going.
+        if (wake?.isHeld != true) wake = (getSystemService(POWER_SERVICE) as android.os.PowerManager)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Arin:working").apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }
+        if (wifi?.isHeld != true) wifi = runCatching {
+            (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager)
+                .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Arin:working").apply { setReferenceCounted(false); acquire() }
+        }.getOrNull()
         val n = NotificationCompat.Builder(this, ArinApp.CHANNEL_WORKING)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle("Sanjoyingti is replying…")
+            .setContentTitle(when {
+                holders.all { it == "reply" } -> "Arin is replying…"
+                holders.all { it == "media" } -> "Arin is playing audio"
+                else -> "Arin is working — it keeps going in the background"
+            })
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openApp(this, null))
@@ -40,21 +57,72 @@ class ReplyService : Service() {
         runCatching {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID_WORKING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(ID_WORKING, n)
-        }.onFailure { stopSelf() }
+        }.onFailure {
+            com.arin.MemoryWatch.event(this, "Android refused the background notification: ${it.javaClass.simpleName} ${it.message.orEmpty().take(200)}")
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
+
+    private var wake: android.os.PowerManager.WakeLock? = null
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
+
+    private fun releaseLocks() {
+        runCatching { if (wake?.isHeld == true) wake?.release() }
+        runCatching { if (wifi?.isHeld == true) wifi?.release() }
+    }
+
+    override fun onDestroy() { releaseLocks(); super.onDestroy() }
 
     companion object {
         private const val ID_WORKING = 1
         private const val ACTION_STOP = "com.arin.STOP_REPLY_SERVICE"
         const val EXTRA_CHAT_ID = "com.arin.CHAT_ID"
 
-        fun start(context: Context) {
+        /** What is keeping Arin running in the background right now (chat replies, installs, the helper…). */
+        private val holders = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+        /** How many replies/tasks are running: the background notification stays until the LAST one ends. */
+        private val replies = java.util.concurrent.atomic.AtomicInteger(0)
+
+        /** What is running right now, for the bug report and memory notes ("reply ×2, build"). */
+        fun running(): String {
+            val all = synchronized(holders) { holders.toList() }
+            val linux = all.count { it.startsWith("linux:") }
+            return (all.filterNot { it.startsWith("linux:") }.map { if (it == "reply") "reply ×${replies.get()}" else it } +
+                listOfNotNull(if (linux > 0) "Linux command ×$linux" else null)).joinToString()
+        }
+
+        /**
+         * Work is running but Android has Arin down as idle (the owner's crash, 2026-12-04 20:05: a reply and a Linux
+         * command were running, yet Android listed Arin as "in the background, idle" and closed it). Start the
+         * "working" notification again so Arin counts as busy.
+         */
+        fun ensure(context: Context) {
+            if (holders.isEmpty()) return
+            val me = android.app.ActivityManager.RunningAppProcessInfo().also { android.app.ActivityManager.getMyMemoryState(it) }
+            if (me.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE) return
+            com.arin.MemoryWatch.event(context, "Work running but Android had Arin as ${com.arin.BugReport.importanceText(me.importance)} — restarting the working notification")
+            runCatching { ContextCompat.startForegroundService(context, Intent(context, ReplyService::class.java)) }
+                .onFailure { com.arin.MemoryWatch.event(context, "Couldn't restart it: ${it.javaClass.simpleName} ${it.message.orEmpty().take(200)}") }
+        }
+
+        fun start(context: Context) { replies.incrementAndGet(); hold(context, "reply") }
+
+        fun stop(context: Context) {
+            if (replies.updateAndGet { maxOf(0, it - 1) } == 0) release(context, "reply")
+        }
+
+        /** Keeps Arin running in the background while [key]'s work goes on (several can run at once). */
+        fun hold(context: Context, key: String) {
+            holders += key
             runCatching { ContextCompat.startForegroundService(context, Intent(context, ReplyService::class.java)) }
         }
 
-        fun stop(context: Context) {
-            runCatching { context.startService(Intent(context, ReplyService::class.java).setAction(ACTION_STOP)) }
+        /** [key]'s work is done; the background service stops only when nothing else is still running. */
+        fun release(context: Context, key: String) {
+            holders -= key
+            if (holders.isEmpty()) runCatching { context.startService(Intent(context, ReplyService::class.java).setAction(ACTION_STOP)) }
         }
 
         fun openApp(context: Context, chatId: String?): PendingIntent {
@@ -67,7 +135,7 @@ class ReplyService : Service() {
             )
         }
 
-        /** "Sanjoyingti replied" with the start of the reply; tapping it opens that chat. */
+        /** "Arin replied" with the start of the reply; tapping it opens that chat. */
         fun notifyReply(context: Context, chatId: String, title: String, text: String) {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

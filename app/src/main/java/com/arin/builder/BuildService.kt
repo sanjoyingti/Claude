@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -27,168 +28,287 @@ class BuildService : Service() {
 
     /** Progress updates arrive for every word the model writes; the notification only needs a few a second. */
     private var lastProgressNote = 0L
-    /** The running builds, by project. */
+    /** One job per running build session, so several builds run side by side. */
     private val jobs = mutableMapOf<String, Job>()
     private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var inForeground = false
+    /** The newest start request this service has seen: it stops only for that one, never under a newer start. */
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         if (intent?.action == ACTION_STOP) {
-            val id = intent.getStringExtra(EXTRA_ID)
-            if (id != null) jobs[id]?.cancel() else jobs.values.forEach { it.cancel() }
+            val id = intent.getStringExtra(EXTRA_SESSION)
+            if (id == null) jobs.values.toList().forEach { it.cancel() } else jobs[id]?.cancel()
+            // Nothing running any more: don't stay behind (only for this, the newest request).
+            if (jobs.isEmpty()) stopSelf(startId)
             return START_NOT_STICKY
         }
-        // Every waiting request starts now, each in its own job: several projects can build at the same time.
-        BuildRunner.pending.keys.toList().forEach { id ->
-            val request = BuildRunner.pending.remove(id) ?: return@forEach
-            if (jobs[id]?.isActive == true) return@forEach
-            val st = BuildRunner.state(id) ?: ProjectState(id).also { BuildRunner.active[id] = it }
-            launchBuild(st, request)
-        }
-        if (jobs.isEmpty()) stopSelf()
-        return START_NOT_STICKY
-    }
-
-    private fun launchBuild(st: ProjectState, request: BuildRequest) {
         createChannel()
-        startInForeground(progressNotification("Starting…"))
+        // Every startForegroundService() needs a startForeground() soon after, even when already in the foreground — also
+        // when it turns out there's nothing to start. Leaving it out made Android close the whole app ("did not then call
+        // startForeground"), so it comes first now.
+        startInForeground(progressNotification(if (jobs.isEmpty()) "Starting…" else "Starting another build…"))
+        inForeground = true
+        val session = BuildRunner.session(intent?.getStringExtra(EXTRA_SESSION))
+        val request = session?.pending
+        if (session == null || request == null || jobs[session.id]?.isActive == true) {
+            if (jobs.isEmpty()) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                inForeground = false
+                stopSelf(startId)
+            }
+            return START_NOT_STICKY
+        }
+        session.pending = null
         // Keep the CPU and network awake while building, even with the screen off.
         if (wakeLock?.isHeld != true) {
             wakeLock = (getSystemService(POWER_SERVICE) as android.os.PowerManager)
-                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Sanjoyingti:build")
-                .apply { acquire(60 * 60 * 1000L) }
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Arin:build")
+                .apply { acquire(2 * 60 * 60 * 1000L) }
         }
-        st.running = true
-        BuildRunner.active[st.id] = st
-        jobs[st.id] = scope.launch {
+        val appName = request.project?.appName ?: request.appName
+        session.running = true
+        session.stopRequested = false
+        jobs[session.id] = scope.launch(com.arin.selffix.TabScope("build:" + session.id) +
+            com.arin.chat.ChatEnv.active.asContextElement(request.chatEnv)) {
             // The agent parses big model replies and project files: keep that work off the main thread,
             // or the screen freezes and Android closes the app ("isn't responding").
-            suspend fun attempt(request: BuildRequest): BuildResult = try { kotlinx.coroutines.withContext(Dispatchers.Default) {
-                BuildAgent(
-                    request,
-                    context = this@BuildService,
-                    emit = { event ->
-                        scope.launch {
-                            runCatching {
-                                st.timeline += TimelineItem.Event(event.copy(text = event.text.take(6_000)))
-                                BuildRunner.save(this@BuildService, st)
-                                notify(PROGRESS_ID, progressNotification(event.text.take(200)))
-                            }.onFailure { com.arin.CrashLog.record(this@BuildService, it, "build step") }
-                        }
-                    },
-                    onProject = { p ->
-                        scope.launch {
-                            runCatching {
-                                st.project = p
-                                BuildRunner.save(this@BuildService, st)
-                            }.onFailure { com.arin.CrashLog.record(this@BuildService, it, "saving the build") }
-                        }
-                    },
-                    onProgress = { value, text ->
-                        val now = System.currentTimeMillis()
-                        if (value == null || now - lastProgressNote > 300) {
-                            lastProgressNote = now
+            // ARIN-PROTECTED: never give up — when an attempt fails, research the error on the internet and try another
+            // method (resume, start fresh, the phone…), exactly the same request, until it is done. Stop ends it.
+            var attemptReq: BuildRequest = request
+            var attempt = 0
+            var waitingFor: String? = null
+            var lastAdvice = ""
+            var lastErrorSig = ""
+            var sameErrorRuns = 0
+            fun errKey(t: String) = t.lowercase().replace(Regex("[0-9]+"), "").replace(Regex("\\s+"), " ").take(300)
+            var result: BuildResult
+            while (true) {
+                result = try { kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    BuildAgent(
+                        attemptReq,
+                        context = this@BuildService,
+                        takeSteering = { generateSequence { session.steering.poll() }.toList() },
+                        isStopped = { session.stopRequested },
+                        httpTag = "build:" + session.id,
+                        hasSteering = { session.steering.isNotEmpty() },
+                        emit = { event ->
+                            com.arin.selffix.Activity.log(if (request.selfUpdate || request.project?.selfUpdate == true) "arin-update" else "build",
+                                (if (event.kind == BuildEvent.Kind.ERROR) "⚠️ " else "") + event.text)
                             scope.launch {
                                 runCatching {
-                                    st.progress = value
-                                    st.progressText = text.take(300)
-                                    if (value != null) notify(PROGRESS_ID, progressNotification(text.take(200).ifBlank { "Working…" }, value))
+                                    session.timeline += TimelineItem.Event(event.copy(text = event.text.take(6_000)))
+                                    BuildRunner.save(this@BuildService, session)
+                                    notify(PROGRESS_ID, progressNotification(prefix(appName) + event.text.take(200)))
+                                }.onFailure { com.arin.CrashLog.record(this@BuildService, it, "build step") }
+                            }
+                        },
+                        onProject = { p ->
+                            scope.launch {
+                                runCatching {
+                                    session.project = p
+                                    BuildRunner.save(this@BuildService, session)
+                                }.onFailure { com.arin.CrashLog.record(this@BuildService, it, "saving the build") }
+                            }
+                        },
+                        onProgress = { value, text ->
+                            val now = System.currentTimeMillis()
+                            if (value == null || now - lastProgressNote > 300) {
+                                lastProgressNote = now
+                                scope.launch {
+                                    runCatching {
+                                        session.progress = value
+                                        session.progressText = text.take(300)
+                                        if (value != null) notify(PROGRESS_ID, progressNotification(prefix(appName) + text.take(200).ifBlank { "Working…" }, value))
+                                    }
                                 }
                             }
-                        }
-                    },
-                ).run()
-            } } catch (e: CancellationException) {
-                BuildResult(false, "Stopped.")
-            } catch (e: Throwable) {
-                com.arin.CrashLog.record(this@BuildService, e, "build")
-                BuildResult(false, friendly(e), log = e.stackTraceToString().take(2_000), internal = true)
-            }
-
-            // A build that fails in a way more fixing can solve keeps going by itself: the person said "build"
-            // once and isn't asked to say "try again".
-            var current: BuildRequest = request
-            var result = attempt(current)
-            var passes = 0
-            // A crash in Sanjoyingti's own code is often a passing hiccup: try once more from where it stopped.
-            if (result.internal && !SelfRepair.needsPerson(result.message)) {
-                st.timeline += TimelineItem.Event(
-                    BuildEvent(BuildEvent.Kind.STEP, "Hit a problem in Sanjoyingti itself (${result.message.take(160)}). Trying once more"),
-                )
-                BuildRunner.save(this@BuildService, st)
-                try { kotlinx.coroutines.delay(10_000) } catch (e: CancellationException) { }
-                kotlinx.coroutines.yield()
-                val project = st.project
-                current = if (project != null) {
-                    current.copy(project = project, resume = true, continueFixing = true, previewFirst = false, zipPath = null)
-                } else current
-                result = attempt(current)
-            }
-            while (passes < MAX_AUTO_PASSES) {
-                try { kotlinx.coroutines.yield() } catch (e: CancellationException) { break } // let the latest project checkpoint land first
-                val next = continuation(current, result, st) ?: break
-                passes++
-                st.timeline += TimelineItem.Event(
-                    BuildEvent(
-                        BuildEvent.Kind.STEP,
-                        "Not working yet (${result.message.substringBefore(". ").take(120)}). Carrying on by itself " +
-                            "(extra pass $passes of $MAX_AUTO_PASSES)",
-                    ),
-                )
-                BuildRunner.save(this@BuildService, st)
-                current = next
-                result = attempt(current)
-            }
-            // Still a crash in Sanjoyingti itself: repair Sanjoyingti (web search + patch + new version), then carry on.
-            if (!result.success && result.internal && result.message != "Stopped.") {
-                val settings = com.arin.data.Settings(this@BuildService)
-                val repairing = SelfRepair.start(
-                    this@BuildService,
-                    current,
-                    result,
-                    settings.secret("SELF_REPO").ifBlank { com.arin.chat.ChatViewModel.DEFAULT_SELF_REPO },
-                    settings.secret("SELF_BRANCH").ifBlank { com.arin.chat.ChatViewModel.DEFAULT_SELF_BRANCH },
-                )
-                if (repairing) {
-                    result = result.copy(
-                        message = result.message + "\n\n🛠️ This error is in Sanjoyingti itself, so it's repairing itself now: " +
-                            "it looks the error up online, patches its own code and builds a new version. Install that " +
-                            "version when it's offered; this build then carries on by itself.",
+                        },
+                    ).run()
+                } } catch (e: CancellationException) {
+                    BuildResult(false, "Stopped.")
+                } catch (e: Throwable) {
+                    com.arin.CrashLog.record(this@BuildService, e, "build")
+                    BuildResult(false, friendly(e), log = e.stackTraceToString().take(2_000))
+                }
+                if (session.stopRequested) { result = BuildResult(false, "Stopped."); break }
+                // Directions sent after the agent's last step: carry on with them instead of stopping.
+                if (result.success && session.steering.isNotEmpty()) {
+                    val more = generateSequence { session.steering.poll() }.toList().joinToString("\n")
+                    session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.STEP, "Carrying on with your direction: ${more.take(160)}"))
+                    val codeOnly = result.message.startsWith(BuildAgent.CODE_READY)
+                    attemptReq = if (codeOnly) request.copy(
+                        // The code wasn't built yet: write it again with the direction included (nothing else changes).
+                        description = request.description + "\n\nTHE OWNER'S DIRECTIONS ADDED WHILE WORKING:\n" + more,
+                        project = null, resume = false,
+                    ) else request.copy(
+                        description = more, project = session.project ?: request.project, resume = false,
+                        // Owner's strict rule (2026-12-04): new coding is written first, then the owner is asked where to build.
+                        stopAfterWriting = true,
+                        requirements = "", retryHint = "",
                     )
+                    continue
+                }
+                if (result.success || result.message == "Stopped." || !com.arin.selffix.AutoFix.UNTIL_FIXED) break
+                attempt++
+                val errText = result.message + "\n" + result.log.take(2_000)
+                // Unlimited tries (changed with the owner's permission): pause and ask when the SAME error has failed 5
+                // times in a row. "Retry" carries on from where it stopped.
+                val sig = com.arin.selffix.CreditSaver.signature(errText).ifBlank { errKey(errText) }
+                sameErrorRuns = if (sig == lastErrorSig) sameErrorRuns + 1 else 1
+                lastErrorSig = sig
+                if (sameErrorRuns >= 5) {
+                    result = BuildResult(false, "⏸ Paused: the same error failed 5 times in a row, so Arin stopped to save your " +
+                        "credit. Tap Retry to keep trying (it carries on from here), or tell it what to change.\n\n" +
+                        com.arin.selffix.CreditSaver.trimErrors(errText, 12), result.repoUrl)
+                    break
+                }
+                // The same error as last time while waiting for the person: just check again quietly (no new research).
+                val sameAsBefore = waitingFor != null && errKey(errText) == waitingFor
+                val advice = if (sameAsBefore) lastAdvice else runCatching {
+                    com.arin.selffix.ErrorDoctor.diagnose(
+                        this@BuildService,
+                        if (request.selfUpdate || request.project?.selfUpdate == true) "the Arin Update tab, updating Arin" else "Build mode, building an app",
+                        errText,
+                        com.arin.selffix.ErrorDoctor.Brain(request.provider, request.apiKey, request.model, request.endpoint()),
+                    ) { s -> session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.WEB, s)) }
+                }.getOrNull().orEmpty()
+                // ARIN-PROTECTED: ai-helper during builds — with the helper on, a failed attempt also gets its solution.
+                val helperFix = if (sameAsBefore || com.arin.selffix.CreditSaver.on(this@BuildService) || !com.arin.selffix.ClaudeHelper.enabled(this@BuildService, request.helperTab.ifBlank { if (request.selfUpdate) "arin-update" else "build" }) ||
+                    com.arin.selffix.ClaudeHelper.route(this@BuildService) == null) "" else runCatching {
+                    com.arin.selffix.ClaudeHelper.ask(
+                        context = this@BuildService,
+                        // Only the error and the research — never the person's request or files (helper-sees-only-the-boss).
+                        question = "A build of an Android app failed (attempt $attempt). I am the building model (the boss) and ask you for the solution: " +
+                            "the real cause and exactly what to change.\n\nError:\n" + errText.take(4_000) + "\n\nResearched on the internet:\n" + advice.take(3_000) +
+                            "\n\nWrite to the model.",
+                        source = request.helperTab.ifBlank { if (request.selfUpdate) "arin-update" else "build" },
+                    ) { s -> session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.THINKING, s)) }
+                }.getOrNull().orEmpty().takeIf { !it.contains("couldn't be reached") && !it.contains("isn't connected") && !it.contains("switched off") }.orEmpty()
+                if (helperFix.isNotBlank()) session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.THINKING,
+                    "🟣 The AI helper gave the solution; the model applies it in the next attempt"))
+                val needsApproval = result.message.startsWith(com.arin.selffix.SelfUpdateRules.NEEDS_APPROVAL)
+                val needsYou = needsApproval || Regex("""(?i)by itself\??\**\s*:?\s*\**\s*no\b""").containsMatchIn(advice)
+                if (!sameAsBefore) {
+                    if (needsApproval) session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.STEP, result.message))
+                    if (advice.isNotBlank()) session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.STEP, "🔎 How to fix (researched on the internet):\n$advice"))
+                }
+                // ARIN-PROTECTED: ask-before-building — the owner's strict rule (only the owner can change it): Arin never starts
+                // a build by itself. A failed build stops here with the researched fix and ASKS; it builds again only when the
+                // owner says so ("try again" / Retry).
+                if (true) {
+                    result = result.copy(message = result.message +
+                        (if (advice.isNotBlank()) "\n\n🔎 How to fix (researched on the internet):\n" + advice.take(1_500) else "") +
+                        (if (helperFix.isNotBlank()) "\n\n🟣 The helper's solution is ready to apply." else "") +
+                        "\n\n❓ Should I build again with this fix? Say \"try again\" (or tap Retry). I won't start a new build by myself.")
+                    break
+                }
+                // Short waits: 10 s while waiting for the person, otherwise 10–30 s between other methods.
+                val waitS = if (needsYou) 10L else minOf(10L * attempt, 30L)
+                if (!sameAsBefore) session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.ERROR,
+                    if (needsYou) "Waiting for you: please do the steps shown. Arin checks again every 10 seconds and carries on by itself (press Stop to end)."
+                    else "Trying again with another method (attempt ${attempt + 1}) in $waitS s. Press Stop to end."))
+                waitingFor = if (needsYou) errKey(errText) else null
+                lastAdvice = advice
+                try { kotlinx.coroutines.delay(waitS * 1000) } catch (e: CancellationException) { result = BuildResult(false, "Stopped."); break }
+                // Same request, same model and API (never switched); fresh keys in case the person just fixed them.
+                val st = com.arin.data.Settings(this@BuildService)
+                val proj = session.project
+                // Resume from where it stopped (everything done so far is saved), never from the beginning.
+                val resume = proj != null && (proj.lastSha != null || proj.pendingPaths.isNotEmpty() || proj.files.isNotEmpty())
+                attemptReq = request.copy(
+                    apiKey = st.key(request.provider).ifBlank { request.apiKey },
+                    githubToken = st.secret("GITHUB").ifBlank { request.githubToken },
+                    selfRepo = if (request.selfUpdate) st.secret("SELF_REPO").ifBlank { request.selfRepo } else request.selfRepo,
+                    selfBranch = if (request.selfUpdate) st.secret("SELF_BRANCH").ifBlank { request.selfBranch } else request.selfBranch,
+                    project = when {
+                        request.selfUpdate && !resume -> request.project
+                        proj != null -> if (resume) proj else proj.copy(round = 0, pendingPaths = emptyList())
+                        else -> request.project
+                    },
+                    resume = resume,
+                    retryHint = (request.retryHint + "\n\nAttempt $attempt failed: " + errText.take(1_500) + "\nResearched fix:\n" + advice.take(3_000) +
+                        (if (helperFix.isNotBlank()) "\nThe AI helper's solution (apply it):\n" + helperFix.take(3_000) else "")).takeLast(8_000),
+                )
+            }
+            // After every build: the APK and the source code go to a free file site (one after another until one works),
+            // the direct links are given, and both are downloaded to the phone (Download/Arin).
+            if (result.success && !result.message.startsWith(BuildAgent.CODE_READY) && (result.apkUrl != null || result.phoneInstallPath != null)) {
+                runCatching {
+                    val ctx = this@BuildService
+                    val say: (String) -> Unit = { t -> session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.WEB, t)) }
+                    val proj = session.project
+                    val safe = (proj?.appName ?: request.appName).replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-').ifEmpty { "app" }
+                    say("Getting the APK and the source code ready to share")
+                    val apk = result.phoneInstallPath?.let { java.io.File(it) }?.takeIf { it.exists() }
+                        ?: result.apkUrl?.let { com.arin.selffix.FileShare.fetch(ctx, it, "$safe.apk") }
+                    val src = if (proj != null && proj.owner != BuildAgent.LOCAL_OWNER) {
+                        com.arin.selffix.FileShare.repoZip(ctx, attemptReq.githubToken, proj.owner, proj.repo, proj.lastSha ?: proj.branch, safe)
+                    } else proj?.let { p ->
+                        // Built only on the phone: zip the project's source.
+                        java.io.File(java.io.File(ctx.cacheDir, "share").apply { mkdirs() }, "$safe-source.zip").also { z ->
+                            java.util.zip.ZipOutputStream(z.outputStream()).use { zip ->
+                                p.files.forEach { (path, text) -> zip.putNextEntry(java.util.zip.ZipEntry("$safe/$path")); zip.write(text.toByteArray()); zip.closeEntry() }
+                            }
+                        }
+                    }
+                    val lines = mutableListOf<String>()
+                    apk?.let { f -> com.arin.selffix.FileShare.upload(f, "APK", say)?.let { s ->
+                        lines += "• APK: ${s.url} (${s.host}, ${s.keeps})"; com.arin.selffix.FileShare.downloadToPhone(ctx, s.url, "$safe.apk") } }
+                    src?.let { f -> com.arin.selffix.FileShare.upload(f, "source code", say)?.let { s ->
+                        lines += "• Source code: ${s.url} (${s.host}, ${s.keeps})"; com.arin.selffix.FileShare.downloadToPhone(ctx, s.url, "$safe-source.zip") } }
+                    if (lines.isNotEmpty()) {
+                        val text = "📥 Direct downloads (also downloading to your phone now, into Download/Arin):\n" + lines.joinToString("\n")
+                        say(text)
+                        result = result.copy(message = result.message + "\n\n" + text)
+                    } else say("Every free file site failed right now; the GitHub link above still works.")
                 }
             }
-            st.timeline += TimelineItem.Result(result.success, result.message, result.apkUrl, result.repoUrl, preview = result.awaitingPreview)
+            session.timeline += TimelineItem.Result(result.success, result.message, result.apkUrl, result.repoUrl, result.explanation)
             if (!result.success && result.message != "Stopped.") {
-                com.arin.CrashLog.note(this@BuildService, "Build failed", "${request.project?.appName ?: request.appName}: ${result.message}", result.log)
+                com.arin.CrashLog.note(this@BuildService, "Build failed", "$appName: ${result.message}", result.log)
             }
             if (!result.success && result.log.isNotBlank()) {
-                st.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.ERROR, "Why it failed:\n" + result.log.take(3_000)))
+                session.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.ERROR, "Why it failed:\n" + result.log.take(3_000)))
             }
-            st.running = false
-            st.progress = null
-            BuildRunner.saveNow(this@BuildService, st)
-            val finished = st.project
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                runCatching { BuildRunner.onFinished?.invoke(result, finished, st) }
-            }
-            BuildRunner.active.remove(st.id)
-            // One "finished" notification per project, so two builds don't replace each other's.
-            notify(DONE_ID + (st.id.hashCode() and 0xffff), doneNotification(request.project?.appName ?: request.appName, result))
-            jobs.remove(st.id)
-            if (jobs.isEmpty()) {
-                runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+            session.running = false
+            session.progress = null
+            BuildRunner.saveNow(this@BuildService, session)
+            val finished = session.project
+            // After Stop this job is cancelled, and the first suspending call below used to throw: the "Building your app"
+            // notification, the wake lock and the finished-build message were then left behind for good. The clean-up
+            // always runs now.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    runCatching { BuildRunner.onFinished?.invoke(result, finished, session.id) }
+                }
+                notify(DONE_ID + (session.id.hashCode() and 0xffff), doneNotification(appName, result))
+                jobs.remove(session.id)
+                if (jobs.isEmpty()) {
+                    runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    inForeground = false
+                    // Only for the newest start: a build started a moment ago (its start still on its way) keeps the service,
+                    // instead of Android closing the whole app because the service stopped under it.
+                    stopSelf(lastStartId)
+                } else {
+                    notify(PROGRESS_ID, progressNotification("${jobs.size} build${if (jobs.size == 1) "" else "s"} still running"))
+                }
             }
         }
+        return START_NOT_STICKY
     }
+
+    /** With several builds running, each notification line says which app it's about. */
+    private fun prefix(appName: String) = if (jobs.size > 1) "${appName.ifBlank { "App" }}: " else ""
 
     override fun onDestroy() {
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
         scope.cancel()
-        BuildRunner.active.values.forEach { it.running = false }
-        BuildRunner.running = false
+        BuildRunner.sessions.values.forEach { it.running = false }
         super.onDestroy()
     }
 
@@ -221,13 +341,13 @@ class BuildService : Service() {
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Building your app")
+            .setContentTitle(if (BuildRunner.runningCount > 1) "Building ${BuildRunner.runningCount} apps" else "Building your app")
             .setContentText(text)
             .setOngoing(true)
             .apply { if (value != null) setProgress(100, (value * 100).toInt().coerceIn(0, 100), value < 0f) }
             .setContentIntent(openAppIntent())
             .addAction(Notification.Action.Builder(
-                android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Stop", stop,
+                android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), if (BuildRunner.runningCount > 1) "Stop all" else "Stop", stop,
             ).build())
             .build()
     }
@@ -238,20 +358,8 @@ class BuildService : Service() {
         } ?: openAppIntent()
         return Notification.Builder(this, CHANNEL_DONE)
             .setSmallIcon(if (r.success) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
-            .setContentTitle(
-                when {
-                    r.awaitingPreview -> "${appName.ifBlank { "Your app" }} is ready to view"
-                    r.success -> "${appName.ifBlank { "Your app" }} is ready"
-                    else -> "${appName.ifBlank { "Your app" }} didn't build"
-                },
-            )
-            .setContentText(
-                when {
-                    r.awaitingPreview -> "Open Sanjoyingti and tap View app to try it before it's compiled"
-                    r.success && r.apkUrl != null -> "Tap to download the APK"
-                    else -> r.message
-                },
-            )
+            .setContentTitle(if (r.success) "${appName.ifBlank { "Your app" }} is ready" else "${appName.ifBlank { "Your app" }} didn't build")
+            .setContentText(if (r.success && r.apkUrl != null) "Tap to download the APK" else r.message)
             .setAutoCancel(true)
             .setContentIntent(tap)
             .build()
@@ -266,58 +374,44 @@ class BuildService : Service() {
         else -> t.message ?: "Something went wrong."
     }
 
-    /**
-     * What to run next when [result] is a failure that more work can fix; null when it's done, stopped, or needs the
-     * person (a sign-in, a key, GitHub settings, no internet).
-     */
-    private fun continuation(request: BuildRequest, result: BuildResult, st: ProjectState): BuildRequest? {
-        if (result.success || result.awaitingPreview || request.selfUpdate) return null
-        val m = result.message
-        val project = st.project
-        return when {
-            // Ran out of fix rounds: keep fixing from where it stopped, with a fresh set of rounds.
-            (m.contains("still fails") || m.contains("fix round")) && project != null ->
-                request.copy(project = project, resume = true, continueFixing = true, previewFirst = false, zipPath = null)
-            // The model sent nothing usable: ask it again, the same way.
-            m.startsWith("The model didn't return any files") || m.startsWith("The model didn't change any files") ->
-                request
-            else -> null
-        }
-    }
-
     companion object {
         private const val CHANNEL = "builds"
-        /** Extra fixing passes after a build runs out of fix rounds, before it's handed back to the person. */
-        private const val MAX_AUTO_PASSES = 4
         private const val CHANNEL_DONE = "builds_done"
         private const val PROGRESS_ID = 41
         private const val DONE_ID = 42
         private const val ACTION_STOP = "com.arin.STOP_BUILD"
 
-        private const val EXTRA_ID = "project"
+        const val EXTRA_SESSION = "session"
 
-        /** Builds the open project. Other projects that are building carry on at the same time. */
-        fun start(context: Context, request: BuildRequest) {
-            val st = BuildRunner.open
-            if (st.running) return
-            // Each project builds with its own API (provider + model).
-            val withApi = ProjectApi.apply(context, st.id, request)
-            BuildRunner.active[st.id] = st
-            BuildRunner.pending[st.id] = withApi
-            st.timeline += TimelineItem.User(request.description)
-            if (!withApi.selfUpdate) {
-                st.timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.STEP, "Using ${withApi.provider.label} · ${withApi.model}"))
-            }
-            st.running = true
-            BuildRunner.save(context, st)
-            context.startForegroundService(Intent(context, BuildService::class.java))
+        /**
+         * Starts [request] in [session] (the Build tab's by default). Other sessions keep running: several builds
+         * can run at once. Does nothing if this session is already building.
+         */
+        fun start(context: Context, request: BuildRequest, session: BuildSession = BuildRunner.current) {
+            if (session.running) return
+            BuildRunner.sessions[session.id] = session
+            session.pending = request
+            session.lastRequest = request
+            session.timeline += TimelineItem.User(request.description)
+            session.running = true
+            BuildRunner.save(context, session)
+            context.startForegroundService(Intent(context, BuildService::class.java).putExtra(EXTRA_SESSION, session.id))
         }
 
-        /** Stops the open project's build (others keep going). */
-        fun stop(context: Context) {
-            context.startService(
-                Intent(context, BuildService::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ID, BuildRunner.projectId),
-            )
+        /** Stops one build ([sessionId]), or every build when it's null. Progress so far stays saved. */
+        fun stop(context: Context, sessionId: String? = null) {
+            // ARIN-PROTECTED: instant-stop — at the tap: flag the build(s) so they halt at their next step, model output
+            // chunk or GitHub request, and cancel their GitHub requests already in flight. Then the job is cancelled.
+            // Only the stopped build: other builds (other tabs) keep running. What's built so far stays saved.
+            val targets = if (sessionId == null) BuildRunner.sessions.values.toList() else listOfNotNull(BuildRunner.session(sessionId))
+            targets.forEach { it.stopRequested = true; it.steering.clear(); com.arin.terminal.Linux.stopTab("build:" + it.id) }
+            val tags = targets.map { "build:" + it.id }.toSet()
+            runCatching {
+                val d = Http.client.dispatcher
+                (d.runningCalls() + d.queuedCalls()).filter { it.request().tag(String::class.java) in tags }.forEach { it.cancel() }
+            }
+            context.startService(Intent(context, BuildService::class.java).setAction(ACTION_STOP)
+                .apply { if (sessionId != null) putExtra(EXTRA_SESSION, sessionId) })
         }
     }
 }

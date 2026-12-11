@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Game</title>
+<style>
+  :root { --accent: #ffb000; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, Roboto, sans-serif; color: #fff; touch-action: none; }
+  #root { position: fixed; inset: 0; }
+  canvas { display: block; }
+  .hud { position: absolute; pointer-events: none; text-shadow: 0 1px 2px #000; }
+  #top { top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); text-align: center; }
+  #compass { display: flex; gap: 10px; font-size: 12px; opacity: .85; justify-content: center; }
+  #compass .c { color: var(--accent); font-weight: 700; }
+  #stats { display: flex; gap: 12px; justify-content: center; font-weight: 600; font-size: 14px; margin-top: 4px; }
+  #zoneTime { font-size: 12px; margin-top: 2px; }
+  #zoneTime.warn { color: #ff5a5a; font-weight: 700; }
+  #minimap { top: max(8px, env(safe-area-inset-top)); right: 8px; width: 120px; height: 120px; border-radius: 50%; border: 2px solid rgba(255,255,255,.6); }
+  #feed { top: 140px; right: 8px; text-align: right; font-size: 12px; }
+  #feed div { background: rgba(0,0,0,.35); padding: 2px 6px; margin: 2px 0; border-radius: 4px; }
+  #feed .mine { color: var(--accent); }
+  #bottomLeft { left: 12px; bottom: max(10px, env(safe-area-inset-bottom)); width: 240px; }
+  #hp { height: 12px; background: rgba(0,0,0,.45); border-radius: 6px; overflow: hidden; border: 1px solid rgba(255,255,255,.4); }
+  #hpFill { height: 100%; width: 100%; background: #f2f2f2; transition: width .15s; }
+  #hpFill.low { background: #ff4040; }
+  #hpRow { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
+  #center { left: 50%; bottom: 120px; transform: translateX(-50%); text-align: center; }
+  #weapons { display: flex; gap: 6px; justify-content: center; pointer-events: auto; }
+  #weapons button { background: rgba(0,0,0,.45); color: #fff; border: 1px solid rgba(255,255,255,.35); border-radius: 6px; padding: 5px 9px; font-size: 12px; }
+  #weapons button.on { border-color: var(--accent); color: var(--accent); }
+  #ammo { font-size: 20px; font-weight: 700; margin-top: 3px; }
+  #status { font-size: 13px; }
+  #cross { left: 50%; top: 50%; --gap: 8px; }
+  #cross i { position: absolute; background: #fff; box-shadow: 0 0 2px #000; }
+  #cross i:nth-child(1) { width: 2px; height: 8px; left: -1px; top: calc(-8px - var(--gap)); }
+  #cross i:nth-child(2) { width: 2px; height: 8px; left: -1px; top: var(--gap); }
+  #cross i:nth-child(3) { height: 2px; width: 8px; top: -1px; left: calc(-8px - var(--gap)); }
+  #cross i:nth-child(4) { height: 2px; width: 8px; top: -1px; left: var(--gap); }
+  #cross b { position: absolute; width: 3px; height: 3px; left: -1.5px; top: -1.5px; background: #fff; border-radius: 50%; }
+  #hitmark { left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px; opacity: 0; }
+  #hitmark.show { opacity: 1; }
+  #hitmark::before, #hitmark::after { content: ""; position: absolute; left: 12px; top: 0; width: 2px; height: 26px; background: #fff; }
+  #hitmark::before { transform: rotate(45deg); } #hitmark::after { transform: rotate(-45deg); }
+  #hitmark.head::before, #hitmark.head::after { background: var(--accent); }
+  #hitmark.kill::before, #hitmark.kill::after { background: #ff3030; width: 3px; }
+  #hurt { left: 50%; top: 50%; width: 260px; height: 260px; margin: -130px; border-radius: 50%; border-top: 10px solid rgba(255,30,30,.75); opacity: 0; }
+  #scope { inset: 0; display: none; background: radial-gradient(circle at center, transparent 0 32vmin, #000 32.3vmin); }
+  #scope::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #000; }
+  #scope::after { content: ""; position: absolute; top: 50%; left: 0; right: 0; height: 1px; background: #000; }
+  #toast { left: 50%; top: 28%; transform: translateX(-50%); background: rgba(0,0,0,.5); padding: 8px 14px; border-radius: 8px; font-weight: 600; opacity: 0; transition: opacity .3s; white-space: nowrap; }
+  .dmg { position: absolute; pointer-events: none; font-weight: 800; color: #fff; text-shadow: 0 1px 2px #000; transform: translate(-50%,-50%); font-size: 15px; }
+  .dmg.head { color: var(--accent); font-size: 18px; }
+  #joy { position: absolute; left: 40px; bottom: 60px; width: 120px; height: 120px; border-radius: 50%; background: rgba(255,255,255,.12); border: 2px solid rgba(255,255,255,.35); opacity: .35; pointer-events: none; }
+  #knob { position: absolute; left: 35px; top: 35px; width: 50px; height: 50px; border-radius: 50%; background: rgba(255,255,255,.55); }
+  .btn { position: absolute; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: rgba(0,0,0,.35); border: 2px solid rgba(255,255,255,.55); color: #fff; font-weight: 700; font-size: 13px; pointer-events: auto; touch-action: none; }
+  .btn.down { background: rgba(255,255,255,.35); }
+  #btnFire { right: 40px; bottom: 70px; width: 86px; height: 86px; font-size: 26px; }
+  #btnFire2 { left: 14px; top: 42%; width: 64px; height: 64px; font-size: 20px; }
+  #btnAim { right: 140px; bottom: 140px; width: 58px; height: 58px; }
+  #btnJump { right: 30px; bottom: 175px; width: 54px; height: 54px; font-size: 20px; }
+  #btnJump.big { width: 110px; height: 110px; right: 50%; bottom: 40%; transform: translate(50%,50%); font-size: 24px; background: var(--accent); color: #000; }
+  #btnCrouch { right: 140px; bottom: 30px; width: 54px; height: 54px; }
+  #btnReload { right: 205px; bottom: 75px; width: 50px; height: 50px; font-size: 18px; }
+  #btnHeal { left: 50%; bottom: 20px; transform: translateX(110px); width: 48px; height: 48px; font-size: 18px; display: none; }
+  #btnPick, #btnCar { border-radius: 10px; width: auto; height: 40px; padding: 0 14px; right: 50%; transform: translateX(-30%); display: none; font-size: 13px; }
+  #btnPick { bottom: 46%; } #btnCar { bottom: 38%; }
+  #btnMap { right: 135px; top: max(8px, env(safe-area-inset-top)); width: 40px; height: 40px; font-size: 16px; }
+  #btnPause { left: 10px; top: max(8px, env(safe-area-inset-top)); width: 40px; height: 40px; border-radius: 10px; font-size: 16px; }
+  #bigmap { display: none; left: 50%; top: 50%; transform: translate(-50%,-50%); width: min(86vh, 86vw); height: min(86vh, 86vw); border: 2px solid #fff; border-radius: 8px; pointer-events: auto; }
+  .panel { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; background: rgba(0,0,0,.7); gap: 12px; z-index: 10; }
+  .panel button, #menu button { background: var(--accent); color: #000; border: 0; border-radius: 10px; padding: 12px 30px; font-size: 17px; font-weight: 800; }
+  .panel label { display: flex; gap: 10px; align-items: center; }
+  #end.win h1 { color: var(--accent); }
+  #menu { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: linear-gradient(160deg, #0d1b2a, #1b263b 60%, #3a2a10); text-align: center; padding: 20px; }
+  #menu h1 { font-size: 40px; margin: 0; letter-spacing: 2px; color: var(--accent); }
+  #menu p { margin: 0; opacity: .8; }
+  #menu .hint { font-size: 12px; opacity: .6; max-width: 520px; }
+  #loading { position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: #000; font-size: 18px; }
+</style>
+</head>
+<body>
+<div id="root">
+  <div id="loading">Loading…</div>
+  <div id="menu" style="display:none">
+    <h1 id="title"></h1>
+    <p id="subtitle"></p>
+    <button id="play">PLAY</button>
+    <div class="hint">Left: move (push far to sprint) · Right: drag to look · Big button: fire · Keyboard: WASD, mouse, Space, C, R, E, F, H, 1-3, M, Esc</div>
+  </div>
+  <div class="hud" id="top"><div id="compass"></div><div id="stats"><span id="alive"></span><span id="kills"></span></div><div id="zoneTime"></div></div>
+  <canvas class="hud" id="minimap" width="240" height="240"></canvas>
+  <div class="hud" id="feed"></div>
+  <div class="hud" id="bottomLeft"><div id="hpRow"><span id="armor"></span><span id="hpText"></span></div><div id="hp"><div id="hpFill"></div></div><div id="heals"></div></div>
+  <div class="hud" id="center"><div id="status"></div><div id="weapons"></div><div id="ammo"></div></div>
+  <div class="hud" id="cross"><i></i><i></i><i></i><i></i><b></b></div>
+  <div class="hud" id="hitmark"></div>
+  <div class="hud" id="hurt"></div>
+  <div class="hud" id="scope"></div>
+  <div class="hud" id="toast"></div>
+  <div id="joy"><div id="knob"></div></div>
+  <div class="btn" id="btnFire" data-act="fire">🔥</div>
+  <div class="btn" id="btnFire2" data-act="fire">🔥</div>
+  <div class="btn" id="btnAim" data-act="aim">AIM</div>
+  <div class="btn" id="btnJump" data-act="jump">⤒</div>
+  <div class="btn" id="btnCrouch" data-act="crouch">⤓</div>
+  <div class="btn" id="btnReload" data-act="reload">⟳</div>
+  <div class="btn" id="btnHeal" data-act="heal">✚</div>
+  <div class="btn" id="btnPick" data-act="pick"></div>
+  <div class="btn" id="btnCar" data-act="car"></div>
+  <div class="btn" id="btnMap" data-act="map">🗺</div>
+  <button class="btn" id="btnPause">II</button>
+  <canvas class="hud" id="bigmap" width="900" height="900"></canvas>
+  <div class="panel" id="pause">
+    <h2>Paused</h2>
+    <label>Look speed <input id="sens" type="range" min="0.3" max="3" step="0.1" value="1"></label>
+    <label>Graphics <select id="quality"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+    <label><input id="sound" type="checkbox" checked> Sound</label>
+    <button id="resume">Resume</button><button id="quit">Quit match</button>
+  </div>
+  <div class="panel" id="end"><h1></h1><p></p><button id="again">Play again</button></div>
+</div>
+<script>
+  // Any error is reported to the Android shell (it crashes on purpose during the first seconds so Arin's
+  // emulator test sees the error and fixes it), and shown on screen.
+  window.__arinErrors = [];
+  window.__arinError = function (e) {
+    var msg = (e && (e.stack || e.message)) || String(e);
+    window.__arinErrors.push(msg);
+    try { if (window.ArinShell) ArinShell.fatal(msg); } catch (x) {}
+    var l = document.getElementById("loading"); if (l) { l.style.display = "flex"; l.textContent = "Error: " + msg.slice(0, 300); }
+  };
+  window.addEventListener("error", function (ev) { window.__arinError(ev.error || ev.message); });
+  window.addEventListener("unhandledrejection", function (ev) { window.__arinError(ev.reason); });
+</script>
+<script type="module" src="main.js"></script>
+</body>
+</html>

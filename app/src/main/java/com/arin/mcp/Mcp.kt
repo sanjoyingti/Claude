@@ -29,8 +29,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * An MCP server Sanjoyingti can use: reached over HTTP (Streamable HTTP). Local stdio servers such as REA
- * run in Termux behind Sanjoyingti's small bridge ([BRIDGE_ASSET]), which [startCommand] starts.
+ * An MCP server Arin can use: reached over HTTP (Streamable HTTP). Local stdio servers such as REA
+ * run in Termux behind Arin's small bridge ([BRIDGE_ASSET]), which [startCommand] starts.
  */
 @Serializable
 data class McpServer(
@@ -197,17 +197,23 @@ object Mcp {
     const val BRIDGE_ASSET = "mcp-bridge.mjs"
     /** Printed by a start command when the server's program isn't installed yet. */
     const val NOT_INSTALLED = "ARIN_SERVER_NOT_INSTALLED"
+    /** Shown when REA is switched on in a chat but isn't installed. */
+    const val REA_MISSING = "REA is switched on here but isn't installed yet. Tap Install REA (or Settings → Linux → Install Linux + REA)."
     private const val BRIDGE_PATH = "~/.arin/mcp-bridge.mjs"
 
-    /** REA (Reverse Engineer Anything), run in Termux behind Sanjoyingti's bridge. */
+    /** REA (Reverse Engineer Anything), run in Termux behind Arin's bridge. */
     val REA = McpServer(
         name = "rea",
         url = "http://127.0.0.1:8765/mcp",
         startCommand = "command -v rea >/dev/null 2>&1 || { echo $NOT_INSTALLED; exit 0; }; " +
+            // An old bridge that no longer answers would keep the port: stop it first.
+            "pkill -f mcp-bridge.mjs >/dev/null 2>&1; sleep 1; " +
             // rea.env holds the Android tool paths (REA_JADX_MCP_JAR, JAVA_HOME, REA_APKTOOL_COMMAND).
             "mkdir -p ~/.arin && (set -a; [ -f ~/.arin/rea.env ] && . ~/.arin/rea.env; set +a; nohup env UV_USE_IO_URING=0 GLIBC_TUNABLES=glibc.pthread.rseq=0 COLUMNS=120 LINES=40 REA_MCP_OUTPUT_SCHEMA_PROFILE=compact " +
-            "node $BRIDGE_PATH --port 8765 -- rea mcp > ~/.arin/rea.log 2>&1 &) ; sleep 6; " +
-            "curl -s http://127.0.0.1:8765/health || (echo 'REA did not start; last log lines:'; tail -20 ~/.arin/rea.log)",
+            "node $BRIDGE_PATH --port 8765 -- rea mcp > ~/.arin/rea.log 2>&1 &) ; " +
+            // Under PRoot REA can take well over 6 s to start: wait for it (up to a minute) instead of giving up.
+            "for i in $(seq 1 30); do curl -s http://127.0.0.1:8765/health && break; sleep 2; done; " +
+            "curl -s http://127.0.0.1:8765/health >/dev/null || (echo 'REA did not start; last log lines:'; tail -20 ~/.arin/rea.log)",
     )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -219,7 +225,7 @@ object Mcp {
 
     fun save(servers: List<McpServer>): String = json.encodeToString(servers)
 
-    /** Writes Sanjoyingti's bridge script into Termux, so start commands can use it. */
+    /** Writes Arin's bridge script into Termux, so start commands can use it. */
     suspend fun installBridge(context: Context): Termux.Result {
         val script = context.assets.open(BRIDGE_ASSET).bufferedReader().use { it.readText() }
         return Shell.run(
@@ -241,14 +247,21 @@ object Mcp {
             if (existing != null && existing.server == s && existing.ready) continue
             val client = McpClient(s)
             val first = runCatching { client.connect() }
+            // REA belongs in Arin's built-in Linux (Termux's Node.js is too new/old for it). If that Linux isn't
+            // installed yet, don't try Termux: say what to install instead.
+            if (first.isFailure && s.name == REA.name && com.arin.terminal.Linux.supported() && !com.arin.terminal.Linux.installed(context)) {
+                problems += REA_MISSING
+                continue
+            }
             if (first.isFailure && canStart && s.startCommand.isNotBlank() && Shell.problem(context) == null) {
                 if (s.startCommand.contains(BRIDGE_PATH)) installBridge(context)
                 val started = Shell.run(context, s.startCommand, timeoutMs = 120_000)
                 if (started.stdout.contains(NOT_INSTALLED)) {
-                    problems += "${s.name} isn't installed in Termux yet."
+                    problems += if (s.name == REA.name) REA_MISSING else "${s.name} isn't installed yet."
                 } else {
                     var ok = false
-                    for (i in 0 until 5) {
+                    // REA under PRoot can be slow to answer after it starts: give it longer than other servers.
+                    for (i in 0 until (if (s.name == REA.name) 15 else 5)) {
                         if (runCatching { client.connect() }.isSuccess) { ok = true; break }
                         delay(2_000)
                     }
@@ -273,17 +286,18 @@ object Mcp {
     }
 
     /** Finds a tool by name ("tool" or "server.tool"). */
-    fun tool(name: String): McpTool? {
-        val (srv, t) = if ('.' in name && connected().any { name.startsWith(it.server.name + ".") }) {
+    fun tool(name: String, allowed: Set<String>? = null): McpTool? {
+        val live = connected(allowed)
+        val (srv, t) = if ('.' in name && live.any { name.startsWith(it.server.name + ".") }) {
             name.substringBefore('.') to name.substringAfter('.')
         } else null to name
-        return connected().filter { srv == null || it.server.name == srv }.flatMap { it.tools }.firstOrNull { it.name == t }
+        return live.filter { srv == null || it.server.name == srv }.flatMap { it.tools }.firstOrNull { it.name == t }
     }
 
     /** Tools whose name or description matches the words in [query], with their parameters. */
-    fun find(query: String, limit: Int = 8): String {
+    fun find(query: String, limit: Int = 8, allowed: Set<String>? = null): String {
         val words = query.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 1 }
-        val all = connected().flatMap { it.tools }
+        val all = connected(allowed).flatMap { it.tools }
         val scored = all.map { t ->
             val hay = (t.name.replace('_', ' ') + " " + t.description).lowercase()
             t to words.sumOf { w -> (if (t.name.contains(w)) 3 else 0) + (if (hay.contains(w)) 1 else 0) }
@@ -298,8 +312,11 @@ object Mcp {
             (if (schema.length > 4_000) schema.take(4_000) + "…" else schema.ifBlank { "{}" })
     }
 
-    suspend fun call(context: Context, name: String, args: JsonObject): McpResult {
-        val t = tool(name) ?: return McpResult("There is no tool called \"$name\". Use find_tools to look it up.", true)
+    /** Calls a tool, but only from servers in [allowed] (the ones active in this chat; REA only where it's on). */
+    suspend fun call(context: Context, name: String, args: JsonObject, allowed: Set<String>? = null): McpResult {
+        val t = tool(name, allowed) ?: return McpResult(
+            if (allowed != null && tool(name) != null) "\"$name\" belongs to a server that is OFF in this chat (REA runs only in chats where it's switched on). Tell the person to turn it on from the ⋮ menu if they want it."
+            else "There is no tool called \"$name\". Use find_tools to look it up.", true)
         val client = clients[t.server] ?: return McpResult("${t.server} isn't connected.", true)
         return try {
             client.call(t.name, args)
@@ -310,7 +327,8 @@ object Mcp {
                 runCatching {
                     Shell.run(context, s.startCommand, timeoutMs = 120_000)
                     var ok = false
-                    for (i in 0 until 5) {
+                    // REA under PRoot can be slow to answer after it starts: give it longer than other servers.
+                    for (i in 0 until (if (s.name == REA.name) 15 else 5)) {
                         if (runCatching { client.connect() }.isSuccess) { ok = true; break }
                         delay(2_000)
                     }
@@ -322,7 +340,8 @@ object Mcp {
     }
 
     /** The part of the instructions that tells the model which tools exist and how to call them. */
-    fun promptSection(allowed: Set<String>? = null): String {
+    /** [compact] (Save credits): list only the first tool names; the model finds the rest with find_tools. */
+    fun promptSection(allowed: Set<String>? = null, compact: Boolean = false): String {
         val list = connected(allowed)
         if (list.isEmpty()) return ""
         return buildString {
@@ -333,13 +352,16 @@ object Mcp {
             append("If you don't know a tool's parameters, first call <tool name=\"find_tools\">a few keywords</tool>, which returns ")
             append("matching tools with their descriptions and parameters. One tool call at a time; read each result before the next. ")
             append("Tools run in the same Linux as your terminal commands; attached files are at the paths given in the messages. ")
-            append("Sanjoyingti itself is the MCP client and already connected these servers: never run `rea setup` or other agent setup ")
+            append("Arin itself is the MCP client and already connected these servers: never run `rea setup` or other agent setup ")
             append("wizards, and don't create or edit Claude Code, Cursor or other agents' MCP configs (.claude.json, mcp.json). ")
             append("Base claims on what the tools return.\n")
             list.forEach { c ->
                 append("\nServer \"").append(c.server.name).append("\" (").append(c.tools.size).append(" tools)")
-                if (c.instructions.isNotBlank()) append(". Its guidance: ").append(c.instructions.take(1_200))
-                append("\nTool names: ").append(c.tools.joinToString(", ") { it.name }).append('\n')
+                if (c.instructions.isNotBlank()) append(". Its guidance: ").append(c.instructions.take(if (compact) 500 else 1_200))
+                val names = if (compact && c.tools.size > 40) c.tools.take(40).joinToString(", ") { it.name } +
+                    " … and ${c.tools.size - 40} more: use find_tools with keywords to find them"
+                    else c.tools.joinToString(", ") { it.name }
+                append("\nTool names: ").append(names).append('\n')
             }
             append('\n')
         }

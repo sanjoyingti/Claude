@@ -1,0 +1,69 @@
+name: Windows game
+
+# Made by Arin (Games tab). Opens the game for 10 seconds to catch JavaScript errors, then packs it with Electron
+# for Windows and publishes __NAME__-windows.zip (with __NAME__.exe inside) as a release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ELECTRON: "33.2.1"
+      NAME: "__NAME__"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check the game's files
+        run: |
+          test -f game/index.html || { echo "error: game/index.html is missing"; exit 1; }
+          bad=0
+          for f in $(find game -name '*.js' ! -path 'game/lib/*' ! -name '*.min.js'); do
+            if grep -qE '^\s*(import|export)\b' "$f"; then t=/tmp/check.mjs; else t=/tmp/check.cjs; fi
+            cp "$f" "$t"
+            if ! node --check "$t" 2> /tmp/err.txt; then
+              echo "error: $f has a syntax error:"
+              sed "s#$t#$f#g; s/^/error: /" /tmp/err.txt | head -8
+              bad=1
+            fi
+          done
+          exit $bad
+
+      - name: Get Electron
+        run: |
+          curl -fsSL --retry 3 -o electron-linux.zip "https://github.com/electron/electron/releases/download/v${ELECTRON}/electron-v${ELECTRON}-linux-x64.zip"
+          curl -fsSL --retry 3 -o electron-win.zip "https://github.com/electron/electron/releases/download/v${ELECTRON}/electron-v${ELECTRON}-win32-x64.zip"
+          mkdir electron-linux && unzip -q electron-linux.zip -d electron-linux
+
+      - name: Open the game for 10 seconds (fails on any JavaScript error)
+        run: |
+          command -v xvfb-run > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+          # Electron's own sandbox helper must belong to root to work (it stays on).
+          sudo chown root:root electron-linux/chrome-sandbox
+          sudo chmod 4755 electron-linux/chrome-sandbox
+          xvfb-run -a ./electron-linux/electron . --arin-smoke 2>&1 | grep -v -E '^\[[0-9]+:[0-9]+/[0-9.]+:(ERROR|WARNING|INFO|VERBOSE)' | tee smoke.log || true
+          grep -q "ARIN-SMOKE: OK" smoke.log || { echo "error: the game didn't open cleanly (see the errors above)"; exit 1; }
+
+      - name: Pack for Windows
+        run: |
+          mkdir -p app && cp -r game main.js package.json app/
+          python3 pack.py electron-win.zip app "$NAME" "$NAME-windows.zip"
+          ls -la "$NAME-windows.zip"
+
+      - name: Publish the download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-${{ github.run_number }}
+          name: ${{ env.NAME }} for Windows (build ${{ github.run_number }})
+          files: ${{ env.NAME }}-windows.zip
+          make_latest: true

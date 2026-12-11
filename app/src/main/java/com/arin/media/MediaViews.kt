@@ -36,7 +36,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -87,8 +86,9 @@ object ImageLoader {
 
 @Composable
 fun NetImage(url: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop, fallback: String? = null) {
-    val bmp by produceState<Bitmap?>(null, url) {
-        value = ImageLoader.load(url) ?: fallback?.let { ImageLoader.load(it) }
+    var bmp by androidx.compose.runtime.remember(url) { androidx.compose.runtime.mutableStateOf<Bitmap?>(null) }
+    androidx.compose.runtime.LaunchedEffect(url, fallback) {
+        bmp = ImageLoader.load(url) ?: fallback?.let { ImageLoader.load(it) }
     }
     val b = bmp
     if (b != null) {
@@ -193,10 +193,25 @@ private fun VideoFilePlayer(url: String) {
                 settings.javaScriptEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 webChromeClient = WebChromeClient()
+                // If the player's page crashes, only the player stops — not all of Arin.
+                webViewClient = object : android.webkit.WebViewClient() {
+                    // Links still open in their own app or the browser, as before.
+                    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                        if (!request.isForMainFrame) return false
+                        runCatching { view.context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, request.url).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        return true
+                    }
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                        com.arin.media.MediaKeepAlive.detach(view); runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view); view.destroy() }; return true
+                    }
+                }
+                // Fills its box (a wrap-content WebView gets a 0-px-tall page), and keeps playing in the background.
+                layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                com.arin.media.MediaKeepAlive.attach(this)
                 loadDataWithBaseURL(url, html, "text/html", "utf-8", null)
             }
         },
-        onRelease = { it.destroy() },
+        onRelease = { com.arin.media.MediaKeepAlive.detach(it); it.destroy() },
         modifier = Modifier.fillMaxSize(),
     )
 }
@@ -218,10 +233,25 @@ private fun YouTubePlayer(id: String) {
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 webChromeClient = WebChromeClient()
+                // If the player's page crashes, only the player stops — not all of Arin.
+                webViewClient = object : android.webkit.WebViewClient() {
+                    // Links still open in their own app or the browser, as before.
+                    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                        if (!request.isForMainFrame) return false
+                        runCatching { view.context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, request.url).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        return true
+                    }
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                        com.arin.media.MediaKeepAlive.detach(view); runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view); view.destroy() }; return true
+                    }
+                }
+                // Fills its box (a wrap-content WebView gets a 0-px-tall page), and keeps playing in the background.
+                layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                com.arin.media.MediaKeepAlive.attach(this)
                 loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "utf-8", null)
             }
         },
-        onRelease = { it.destroy() },
+        onRelease = { com.arin.media.MediaKeepAlive.detach(it); it.destroy() },
         modifier = Modifier.fillMaxSize(),
     )
 }

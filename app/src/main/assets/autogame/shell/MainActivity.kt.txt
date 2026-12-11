@@ -1,0 +1,122 @@
+package {{PKG}}
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.WindowManager
+import android.window.OnBackInvokedDispatcher
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.WebViewAssetLoader
+
+/**
+ * The game runs full screen in a WebView, straight from the APK's assets (app/src/main/assets/game), so it works offline.
+ * Made by Arin's Auto Game Maker.
+ */
+class MainActivity : Activity() {
+    private lateinit var web: WebView
+    private val openedAt = SystemClock.elapsedRealtime()
+    private var firstRun = false
+    private var lastBack = 0L
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val prefs = getSharedPreferences("shell", MODE_PRIVATE)
+        firstRun = !prefs.getBoolean("opened", false)
+        prefs.edit().putBoolean("opened", true).apply()
+
+        val loader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        web = WebView(this)
+        web.setBackgroundColor(0xFF000000.toInt())
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.mediaPlaybackRequiresUserGesture = false
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                loader.shouldInterceptRequest(request.url)
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+                Log.i("Game", "${m.messageLevel()} ${m.sourceId()}:${m.lineNumber()} ${m.message()}")
+                return true
+            }
+        }
+        web.addJavascriptInterface(Bridge(), "ArinShell")
+        setContentView(web)
+        hideSystemBars()
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
+        }
+        web.loadUrl("https://appassets.androidplatform.net/assets/game/index.html")
+    }
+
+    /** The game's JavaScript calls this when something goes wrong. */
+    inner class Bridge {
+        @JavascriptInterface
+        fun fatal(message: String) {
+            Log.e("Game", "JavaScript error: $message")
+            // On the very first launch after installing (that's Arin's emulator test), a game error closes the app so the
+            // test reports it and Arin fixes it. Later launches only show the error on screen.
+            if (firstRun && SystemClock.elapsedRealtime() - openedAt < 120_000) {
+                Handler(Looper.getMainLooper()).post { throw GameScriptError(message) }
+            }
+        }
+    }
+
+    /** Back opens the pause menu; Back twice quickly leaves the game. */
+    private fun back() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBack < 1_500) { finish(); return }
+        lastBack = now
+        web.evaluateJavascript("window.__game && window.__game.hud.togglePause()", null)
+    }
+
+    @Deprecated("Android 13+ uses the back callback registered in onCreate.")
+    override fun onBackPressed() = back()
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    private fun hideSystemBars() {
+        val c = WindowInsetsControllerCompat(window, window.decorView)
+        c.hide(WindowInsetsCompat.Type.systemBars())
+        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    override fun onPause() {
+        web.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.onResume()
+    }
+
+    override fun onDestroy() {
+        web.destroy()
+        super.onDestroy()
+    }
+}
+
+class GameScriptError(message: String) : RuntimeException("Game JavaScript error: $message")

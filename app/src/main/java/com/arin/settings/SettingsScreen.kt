@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,18 +45,20 @@ import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
+fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit, openClaudeCode: Boolean = false) {
     var confirmClear by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text("Settings", style = MaterialTheme.typography.titleLarge)
+            Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            com.arin.selffix.ModelSwitcher(vm)
+            com.arin.selffix.AiHelperButton(vm) // ARIN-PROTECTED: ai-helper in every tab
         }
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Section("My APIs") {
+            Section("My APIs — add as many as you want") {
                 MyApis(vm)
             }
 
@@ -110,7 +114,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             Section("Web search") {
                 Toggle(
                     "Search the web",
-                    "Sanjoyingti looks things up when an answer needs current facts, and lists its sources.",
+                    "Arin looks things up when an answer needs current facts, and lists its sources.",
                     vm.webSearch,
                     vm::toggleWebSearch,
                 )
@@ -119,15 +123,43 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             FoldSection(
                 "Custom instructions",
                 if (vm.aboutYou.isNotBlank() || vm.howToAnswer.isNotBlank() || vm.replyStyle != "Normal") "On · used in every chat"
-                else "Tell Sanjoyingti about you and how you want answers",
+                else "Tell Arin about you and how you want answers",
             ) {
                 CustomInstructionsSettings(vm)
+            }
+
+            Section("Credits") {
+                OutlinedButton(onClick = { vm.fullPowerLowCredit() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("⚡ Full power, low credit (one tap)")
+                }
+                Text(
+                    "Sets up the cheapest way to run WITHOUT making the model any less smart: turns on caching and " +
+                        "sends repeated files only once, keeps full reasoning (Think less off), and turns off the Credit " +
+                        "saver helpers that hand work to smaller/offline models. Your chosen model does everything, at full strength.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+                Toggle(
+                    "Save credits",
+                    "Keeps the WHOLE chat in the model's memory, but bills the repeated part at a fraction by caching it, " +
+                        "and sends a re-pasted file or page only once. Far fewer tokens on long builds, with no loss of context.",
+                    vm.saveCredits,
+                    vm::toggleSaveCredits,
+                )
+                Toggle(
+                    "Think less",
+                    "Asks the model to reason briefly (DeepSeek: thinking off). Thinking is billed as output, so everyday " +
+                        "questions cost much less. Also applies to Claude Code. Turn off for hard problems.",
+                    vm.thinkLess,
+                    vm::toggleThinkLess,
+                )
             }
 
             Section("Memory") {
                 Toggle(
                     "Remember things about me",
-                    "Sanjoyingti saves lasting facts you share, such as your name or how you like answers, and uses them in new chats. Kept only on this phone.",
+                    "Arin saves lasting facts you share, such as your name or how you like answers, and uses them in new chats. Kept only on this phone.",
                     vm.memoryOn,
                     vm::toggleMemory,
                 )
@@ -136,7 +168,8 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 }
                 vm.memories.forEach { m ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("• " + m.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        // Tab isolation: what a model saved in a chat stays in that chat; only what you add here is for every chat.
+                        Text("• " + m.text + (if (m.chat.isNotEmpty()) "  (one chat only)" else ""), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         TextButton(onClick = { vm.forget(m) }) { Text("Forget") }
                     }
                 }
@@ -159,27 +192,57 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             Section("Notifications and voice") {
                 Toggle(
                     "Notify when a reply is ready",
-                    "If you leave Sanjoyingti while it's writing, it keeps going and lets you know when it's done.",
+                    "If you leave Arin while it's writing, it keeps going and lets you know when it's done.",
                     vm.notifyOnReply,
                     vm::toggleNotify,
                 )
-                var rate by remember { mutableStateOf(vm.settings.voiceRate) }
-                Text("Voice speed: ${"%.1f".format(rate)}×", style = MaterialTheme.typography.bodyLarge)
-                androidx.compose.material3.Slider(
-                    value = rate,
-                    onValueChange = { rate = it },
-                    onValueChangeFinished = { vm.settings.voiceRate = rate },
-                    valueRange = 0.6f..1.8f,
-                    steps = 5,
+                // Owner's request (2026-12-08): no voice options. Voice mode always uses this chat's main model and its Custom
+                // API for the answers, the phone's speech recognition for listening, and Arin's expressive female voice.
+                Text(
+                    "Voice mode: answers come from your main model and Custom API, spoken in Arin's expressive, human-like female voice.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // In-app download of the natural female voice (owner's request, 2026-12-08).
+                val voiceCtx = androidx.compose.ui.platform.LocalContext.current
+                val voiceReady = !com.arin.voice.KokoroVoice.busy && com.arin.voice.KokoroVoice.isReady(voiceCtx)
+                Text("Natural female voice", style = MaterialTheme.typography.bodyLarge)
+                when {
+                    voiceReady -> Text("Downloaded ✓ — works offline too.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    com.arin.voice.KokoroVoice.busy -> {
+                        val pr = com.arin.voice.KokoroVoice.progress
+                        if (pr in 0f..0.999f) androidx.compose.material3.LinearProgressIndicator(progress = { pr }, modifier = Modifier.fillMaxWidth())
+                        else androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(com.arin.voice.KokoroVoice.status, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    else -> {
+                        if (com.arin.voice.KokoroVoice.status.isNotBlank()) Text(com.arin.voice.KokoroVoice.status,
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        androidx.compose.material3.Button(onClick = { com.arin.voice.KokoroVoice.ensure(voiceCtx) }) {
+                            Text("Download voice (about 130 MB)")
+                        }
+                    }
+                }
+                // Phone & assistant (owner's request, 2026-12-09): wake word, phone actions, screen control, scheduled tasks.
+                com.arin.device.AssistantSettings()
             }
 
             // Extra features, folded away so the screen stays simple. Tap a row to open it.
-            FoldSection("Custom API", if (vm.provider == Provider.Custom) "In use · ${vm.customBaseUrl}" else "Use any service with your own base URL and key") {
+            FoldSection(
+                "Offline models (no internet)",
+                vm.offlineStatus.ifBlank { "${vm.offlineDownloaded().size} on this phone · run uncensored models with no internet" },
+                startOpen = vm.offlineBusy,
+            ) { OfflineModelSettings(vm) }
+            FoldSection("Claude Code", com.arin.claudecode.claudeCodeSummary(vm), startOpen = openClaudeCode || vm.ccBusy) {
+                com.arin.claudecode.ClaudeCodeLogin(vm)
+            }
+            FoldSection("Custom API", "${vm.savedApis.size} saved" + (vm.currentSavedApi()?.let { " · using ${it.name}" } ?: "") + " · tap to add more services") {
                 CustomApiSettings(vm)
             }
             FoldSection(
-                "Build apps and update Sanjoyingti",
+                "Build apps and update Arin",
                 if (vm.githubToken().isNotBlank()) "GitHub: ${vm.githubUser.ifBlank { "signed in" }}" else "Sign in with GitHub to build APKs",
             ) { GithubSettings(vm) }
             FoldSection(
@@ -187,7 +250,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 when {
                     vm.linuxBusy -> "Working…"
                     vm.linuxReady -> "Installed" + if (vm.devToolsReady) " · Java, Kotlin, Gradle" else ""
-                    else -> "Run tools like Node, Python and REA inside Sanjoyingti"
+                    else -> "Run tools like Node, Python and REA inside Arin"
                 },
                 startOpen = vm.linuxBusy,
             ) { LinuxSettings(vm) }
@@ -199,12 +262,41 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 vm.mcpServers.takeIf { it.isNotEmpty() }?.joinToString { it.name } ?: "Connect REA or other MCP servers",
             ) { ToolsSettings(vm) }
 
+            FoldSection("Helper Mode", if (com.arin.selffix.HelperMode.on(androidx.compose.ui.platform.LocalContext.current))
+                "On · boss hands work to " + com.arin.selffix.HelperMode.shortLabel(androidx.compose.ui.platform.LocalContext.current) + " to save credit"
+                else "Off · tap to let a second model do the heavy work (saves main-model credit)") {
+                com.arin.selffix.HelperModeSection(vm)
+            }
+
+            FoldSection("Credit saver", when (com.arin.selffix.CreditSaver.mode(androidx.compose.ui.platform.LocalContext.current)) {
+                1 -> "On · your model + Claude"; 2 -> "On · your model + offline model + Claude"; else -> "Off · tap to save credit" }) {
+                com.arin.selffix.CreditSaverSection(vm)
+            }
+            FoldSection("Storage", "One protected Arin folder · Free up space · Backup") {
+                com.arin.settings.StorageSection(vm)
+            }
+            // Parts the owner removed from Arin (by asking Arin): each comes back with one tap, no rebuild.
+            if (com.arin.data.Features.hidden.isNotEmpty()) Section("Hidden features") {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                com.arin.data.Features.Feature.entries.filter { it.key in com.arin.data.Features.hidden }.forEach { f ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(f.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            com.arin.data.Features.setHidden(ctx, f, false)
+                            if (f == com.arin.data.Features.Feature.REVERSE_ENGINEERING) com.arin.data.Features.setHidden(ctx, com.arin.data.Features.Feature.REA, false)
+                        }) { Text("Show again") }
+                    }
+                }
+            }
+            // Report a problem (owner's request, 2026-12-04): the full error report in one place — every recent shutdown
+            // with its details, what Arin was doing, saved errors and Arin's own system log — to copy or save.
+            FoldSection("Report a problem", "The full error report, to copy or save") { BugReportSection() }
             Section("Your data") {
                 OutlinedButton(onClick = { confirmClear = true }) { Text("Delete all chats and projects") }
             }
 
             Text(
-                "Sanjoyingti version ${com.arin.ArinApp.versionLabel(androidx.compose.ui.platform.LocalContext.current)}",
+                "Arin version ${com.arin.ArinApp.versionLabel(androidx.compose.ui.platform.LocalContext.current)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 12.dp),
@@ -310,14 +402,15 @@ private fun GithubSettings(vm: ChatViewModel) {
     }
     vm.githubLoginError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
-    // Sanjoyingti updating itself.
-    var selfRepo by remember { mutableStateOf(vm.selfRepo()) }
-    var selfBranch by remember { mutableStateOf(vm.selfBranch()) }
+    // Arin updating itself.
+    // Refreshed when you sign in with another GitHub account (the source follows the account).
+    var selfRepo by remember(vm.githubUser, vm.selfRepoRev) { mutableStateOf(vm.selfRepo()) }
+    var selfBranch by remember(vm.githubUser, vm.selfRepoRev) { mutableStateOf(vm.selfBranch()) }
     var change by remember { mutableStateOf("") }
     var updateNote by remember { mutableStateOf<String?>(null) }
-    Text("Update Sanjoyingti itself", style = MaterialTheme.typography.bodyLarge)
+    Text("Update Arin itself", style = MaterialTheme.typography.bodyLarge)
     Text(
-        "Describe a change and Sanjoyingti edits its own code on GitHub (downloading anything it needs), builds a new version " +
+        "Describe a change and Arin edits its own code on GitHub (downloading anything it needs), builds a new version " +
             "and offers to install it. You can also just ask for a new feature in chat.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -325,19 +418,19 @@ private fun GithubSettings(vm: ChatViewModel) {
     OutlinedTextField(
         value = change,
         onValueChange = { change = it; updateNote = null },
-        label = { Text("What should Sanjoyingti change or add?") },
+        label = { Text("What should Arin change or add?") },
         modifier = Modifier.fillMaxWidth(),
     )
     androidx.compose.material3.Button(
         enabled = change.isNotBlank() && vm.githubToken().isNotBlank(),
         onClick = { updateNote = vm.startSelfUpdate(change) ?: "Started. Follow it in Build mode." },
-    ) { Text("Update Sanjoyingti") }
+    ) { Text("Update Arin") }
     updateNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             value = selfRepo,
             onValueChange = { selfRepo = it },
-            label = { Text("Sanjoyingti's source (owner/repo)") },
+            label = { Text("Arin's source (owner/repo)") },
             singleLine = true,
             modifier = Modifier.weight(2f),
         )
@@ -383,13 +476,13 @@ private fun GithubSettings(vm: ChatViewModel) {
     }
 }
 
-/** Install, check and remove Sanjoyingti's own Ubuntu Linux. */
+/** Install, check and remove Arin's own Ubuntu Linux. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun LinuxSettings(vm: ChatViewModel) {
     var confirmRemove by remember { mutableStateOf(false) }
     Text(
-        "Install Ubuntu Linux inside Sanjoyingti, no root or other apps needed. Sanjoyingti then runs commands, Node.js, npm, " +
+        "Install Ubuntu Linux inside Arin, no root or other apps needed. Arin then runs commands, Node.js, npm, " +
             "Python, git and tools like REA in it, like Claude Code on a computer. Needs about 1 GB of space and " +
             "a few minutes on Wi-Fi.",
         style = MaterialTheme.typography.bodySmall,
@@ -415,20 +508,76 @@ private fun LinuxSettings(vm: ChatViewModel) {
         else -> Text("Not installed.", style = MaterialTheme.typography.bodyMedium)
     }
     if (com.arin.terminal.Linux.supported() && !vm.linuxBusy) {
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!vm.linuxReady) androidx.compose.material3.Button(onClick = { vm.installLinux() }) { Text("Install Linux") }
-            if (vm.mcpServers.none { it.name == com.arin.mcp.Mcp.REA.name && com.arin.mcp.Mcp.status(it.name) != null }) {
-                OutlinedButton(onClick = { vm.setUpRea() }) { Text(if (vm.linuxReady) "Install REA" else "Install Linux + REA") }
+        // Every tool: Installed or not, with Install / Uninstall.
+        val reaOn = vm.mcpServers.any { it.name == com.arin.mcp.Mcp.REA.name }
+        ToolRow("Linux", "Ubuntu 24.04 with Node.js, npm, git and Python", vm.linuxReady) {
+            if (!vm.linuxReady) androidx.compose.material3.Button(onClick = { vm.installLinux() }) { Text("Install") }
+            if (vm.linuxInstalled) TextButton(onClick = { confirmRemove = true }) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }
+        }
+        com.arin.terminal.Linux.Tool.entries.forEach { tool ->
+            // The APK toolkit row is hidden when reverse engineering was removed from the app.
+            if (tool == com.arin.terminal.Linux.Tool.APK_TOOLKIT && !com.arin.data.Features.reverseEngineeringAllowed) return@forEach
+            val on = vm.toolInstalled(tool)
+            ToolRow(tool.label, tool.detail, on) {
+                if (on) TextButton(onClick = { vm.uninstallTool(tool) }) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }
+                else OutlinedButton(onClick = { vm.installDevTools(everything = tool == com.arin.terminal.Linux.Tool.BUILD_KIT || tool == com.arin.terminal.Linux.Tool.THREE_D_KIT) }) { Text("Install") }
             }
-            if (!vm.androidBuildReady) {
-                OutlinedButton(onClick = { vm.installDevTools() }) { Text("Install Android build tools (JDK, Gradle, SDK)") }
+        }
+        // Install everything (owner's request, 2026-12-04): the whole kit in one go, after showing its size and the free space.
+        val allTools = com.arin.terminal.Linux.Tool.entries.filter {
+            it != com.arin.terminal.Linux.Tool.APK_TOOLKIT || com.arin.data.Features.reverseEngineeringAllowed
+        }
+        if (!allTools.all { vm.toolInstalled(it) }) {
+            var askAll by remember { mutableStateOf(false) }
+            androidx.compose.material3.Button(onClick = { askAll = true }) { Text("Install everything (about 5.5 GB)") }
+            if (askAll) {
+                val freeGb = com.arin.terminal.Linux.freeBytes(vm.getApplication<android.app.Application>()) / 1_073_741_824.0
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { askAll = false },
+                    title = { Text("Install everything?") },
+                    text = {
+                        Text("Linux, Java 17, 21, 25 and 27, Kotlin, Gradle, the Android SDK, the APK tools, the Android NDK with CMake and " +
+                            "Ninja, the tools for React Native, Expo, Capacitor and Cordova apps, and the 3D kit for 3D characters and " +
+                            "assistants.\n\nAbout 5.5 GB to download and store. " +
+                            "Free space now: ${"%.1f".format(freeGb)} GB." +
+                            (if (freeGb < 6.5) "\n\nThat's tight: free some space first, or install only what a project needs (Arin " +
+                                "downloads a missing tool by itself when a build needs it)." else "") +
+                            "\n\nYou can leave this screen; if it stops, tapping it again carries on.")
+                    },
+                    confirmButton = { TextButton(onClick = { askAll = false; vm.installDevTools(everything = true) }) { Text("Install") } },
+                    dismissButton = { TextButton(onClick = { askAll = false }) { Text("Cancel") } },
+                )
             }
-            if (vm.linuxReady && vm.mcpServers.any { it.name == com.arin.mcp.Mcp.REA.name }) {
-                OutlinedButton(onClick = { vm.repairRea() }) { Text("Repair REA") }
+        }
+        if (com.arin.data.Features.reaAllowed) ToolRow("REA", "Reverse Engineer Anything (AI agent for apps and APKs)", reaOn) {
+            if (reaOn) {
+                TextButton(onClick = { vm.repairRea() }) { Text("Repair") }
+                TextButton(onClick = { vm.uninstallRea() }) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }
+            } else OutlinedButton(onClick = { vm.setUpRea() }) { Text("Install") }
+        }
+        if (vm.linuxReady && com.arin.terminal.Linux.Tool.entries.filter { it != com.arin.terminal.Linux.Tool.BUILD_KIT && it != com.arin.terminal.Linux.Tool.THREE_D_KIT }.all { vm.toolInstalled(it) }) {
+            OutlinedButton(onClick = { vm.installDevTools() }) { Text("Update all APK & build tools (newest)") }
+        }
+        if (vm.linuxReady) {
+            // ARIN-PROTECTED: terminal-self-test — checks working folders, separate chats, simultaneous commands,
+            // exit codes, a missing folder and the retry limit on this phone's real terminal.
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            var testing by remember { mutableStateOf(false) }
+            var result by remember { mutableStateOf("") }
+            OutlinedButton(enabled = !testing, onClick = {
+                testing = true; result = "Testing the terminal…"
+                scope.launch {
+                    result = runCatching { com.arin.terminal.TerminalSelfTest.report(com.arin.terminal.TerminalSelfTest.run(vm.getApplication<android.app.Application>())) }
+                        .getOrElse { "Terminal test couldn't run: ${it.message}" }
+                    testing = false
+                }
+            }) { Text(if (testing) "Testing…" else "Test the terminal") }
+            if (result.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(result, style = MaterialTheme.typography.bodySmall)
             }
-            if (vm.linuxInstalled) TextButton(onClick = { confirmRemove = true }) { Text("Remove Linux") }
         }
     }
+    if (vm.linuxBusy) com.arin.selffix.InstallProgressPanel()
     if (vm.linuxLog.isNotEmpty()) {
         Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
             Text(
@@ -442,11 +591,30 @@ private fun LinuxSettings(vm: ChatViewModel) {
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove Linux?") },
+            title = { Text("Uninstall Linux?") },
             text = { Text("Everything installed in it, including REA and files in /root, is deleted. Your chats stay.") },
-            confirmButton = { TextButton(onClick = { vm.removeLinux(); confirmRemove = false }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { vm.removeLinux(); confirmRemove = false }) { Text("Uninstall") } },
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** One installable tool: name, what it is, ✓ Installed / Not installed, and its buttons. */
+@Composable
+private fun ToolRow(name: String, detail: String, installed: Boolean, buttons: @Composable () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.bodyLarge)
+                Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (installed) "✓ Installed" else "Not installed",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (installed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) { buttons() }
+        }
     }
 }
 
@@ -466,8 +634,8 @@ private fun TerminalSettings(vm: ChatViewModel) {
     ) { refresh++ }
 
     Toggle(
-        "Let Sanjoyingti run commands",
-        "Sanjoyingti can install and run tools (Node, npm, Python, git, REA…) and read the results, like Claude Code. " +
+        "Let Arin run commands",
+        "Arin can install and run tools (Node, npm, Python, git, REA…) and read the results, like Claude Code. " +
             "Uses the built-in Linux when it's installed, otherwise Termux.",
         vm.terminalOn,
         vm::toggleTerminal,
@@ -485,7 +653,7 @@ private fun TerminalSettings(vm: ChatViewModel) {
     )
     if (!installed) OutlinedButton(onClick = { uri.openUri(com.arin.terminal.Termux.DOWNLOAD_URL) }) { Text("Get Termux") }
     Text(
-        "2. Open Termux, paste this and press Enter. It lets Sanjoyingti send commands and installs Node, Python and git:",
+        "2. Open Termux, paste this and press Enter. It lets Arin send commands and installs Node, Python and git:",
         style = MaterialTheme.typography.bodySmall,
     )
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
@@ -500,11 +668,11 @@ private fun TerminalSettings(vm: ChatViewModel) {
         vm.notice = "Setup command copied"
     }) { Text("Copy setup command") }
     Text(
-        (if (permitted) "✓ " else "3. ") + "Allow Sanjoyingti to send commands to Termux.",
+        (if (permitted) "✓ " else "3. ") + "Allow Arin to send commands to Termux.",
         style = MaterialTheme.typography.bodySmall,
     )
     if (installed && !permitted) {
-        OutlinedButton(onClick = { askPermission.launch(com.arin.terminal.Termux.PERMISSION) }) { Text("Allow Sanjoyingti to use Termux") }
+        OutlinedButton(onClick = { askPermission.launch(com.arin.terminal.Termux.PERMISSION) }) { Text("Allow Arin to use Termux") }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedButton(enabled = vm.linuxInstalled || (installed && permitted), onClick = {
@@ -534,7 +702,7 @@ private fun ToolsSettings(vm: ChatViewModel) {
     if (vm.mcpServers.none { it.name == com.arin.mcp.Mcp.REA.name }) {
         androidx.compose.material3.Button(onClick = { vm.setUpRea() }) { Text("Set up REA (Reverse Engineer Anything)") }
         Text(
-            "Turns on the terminal and starts a chat where Sanjoyingti installs REA in Termux, connects it and checks it works.",
+            "Turns on the terminal and starts a chat where Arin installs REA in Termux, connects it and checks it works.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -573,7 +741,7 @@ private fun ToolsSettings(vm: ChatViewModel) {
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
-            "For a local stdio server, wrap it with Sanjoyingti's bridge: (nohup node ~/.arin/mcp-bridge.mjs --port PORT -- COMMAND > ~/.arin/NAME.log 2>&1 &); sleep 5",
+            "For a local stdio server, wrap it with Arin's bridge: (nohup node ~/.arin/mcp-bridge.mjs --port PORT -- COMMAND > ~/.arin/NAME.log 2>&1 &); sleep 5",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -605,7 +773,7 @@ private fun MyApis(vm: ChatViewModel) {
         )
     }
     vm.savedApis.forEach { api ->
-        val inUse = vm.currentSavedApi() == api
+        val inUse = vm.currentSavedApi()?.slotId == api.slotId
         Surface(
             color = if (inUse) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = MaterialTheme.shapes.medium,
@@ -628,7 +796,7 @@ private fun MyApis(vm: ChatViewModel) {
             }
         }
     }
-    androidx.compose.material3.Button(onClick = { adding = true }) { Text("+ Add API") }
+    androidx.compose.material3.Button(onClick = { adding = true }) { Text(if (vm.savedApis.isEmpty()) "+ Add API" else "+ Add another API (${vm.savedApis.size} saved)") }
     if (adding || editing != null) {
         ApiForm(vm, editing, onClose = { adding = false; editing = null })
     }
@@ -637,19 +805,26 @@ private fun MyApis(vm: ChatViewModel) {
 /** One form for an API: name, base URL, key, model and request format. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ApiForm(vm: ChatViewModel, old: com.arin.data.SavedApi?, onClose: () -> Unit) {
-    var name by remember { mutableStateOf(old?.name ?: "") }
-    var url by remember { mutableStateOf(old?.baseUrl ?: "") }
+internal fun ApiForm(vm: ChatViewModel, old: com.arin.data.SavedApi?, onClose: () -> Unit, preset: com.arin.llm.CustomApi.Preset? = null,
+                     /** Add a service by its base URL only: no key field. */
+                     keyless: Boolean = false) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var found by remember { mutableStateOf<List<com.arin.llm.ModelOption>?>(null) }
+    var listing by remember { mutableStateOf(false) }
+    var listProblem by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(old?.name ?: preset?.name ?: "") }
+    var url by remember { mutableStateOf(old?.baseUrl ?: preset?.baseUrl ?: "") }
     var key by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf(old?.model ?: "") }
+    var model by remember { mutableStateOf(old?.model ?: preset?.models?.firstOrNull()?.second ?: "") }
     var format by remember {
-        mutableStateOf(old?.let { runCatching { com.arin.llm.ApiFormat.valueOf(it.format) }.getOrNull() } ?: com.arin.llm.ApiFormat.OpenAI)
+        mutableStateOf(old?.let { runCatching { com.arin.llm.ApiFormat.valueOf(it.format) }.getOrNull() } ?: preset?.format ?: com.arin.llm.ApiFormat.OpenAI)
     }
     var problem by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(if (old == null) "Add API" else "Edit API") },
+        title = { Text(if (keyless) "Add by base URL (no key)" else if (old == null) "Add API" else "Edit API") },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -657,15 +832,43 @@ private fun ApiForm(vm: ChatViewModel, old: com.arin.data.SavedApi?, onClose: ()
             ) {
                 OutlinedTextField(name, { name = it.take(40) }, label = { Text("Name") }, placeholder = { Text("My API") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(url, { url = it.trim(); problem = null }, label = { Text("Base URL") }, placeholder = { Text("https://example.com/v1") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
+                if (!keyless) OutlinedTextField(
                     key, { key = it.trim() },
-                    label = { Text("API key") },
-                    placeholder = { Text(if (old != null && vm.hasKeyFor(old)) "Saved (leave empty to keep it)" else "Paste the key") },
+                    label = { Text("API key (optional)") },
+                    placeholder = { Text(if (old != null && vm.hasKeyFor(old)) "Saved (leave empty to keep it)" else "Leave empty if the service needs no key") },
                     singleLine = true,
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(model, { model = it.trim() }, label = { Text("Model id") }, placeholder = { Text("e.g. deepseek-v4.1-flash") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                // Every model the service offers, read from its own list (works with no key when the service allows it).
+                androidx.compose.material3.OutlinedButton(enabled = url.isNotBlank() && !listing, onClick = {
+                    listing = true; listProblem = null
+                    scope.launch {
+                        val r = runCatching { vm.listModelsAt(old, url, key, format) }
+                        listing = false
+                        r.onSuccess { found = it; if (it.isEmpty()) listProblem = "The service didn't return a model list. Type the model id instead." }
+                         .onFailure { listProblem = "Couldn't list models: ${it.message?.take(160)}" }
+                    }
+                }) { Text(if (listing) "Listing models…" else "List all models") }
+                listProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                found?.takeIf { it.isNotEmpty() }?.let { all ->
+                    if (all.size > 12) OutlinedTextField(search, { search = it }, label = { Text("Search ${all.size} models") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    val shown = all.filter { search.isBlank() || it.id.contains(search, true) || it.label.contains(search, true) }
+                    Text("${all.size} models" + (if (shown.size > 60) " — showing 60 of ${shown.size}, type to search" else ""),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        shown.take(60).forEach { m -> FilterChip(selected = model == m.id, onClick = { model = m.id }, label = { Text(m.id) }) }
+                    }
+                }
+                com.arin.llm.CustomApi.presetFor(com.arin.llm.CustomApi.normalize(url, format))?.models?.takeIf { it.isNotEmpty() }?.let { list ->
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        list.forEach { (label, id) -> FilterChip(selected = model == id, onClick = { model = id }, label = { Text(label) }) }
+                    }
+                }
+                com.arin.llm.CustomApi.presetFor(com.arin.llm.CustomApi.normalize(url, format))?.let {
+                    Text("Get a key at ${it.keyPage}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text("Request format", style = MaterialTheme.typography.labelLarge)
                 androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     com.arin.llm.ApiFormat.entries.forEach { f ->
@@ -680,7 +883,7 @@ private fun ApiForm(vm: ChatViewModel, old: com.arin.data.SavedApi?, onClose: ()
         },
         confirmButton = {
             TextButton(onClick = {
-                problem = vm.saveApi(old, name, url, key, model, format)
+                problem = vm.saveApi(old, name, url, if (keyless) "" else key, model, format)
                 if (problem == null) onClose()
             }) { Text("Save and use") }
         },
@@ -696,7 +899,7 @@ private fun ApiForm(vm: ChatViewModel, old: com.arin.data.SavedApi?, onClose: ()
     }
 }
 
-/** Reply style, plus two notes Sanjoyingti reads before every answer. */
+/** Reply style, plus two notes Arin reads before every answer. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun CustomInstructionsSettings(vm: ChatViewModel) {
@@ -720,7 +923,7 @@ private fun CustomInstructionsSettings(vm: ChatViewModel) {
     OutlinedTextField(
         value = how,
         onValueChange = { how = it.take(1500) },
-        label = { Text("How Sanjoyingti should answer") },
+        label = { Text("How Arin should answer") },
         placeholder = { Text("Simple words, short answers, always give steps…") },
         minLines = 2,
         maxLines = 6,
@@ -732,129 +935,100 @@ private fun CustomInstructionsSettings(vm: ChatViewModel) {
     ) { Text("Save") }
 }
 
-/** Your own service: base URL (typed or a preset), request format, key and model id. */
+/** Offline models: download an uncensored GGUF model and run it on the phone with llama.cpp (in Linux). */
+@Composable
+private fun OfflineModelSettings(vm: ChatViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val linux = com.arin.terminal.Linux.installed(context)
+    var repo by remember { mutableStateOf("") }
+    Text(
+        "These models run entirely on this phone (no internet, no API key, no cost) using llama.cpp inside Arin's Linux. " +
+            "They are abliterated: their refusal behaviour was removed. Phone models are smaller than cloud ones, so answers are " +
+            "slower and less capable than DeepSeek or Claude. First reply after loading takes a little longer.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (!linux) {
+        Text("Install Linux first (the Linux section below), then come back here.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    if (vm.offlineStatus.isNotBlank()) {
+        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (vm.offlineBusy) androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                if (vm.offlineBusy) Spacer(Modifier.width(10.dp))
+                Text(vm.offlineStatus, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    val have = vm.offlineDownloaded()
+    if (have.isNotEmpty()) {
+        Text("On this phone", style = MaterialTheme.typography.titleSmall)
+        have.forEach { f ->
+            val api = vm.savedApis.firstOrNull { it.id == "local:${f.name}" }
+            val inUse = api != null && vm.currentSavedApi()?.slotId == api.slotId
+            Surface(
+                color = if (inUse) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.nameWithoutExtension + if (inUse) "  · in use" else "", style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                        Text("%.2f GB".format(f.length() / 1073741824.0), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(enabled = !vm.offlineBusy, onClick = {
+                        if (api != null) vm.useSavedApi(api) else vm.useOfflineFile(f)
+                    }) { Text("Use") }
+                    TextButton(enabled = !vm.offlineBusy, onClick = { vm.deleteOfflineModel(f) }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+        OutlinedButton(onClick = { vm.stopOfflineModel() }) { Text("Stop offline model (free memory)") }
+    }
+    Text("Download a model", style = MaterialTheme.typography.titleSmall)
+    com.arin.llm.LocalModel.presets.forEach { p ->
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(p.name, style = MaterialTheme.typography.bodyLarge)
+                Text("${p.size} download · needs ${p.ram}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text(p.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                androidx.compose.material3.Button(enabled = linux && !vm.offlineBusy, onClick = { vm.setUpOfflineModel(p.repo, p.name) }) {
+                    Text("Download and use")
+                }
+            }
+        }
+    }
+    OutlinedTextField(
+        value = repo, onValueChange = { repo = it.trim() },
+        label = { Text("Any Hugging Face GGUF repo or .gguf link") },
+        placeholder = { Text("e.g. bartowski/mlabonne_Qwen3-4B-abliterated-GGUF") },
+        singleLine = true, modifier = Modifier.fillMaxWidth(),
+    )
+    TextButton(enabled = linux && !vm.offlineBusy && repo.isNotBlank(), onClick = { vm.setUpOfflineModel(repo, "") }) { Text("Download and use this model") }
+}
+
+/** Custom APIs: the full list (add as many as you like), plus one-tap services that open a new API form. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun CustomApiSettings(vm: ChatViewModel) {
-    val base = vm.customBaseUrl
-    var urlText by remember(base) { mutableStateOf(base) }
-    var modelText by remember(base) { mutableStateOf(vm.customModel) }
-    var modelNote by remember(base) { mutableStateOf<String?>(null) }
-
-    // Saved APIs: as many as you like, pick one to use.
-    var apiName by remember(base) { mutableStateOf(vm.savedApis.firstOrNull { it.baseUrl == base }?.name ?: "") }
-    Text("Your APIs", style = MaterialTheme.typography.titleSmall)
-    if (vm.savedApis.isEmpty()) {
-        Text(
-            "Save each API you use (base URL + key + model), then switch between them with one tap here or from the model menu on the chat screen.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-    vm.savedApis.forEach { api ->
-        val inUse = vm.currentSavedApi() == api
-        Surface(
-            color = if (inUse) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth().clickable { vm.useSavedApi(api) },
-        ) {
-            Row(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.material3.RadioButton(selected = inUse, onClick = { vm.useSavedApi(api) })
-                Column(Modifier.weight(1f)) {
-                    Text(api.name, style = MaterialTheme.typography.bodyLarge)
-                    Text(api.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                }
-                TextButton(onClick = { vm.removeSavedApi(api) }) { Text("Remove") }
-            }
-        }
-    }
+    var preset by remember { mutableStateOf<com.arin.llm.CustomApi.Preset?>(null) }
+    MyApis(vm)
     Spacer(Modifier.height(4.dp))
-    Text("Set up an API", style = MaterialTheme.typography.titleSmall)
+    Text("Add a service", style = MaterialTheme.typography.titleSmall)
     Text(
-        "Tap a service or paste the base URL it gives you, add its key and model, then save it to Your APIs. " +
-            "Each address keeps its own key and model.",
+        "Tap a service to add it as a NEW API (it won't replace the ones above). Paste its key, pick a model, Save and use.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        com.arin.llm.CustomApi.presets.forEach { preset ->
-            FilterChip(
-                selected = base == preset.baseUrl,
-                onClick = { vm.setCustomBase(preset.baseUrl, preset.format) },
-                label = { Text(preset.name) },
-            )
+        com.arin.llm.CustomApi.presets.forEach { p ->
+            androidx.compose.material3.AssistChip(onClick = { preset = p }, label = { Text("+ " + p.name) })
         }
     }
-    OutlinedTextField(
-        value = urlText,
-        onValueChange = { urlText = it },
-        label = { Text("Base URL") },
-        placeholder = { Text("https://example.com/v1") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    TextButton(
-        enabled = urlText.isNotBlank() && com.arin.llm.CustomApi.normalize(urlText, vm.customFormat) != base,
-        onClick = { vm.setCustomBase(urlText) },
-    ) { Text("Use this URL") }
-
-    Text("Request format", style = MaterialTheme.typography.bodyLarge)
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        com.arin.llm.ApiFormat.entries.forEach { f ->
-            FilterChip(selected = vm.customFormat == f, onClick = { vm.chooseCustomFormat(f) }, label = { Text(f.label) })
-        }
-    }
-    Text(
-        "Most services use the OpenAI format. Pick the Claude format for gateways that copy the Claude API.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-
-    KeyRow(vm, Provider.Custom, title = "API key for ${com.arin.llm.CustomApi.label(base)}", resetOn = base)
-
-    OutlinedTextField(
-        value = modelText,
-        onValueChange = { modelText = it; modelNote = null },
-        label = { Text("Model id (optional)") },
-        placeholder = { Text("e.g. deepseek-v4.1-flash:free") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    // Models this service is known for: one tap fills in and saves the id.
-    com.arin.llm.CustomApi.presetFor(base)?.models?.takeIf { it.isNotEmpty() }?.let { list ->
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            list.forEach { (label, id) ->
-                FilterChip(
-                    selected = vm.customModel == id,
-                    onClick = { modelText = id; vm.saveCustomModel(id); modelNote = "Saved" },
-                    label = { Text(label) },
-                )
-            }
-        }
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { vm.saveCustomModel(modelText); modelNote = "Saved" }) { Text("Save model") }
-        modelNote?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
-    }
-    Text(
-        "Sanjoyingti loads the service's model list on its own. Type an id only if the list is missing or doesn't show the one you want.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    OutlinedTextField(
-        value = apiName,
-        onValueChange = { apiName = it.take(40) },
-        label = { Text("Name for this API") },
-        placeholder = { Text(com.arin.llm.CustomApi.label(base)) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    androidx.compose.material3.Button(onClick = { vm.saveCurrentApi(apiName); vm.chooseProvider(Provider.Custom) }) {
-        Text(if (vm.savedApis.any { it.baseUrl == base }) "Update in Your APIs" else "Save to Your APIs")
-    }
-    if (vm.provider != Provider.Custom) {
-        OutlinedButton(onClick = { vm.chooseProvider(Provider.Custom) }) { Text("Use Custom API for replies") }
-    }
+    // Any service that needs no key: just its base URL, then list all its models and pick one.
+    var keylessForm by remember { mutableStateOf(false) }
+    androidx.compose.material3.OutlinedButton(onClick = { keylessForm = true }, modifier = Modifier.padding(top = 6.dp)) { Text("＋ Add by base URL only (no API key)") }
+    preset?.let { p -> ApiForm(vm, null, onClose = { preset = null }, preset = p) }
+    if (keylessForm) ApiForm(vm, null, onClose = { keylessForm = false }, keyless = true)
 }
 
 @Composable
@@ -889,6 +1063,39 @@ private fun KeyRow(vm: ChatViewModel, p: Provider, title: String = p.label, rese
                 TextButton(onClick = { vm.saveKey(p, value); saved = value.isNotBlank(); editing = false }) { Text("Save") }
                 if (saved) TextButton(onClick = { vm.saveKey(p, ""); saved = false; editing = false }) { Text("Remove key") }
             }
+        }
+    }
+}
+
+@Composable
+private fun BugReportSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var report by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Collects every recent time Arin closed (the reason, whether it was on screen, its memory), what it was doing " +
+                "just before, all saved errors and Arin's own system log.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(enabled = !busy, onClick = {
+            busy = true; note = ""
+            scope.launch {
+                report = runCatching { com.arin.BugReport.build(context) }.getOrElse { "Couldn't make the report: ${it.message}" }
+                busy = false
+            }
+        }) { Text(if (busy) "Making the report…" else if (report == null) "Make the report" else "Make it again") }
+        report?.let { r ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(r)); note = "Copied — paste it in the chat." }) { Text("Copy") }
+                OutlinedButton(onClick = { scope.launch { note = com.arin.BugReport.save(context, r) } }) { Text("Save to Download") }
+            }
+            if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.bodySmall)
+            Text(r.take(3_000) + if (r.length > 3_000) "\n… (${r.length} characters in all — Copy or Save takes all of it)" else "",
+                style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
         }
     }
 }

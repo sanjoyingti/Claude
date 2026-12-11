@@ -256,11 +256,12 @@ private fun inline(text: String): AnnotatedString {
                         withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline)))) { append(url) }
                         i += end
                     }
-                    (rest.startsWith("*") || rest.startsWith("_")) && rest.length > 2 && !rest[1].isWhitespace() &&
-                        rest.indexOf(rest[0], 1) > 1 -> {
-                        val end = rest.indexOf(rest[0], 1)
-                        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(rest.substring(1, end)) }
-                        i += end + 1
+                    // Italic only for real emphasis: never inside words (app_name_1), names, tags or attributes
+                    // (<item id="_1">), so no character of the text is ever dropped.
+                    (text[i] == '*' || text[i] == '_') && emphasisEnd(text, i) > 0 -> {
+                        val end = emphasisEnd(text, i)
+                        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(text.substring(i + 1, end)) }
+                        i = end + 1
                     }
                     rest.startsWith("[") && rest.indexOf("](") > 0 && rest.indexOf(')', rest.indexOf("](")) > 0 -> {
                         val mid = rest.indexOf("](")
@@ -284,4 +285,30 @@ private fun inline(text: String): AnnotatedString {
             }
         }
     }
+}
+
+/**
+ * Where the italic span opened by the '*' or '_' at [start] closes, or -1 when it isn't emphasis (then the character is
+ * shown as it is). Follows Markdown's rules: the opening mark is followed by a non-space and the closing one preceded by
+ * one; '_' only counts at word edges (not in snake_case or "_1"); the span stays on one line and never crosses '<', '>'
+ * or '=' (tags and attributes are text, not emphasis).
+ */
+internal fun emphasisEnd(text: String, start: Int): Int {
+    val ch = text[start]
+    val next = text.getOrNull(start + 1) ?: return -1
+    if (next.isWhitespace() || next == ch) return -1
+    val prev = text.getOrNull(start - 1)
+    if (ch == '_' && prev != null && (prev.isLetterOrDigit() || prev == '_')) return -1
+    var j = start + 1
+    while (j < text.length) {
+        val c = text[j]
+        if (c == '\n' || c == '<' || c == '>' || c == '=' || c == '`') return -1
+        if (c == ch && j > start + 1 && !text[j - 1].isWhitespace()) {
+            val after = text.getOrNull(j + 1)
+            val okAfter = if (ch == '_') after == null || !(after.isLetterOrDigit() || after == '_') else after != ch
+            if (okAfter) return j
+        }
+        j++
+    }
+    return -1
 }

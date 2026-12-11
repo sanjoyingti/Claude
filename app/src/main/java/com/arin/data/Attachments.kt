@@ -64,7 +64,7 @@ object Attachments {
     private fun textBudget(provider: Provider): Int = when (provider) {
         Provider.Free -> 40_000
         Provider.Custom -> 150_000
-        Provider.Claude, Provider.Gemini, Provider.ChatGPT -> 400_000
+        Provider.Claude, Provider.Gemini, Provider.ChatGPT, Provider.ClaudeCode -> 400_000
     }
 
     private val textExtensions = setOf(
@@ -85,30 +85,36 @@ object Attachments {
     // ---------------------------------------------------------------- reading
 
     /**
-     * Reads [uri]. With [forTerminal], the original file is also copied to Download/Sanjoyingti so tools in
+     * Reads [uri]. With [forTerminal], the original file is also copied to Download/Arin so tools in
      * Termux (REA, scripts) can open it.
      */
-    suspend fun read(context: Context, uri: Uri, forTerminal: Boolean = false): Attachment = withContext(Dispatchers.IO) {
+    suspend fun read(context: Context, uri: Uri, forTerminal: Boolean = false, linuxSub: String = ""): Attachment = withContext(Dispatchers.IO) {
         val name = displayName(context, uri)
         val shared = when {
             !forTerminal -> null
             // Built-in Linux: copy straight into its home folder.
             com.arin.terminal.Linux.installed(context) ->
-                context.contentResolver.openInputStream(uri)?.use { com.arin.terminal.Linux.importFile(context, it, name) }
+                context.contentResolver.openInputStream(uri)?.use { com.arin.terminal.Linux.importFile(context, it, name, linuxSub) }
             else -> saveForTerminal(context, uri, name)
         }
         val a = readOnly(context, uri, name)
-        if (shared != null) a.copy(sharedPath = shared) else a
+        // The original itself, kept privately, so a Web AI site can be given the real file (web-ask attach).
+        val original = runCatching {
+            if (displaySize(context, uri) > 50L * 1024 * 1024) null
+            else newFile(context, "orig").also { f -> context.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { i.copyTo(it, 64 * 1024) } } }
+                .takeIf { it.length() > 0 }?.absolutePath
+        }.getOrNull()
+        a.copy(sharedPath = shared ?: a.sharedPath, original = original ?: "")
     }
 
-    /** Copies the original to Download/Sanjoyingti and returns its path, or null if that isn't possible. */
+    /** Copies the original to Download/Arin and returns its path, or null if that isn't possible. */
     private fun saveForTerminal(context: Context, uri: Uri, name: String): String? = runCatching {
         if (Build.VERSION.SDK_INT < 29) return null
         val resolver = context.contentResolver
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
             put(android.provider.MediaStore.Downloads.MIME_TYPE, resolver.getType(uri) ?: "application/octet-stream")
-            put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/Sanjoyingti")
+            put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/Arin")
             put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
         }
         val dest = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
@@ -120,7 +126,7 @@ object Attachments {
         resolver.update(dest, values, null, null)
         val finalName = resolver.query(dest, arrayOf(android.provider.MediaStore.Downloads.DISPLAY_NAME), null, null, null)
             ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: name
-        "/storage/emulated/0/Download/Sanjoyingti/$finalName"
+        "/storage/emulated/0/Download/Arin/$finalName"
     }.getOrNull()
 
     private fun readOnly(context: Context, uri: Uri, name: String): Attachment {
@@ -131,6 +137,7 @@ object Attachments {
             mime.startsWith("image/") && mime != "image/svg+xml" || ext in imageExtensions -> readImage(context, uri, name)
             mime == "application/pdf" || ext == "pdf" -> readPdf(context, uri, name)
             ext in setOf("docx", "xlsx", "pptx", "odt", "ods", "odp", "epub") -> readZipDocument(context, uri, name, ext, mime, size)
+            ext == "apk" || mime == "application/vnd.android.package-archive" -> readZipDocument(context, uri, name, "apk", mime, size)
             ext == "zip" || mime == "application/zip" -> readZipDocument(context, uri, name, "zip", mime, size)
             ext == "rtf" || mime == "application/rtf" || mime == "text/rtf" -> readRtf(context, uri, name, mime, size)
             mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" || ext in textExtensions ->
@@ -154,7 +161,7 @@ object Attachments {
         } ?: false
     }.getOrDefault(false)
 
-    /** A file Sanjoyingti can't read inside: kept by name, type and size only (not copied). */
+    /** A file Arin can't read inside: kept by name, type and size only (not copied). */
     private fun otherFile(name: String, mime: String, size: Long) =
         Attachment(name = name, kind = Attachment.FILE, mime = mime, size = size)
 
@@ -305,6 +312,7 @@ object Attachments {
                         "pptx" -> OfficeText.pptx(z, w)
                         "odt", "ods", "odp" -> OfficeText.openDocument(z, w)
                         "epub" -> OfficeText.epub(z, w)
+                        "apk" -> ApkText.write(z, w, MAX_ZIP_ENTRY_BYTES)
                         else -> OfficeText.archive(z, w, MAX_ZIP_ENTRY_BYTES)
                     }
                 }
@@ -327,6 +335,7 @@ object Attachments {
         items.forEach {
             if (it.path.isNotEmpty()) File(it.path).delete()
             if (it.textPath.isNotEmpty()) File(it.textPath).delete()
+            if (it.original.isNotEmpty()) File(it.original).delete()
         }
     }
 
@@ -376,7 +385,24 @@ object Attachments {
             val budgets = shareBudget(textFiles.map { it.second }, textBudget(provider))
 
             val turns = messages.mapIndexed { i, m ->
-                if (!m.fromUser) return@mapIndexed Turn(false, m.text)
+                if (!m.fromUser) {
+                    val steps = m.commands.filter { it.kind != "steer" }
+                    if (steps.isEmpty()) return@mapIndexed Turn(false, m.text)
+                    // What this reply already did (installs, files, commands), so a later "continue" doesn't redo it.
+                    val log = buildString {
+                        append("[Steps this reply already completed — they took effect and stay done:\n")
+                        var budget = 6_000
+                        steps.takeLast(40).forEach { c ->
+                            if (budget <= 0) return@forEach
+                            val status = when { !c.ran -> "not allowed"; c.exitCode == 0 -> "ok"; c.exitCode == null -> "done"; else -> "FAILED (exit ${c.exitCode})" }
+                            val line = "- ${c.command.lineSequence().first().take(200)} → $status" +
+                                (c.output.trim().takeIf { it.isNotEmpty() }?.let { o -> ": " + o.takeLast(160).replace('\n', ' ') } ?: "")
+                            append(line).append('\n'); budget -= line.length
+                        }
+                        append("]\n\n")
+                    }
+                    return@mapIndexed Turn(false, log + m.text)
+                }
                 val sendMedia = i in mediaIndices
                 val asText = m.attachments.filter { a -> a.hasText && !(sendMedia && sendsNatively(provider, a)) }
                 val media = m.attachments.filter { sendsNatively(provider, it) }
@@ -384,7 +410,7 @@ object Attachments {
                     m.attachments.filter { it.sharedPath.isNotEmpty() }.forEach { a ->
                         add(
                             if (a.sharedPath.startsWith("/root/")) "[\"${a.name}\" is also at ${a.sharedPath} in Linux, for terminal tools.]"
-                            else "[\"${a.name}\" is also saved at ${a.sharedPath} (in Termux: ~/storage/downloads/Sanjoyingti/${a.sharedPath.substringAfterLast('/')}) for terminal tools.]",
+                            else "[\"${a.name}\" is also saved at ${a.sharedPath} (in Termux: ~/storage/downloads/Arin/${a.sharedPath.substringAfterLast('/')}) for terminal tools.]",
                         )
                     }
                     m.attachments.forEach { a ->
@@ -426,7 +452,7 @@ object Attachments {
             (if (a.mime.isNotBlank()) ", ${a.mime}" else "") +
             (if (a.size > 0) ", ${readableSize(a.size)}" else "") +
             (if (a.sharedPath.isNotEmpty()) ". You can't read it directly, but terminal tools can open it at ${a.sharedPath}.]"
-            else ". Sanjoyingti can't read inside this kind of file, so only its name, type and size are known.]")
+            else ". Arin can't read inside this kind of file, so only its name, type and size are known.]")
 
     /** Gives each file an equal share of [total]; files smaller than their share pass the rest on. */
     private fun shareBudget(files: List<Attachment>, total: Int): Map<Attachment, Int> {
@@ -448,12 +474,15 @@ object Attachments {
         media.forEach { a ->
             val f = File(a.path)
             if (!f.exists()) return@forEach
-            when (a.kind) {
-                Attachment.IMAGE -> images += Image(a.mime.ifEmpty { "image/jpeg" }, base64(f.readBytes()))
-                Attachment.PDF ->
-                    if (provider == Provider.Gemini) images += pdfPagesAsImages(f)
-                    else pdfs += Pdf(a.name, base64(f.readBytes()))
-            }
+            // One oversized file must not crash the whole send: skip it on low memory instead (base64 needs ~2.3× the file in RAM).
+            try {
+                when (a.kind) {
+                    Attachment.IMAGE -> images += Image(a.mime.ifEmpty { "image/jpeg" }, base64(f.readBytes()))
+                    Attachment.PDF ->
+                        if (provider == Provider.Gemini) images += pdfPagesAsImages(f)
+                        else pdfs += Pdf(a.name, base64(f.readBytes()))
+                }
+            } catch (o: OutOfMemoryError) { /* skip this attachment; the rest of the message still sends */ }
         }
         return images to pdfs
     }

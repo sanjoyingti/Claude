@@ -22,14 +22,23 @@ import java.util.Base64
 import java.util.zip.ZipInputStream
 
 /** The bits of the GitHub REST API that Build Mode needs. */
-class GitHubClient(private val token: String) {
+class GitHubClient(
+    private val token: String,
+    /** Tags every request with this build's id, so Stop can cancel exactly this build's requests in flight. */
+    private val tag: String? = null,
+    /** True once this build was stopped: no new request is sent. */
+    private val stopped: () -> Boolean = { false },
+) {
     private val api = "https://api.github.com"
     private val jsonType = "application/json".toMediaType()
 
-    private fun request(url: String) = Request.Builder().url(url)
+    private fun request(url: String): Request.Builder {
+        if (stopped()) throw kotlinx.coroutines.CancellationException("Stopped by you")
+        return Request.Builder().url(url).apply { if (tag != null) tag(String::class.java, tag) }
         .header("Authorization", "Bearer $token")
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
+    }
 
     /** Retries a request through brief network drops (2 s, 5 s, 10 s, 20 s). */
     private suspend fun <T> retrying(block: suspend () -> T): T {
@@ -38,10 +47,7 @@ class GitHubClient(private val token: String) {
             try {
                 return block()
             } catch (e: java.io.IOException) {
-                kotlinx.coroutines.delay(w)
-            } catch (e: ProviderException) {
-                // GitHub's own hiccups (500, 502, 503, 504) usually pass in a few seconds.
-                if (e.code !in 500..504) throw e
+                if (stopped()) throw kotlinx.coroutines.CancellationException("Stopped by you")  // cancelled by Stop: no retry
                 kotlinx.coroutines.delay(w)
             }
         }
@@ -80,6 +86,51 @@ class GitHubClient(private val token: String) {
 
     suspend fun login(): String = call("GET", "/user").str("login") ?: throw ProviderException(401, "GitHub: bad token")
 
+    // ARIN-PROTECTED: github-auth-check — before a build Arin finds out exactly what is wrong with GitHub access, once,
+    // and says it in plain words: no/invalid/expired token, a token without write (repo/workflow) permission, a wrong
+    // owner or repository name, a private repository the token can't see, or a missing branch. A bad credential is
+    // never retried, and the token itself is never shown or logged.
+    suspend fun diagnose(owner: String? = null, repo: String? = null, branch: String? = null): String = withContext(Dispatchers.IO) {
+        if (token.isBlank()) throw ProviderException(401, "GitHub: not signed in. Sign in with GitHub in Settings.")
+        fun get(path: String) = runCatching {
+            Http.client.newCall(request("$api$path").get().build()).execute().use { r -> Triple(r.code, r.header("X-OAuth-Scopes"), r.body?.string().orEmpty()) }
+        }.getOrElse { throw ProviderException(0, "GitHub couldn't be reached (${it.javaClass.simpleName}) — check the internet connection.") }
+        val (code, scopes, body) = get("/user")
+        when (code) {
+            401 -> throw ProviderException(401, "GitHub: the saved token is invalid or has expired (or was revoked). Sign out of GitHub in Settings and sign in again.")
+            403 -> throw ProviderException(403, "GitHub refused the token (rate limit or blocked token). Wait a few minutes or sign in again.")
+        }
+        if (code !in 200..299) throw ProviderException(code, "GitHub answered HTTP $code when checking the token.")
+        val login = runCatching { Http.json.parseToJsonElement(body).str("login") }.getOrNull() ?: throw ProviderException(401, "GitHub: bad token")
+        // Classic tokens list their scopes; fine-grained tokens and app tokens send none (their permissions are checked on the repo below).
+        val sc = scopes?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+        if (sc != null && sc.isNotEmpty()) {
+            val missing = listOf("repo", "workflow").filter { need -> need !in sc && !(need == "repo" && "public_repo" in sc) }
+            if (missing.isNotEmpty()) throw ProviderException(403, "GitHub: the token (user $login) can't write code or workflows — it is missing the " +
+                missing.joinToString(" and ") + " permission. Sign in again with \"Sign in with GitHub\" (it asks for the right permissions).")
+        }
+        if (owner.isNullOrBlank() || repo.isNullOrBlank()) return@withContext login
+        val (rc, _, rb) = get("/repos/$owner/$repo")
+        if (rc == 404) {
+            val (oc, _, _) = get("/users/$owner")
+            throw ProviderException(404, when {
+                oc == 404 -> "GitHub: there is no account or organisation called \"$owner\" — the repository owner in the project is wrong."
+                !owner.equals(login, true) -> "GitHub: repository $owner/$repo not found. Either the name is wrong, or it is private and your account ($login) has no access to it."
+                else -> "GitHub: repository $owner/$repo not found in your account — it was deleted or renamed, or the name is wrong."
+            })
+        }
+        if (rc == 403) throw ProviderException(403, "GitHub: your account ($login) isn't allowed to open $owner/$repo (organisation rules or token permissions).")
+        if (rc !in 200..299) throw ProviderException(rc, "GitHub answered HTTP $rc for $owner/$repo.")
+        val perm = runCatching { Http.json.parseToJsonElement(rb).obj("permissions") }.getOrNull()
+        val push = (perm?.get("push") as? JsonPrimitive)?.contentOrNull
+        if (push == "false") throw ProviderException(403, "GitHub: your account ($login) can read $owner/$repo but not write to it. Ask the owner for write access, or build it in your own account.")
+        if (!branch.isNullOrBlank()) {
+            val (bc, _, _) = get("/repos/$owner/$repo/branches/$branch")
+            if (bc == 404) throw ProviderException(404, "GitHub: branch \"$branch\" doesn't exist in $owner/$repo.")
+        }
+        login
+    }
+
     data class Repo(val owner: String, val name: String, val branch: String, val url: String)
 
     suspend fun createRepo(name: String, description: String): Repo {
@@ -96,7 +147,7 @@ class GitHubClient(private val token: String) {
                     e.code == 422 && (msg.contains("already exists", true) || msg.contains("name", true)) -> continue
                     e.code == 403 || e.code == 404 -> throw ProviderException(
                         e.code,
-                        "GitHub didn't let Sanjoyingti create a repository ($msg). Sign out of GitHub in Settings and sign in again " +
+                        "GitHub didn't let Arin create a repository ($msg). Sign out of GitHub in Settings and sign in again " +
                             "with \"Sign in with GitHub\" (it asks for the right permissions). A fine-grained token can't create repos; " +
                             "a classic token needs the repo and workflow scopes.",
                     )
@@ -122,6 +173,22 @@ class GitHubClient(private val token: String) {
             branch = r.str("default_branch") ?: "main",
             url = r.str("html_url") ?: "https://github.com",
         )
+    }
+
+    /**
+     * ARIN-PROTECTED: safe rollback — puts the files back exactly as they were at [toSha] by adding a NEW commit on top
+     * (nothing is deleted from history, so the rollback itself can be undone). Returns the new commit's SHA.
+     */
+    suspend fun restore(repo: Repo, toSha: String, message: String): String {
+        val base = "/repos/${repo.owner}/${repo.name}"
+        val head = call("GET", "$base/git/ref/heads/${repo.branch}").obj("object")!!.str("sha")!!
+        val tree = call("GET", "$base/git/commits/$toSha").obj("tree")!!.str("sha")!!
+        val commit = call("POST", "$base/git/commits", buildJsonObject {
+            put("message", JsonPrimitive(message)); put("tree", JsonPrimitive(tree))
+            put("parents", JsonArray(listOf(JsonPrimitive(head))))
+        }).str("sha")!!
+        call("PATCH", "$base/git/refs/heads/${repo.branch}", buildJsonObject { put("sha", JsonPrimitive(commit)) })
+        return commit
     }
 
     /**
@@ -173,18 +240,11 @@ class GitHubClient(private val token: String) {
             onProgress(++done, totalFiles, bytesDone, totalBytes)
             path to sha
         }
-        var allEntries = entries + diskEntries
-        // Deleting a file GitHub doesn't have makes it refuse the whole commit ("GitRPC::BadObjectState"):
-        // only delete files that are really there.
-        if (allEntries.any { it.second == null }) {
-            val existing = existingPaths(base, baseTree)
-            allEntries = allEntries.filter { (path, sha) -> sha != null || (existing != null && path in existing) }
-        }
-        if (allEntries.isEmpty()) return headSha
-        suspend fun makeTree(list: List<Pair<String, String?>>) = call("POST", "$base/git/trees", buildJsonObject {
+        val allEntries = entries + diskEntries
+        val tree = call("POST", "$base/git/trees", buildJsonObject {
             if (baseTree != null) put("base_tree", baseTree)
             putJsonArray("tree") {
-                list.forEach { (path, sha) ->
+                allEntries.forEach { (path, sha) ->
                     addJsonObject {
                         put("path", path)
                         put("mode", if (path == "gradlew" || path.endsWith("/gradlew") || path.endsWith(".sh")) "100755" else "100644")
@@ -194,15 +254,6 @@ class GitHubClient(private val token: String) {
                 }
             }
         }).str("sha")!!
-        val tree = try {
-            makeTree(allEntries)
-        } catch (e: ProviderException) {
-            // Still refused: commit the new and changed files, and leave the deletions out.
-            if (!e.message.orEmpty().contains("BadObjectState") || allEntries.none { it.second == null }) throw e
-            val kept = allEntries.filter { it.second != null }
-            if (kept.isEmpty()) return headSha
-            makeTree(kept)
-        }
         val commit = call("POST", "$base/git/commits", buildJsonObject {
             put("message", message)
             put("tree", tree)
@@ -210,15 +261,6 @@ class GitHubClient(private val token: String) {
         }).str("sha")!!
         call("PATCH", "$base/git/refs/heads/${repo.branch}", buildJsonObject { put("sha", commit) })
         return commit
-    }
-
-    /** Every file path in the tree [treeSha], or null when GitHub can't list it (too big). */
-    private suspend fun existingPaths(base: String, treeSha: String?): Set<String>? {
-        if (treeSha == null) return emptySet()
-        val t = runCatching { call("GET", "$base/git/trees/$treeSha?recursive=1") }.getOrNull() ?: return null
-        if ((t as? JsonObject)?.get("truncated")?.let { (it as? JsonPrimitive)?.contentOrNull } == "true") return null
-        return ((t as? JsonObject)?.get("tree") as? JsonArray).orEmpty()
-            .mapNotNull { e -> (e as? JsonObject)?.takeIf { it.str("type") == "blob" }?.str("path") }.toSet()
     }
 
     /** Creates a blob by streaming the file as base64 inside the JSON body (no big strings in memory). */
@@ -305,7 +347,36 @@ class GitHubClient(private val token: String) {
             }
         }.getOrNull()
         if (!fromLogs.isNullOrBlank()) return fromLogs
-        val notes = runCatching {
+        // The run's log archive isn't ready for a while after the run ends (GitHub answers 404 meanwhile): each failed
+        // job's own log, waiting for it, then the failed steps by name (owner's request, 2026-12-10).
+        val jobList = runCatching {
+            ((call("GET", "/repos/${repo.owner}/${repo.name}/actions/runs/$runId/jobs") as? JsonObject)?.get("jobs") as? JsonArray).orEmpty()
+                .mapNotNull { it as? JsonObject }
+        }.getOrDefault(emptyList())
+        val failedJobs = jobList.filter { (it["conclusion"] as? JsonPrimitive)?.contentOrNull in setOf("failure", "timed_out", "cancelled", "startup_failure") }
+            .ifEmpty { jobList }
+        for (wait in listOf(0L, 8_000L, 15_000L, 30_000L)) {
+            if (wait > 0) kotlinx.coroutines.delay(wait)
+            val fromJobs = failedJobs.mapNotNull { j ->
+                val id = (j["id"] as? JsonPrimitive)?.longOrNull ?: return@mapNotNull null
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val req = request("$api/repos/${repo.owner}/${repo.name}/actions/jobs/$id/logs").get().build()
+                        Http.client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) null else resp.body?.string()?.lines()?.let { extractErrors(it) }
+                        }
+                    }
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+            }.joinToString("\n")
+            if (fromJobs.isNotBlank()) return fromJobs.take(14000)
+        }
+        val failedSteps = failedJobs.flatMap { j ->
+            val job = (j["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            ((j["steps"] as? JsonArray).orEmpty()).mapNotNull { it as? JsonObject }
+                .filter { (it["conclusion"] as? JsonPrimitive)?.contentOrNull == "failure" }
+                .map { "Failed step: $job → " + (it["name"] as? JsonPrimitive)?.contentOrNull.orEmpty() }
+        }
+        val notes = failedSteps + runCatching {
             val jobs = (call("GET", "/repos/${repo.owner}/${repo.name}/actions/runs/$runId/jobs") as? JsonObject)?.get("jobs") as? JsonArray
             jobs.orEmpty().flatMap { j ->
                 val id = ((j as? JsonObject)?.get("id") as? JsonPrimitive)?.longOrNull ?: return@flatMap emptyList()
@@ -313,7 +384,7 @@ class GitHubClient(private val token: String) {
                 ann.orEmpty().mapNotNull { ((it as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull }
             }.filter { !it.contains("Node.js") && !it.contains("deprecated") && !it.contains("ubuntu-latest") }
         }.getOrNull().orEmpty()
-        return notes.joinToString("\n").ifBlank { "The build failed, but its error details couldn't be read." }.take(6000)
+        return notes.joinToString("\n").ifBlank { "The build failed, but its error details couldn't be read." }.take(14000)
     }
 
     /** The APK attached to the release tagged [tag] (e.g. "arin-12"), or null. */
@@ -326,7 +397,7 @@ class GitHubClient(private val token: String) {
 
     /**
      * Text files of [repo] at its branch (sources, Gradle files, resources), for editing an existing project
-     * such as Sanjoyingti itself. Skips build output, binaries and files over [maxBytes].
+     * such as Arin itself. Skips build output, binaries and files over [maxBytes].
      */
     suspend fun readTextFiles(repo: Repo, maxBytes: Long = 200_000): Map<String, String> {
         val tree = call("GET", "/repos/${repo.owner}/${repo.name}/git/trees/${repo.branch}?recursive=1")
@@ -355,6 +426,15 @@ class GitHubClient(private val token: String) {
         return out.toSortedMap()
     }
 
+    /** Every file path in the repo's branch (one call, nothing downloaded). Added 2026-12-11 for the build-files self-repair. */
+    suspend fun listPaths(repo: Repo): Set<String> {
+        val tree = call("GET", "/repos/${repo.owner}/${repo.name}/git/trees/${repo.branch}?recursive=1")
+        return ((tree as? JsonObject)?.get("tree") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            .filter { (it["type"] as? JsonPrimitive)?.contentOrNull == "blob" }
+            .mapNotNull { (it["path"] as? JsonPrimitive)?.contentOrNull }
+            .toSet()
+    }
+
     /** The page where the person can open a codespace on this repo (no API needed). */
     fun codespaceLink(repo: Repo): String = "https://codespaces.new/${repo.owner}/${repo.name}"
 
@@ -367,6 +447,26 @@ class GitHubClient(private val token: String) {
         val r = call("POST", "/repos/${repo.owner}/${repo.name}/codespaces", body)
         ((r as? JsonObject)?.get("web_url") as? JsonPrimitive)?.contentOrNull
             ?: ((r as? JsonObject)?.get("html_url") as? JsonPrimitive)?.contentOrNull
+    }.getOrNull()
+
+    /** A text file attached to the release [tag] (e.g. the app-test report), or null. Works for private repos too. */
+    suspend fun releaseText(repo: Repo, tag: String, name: String): String? = runCatching {
+        val rel = call("GET", "/repos/${repo.owner}/${repo.name}/releases/tags/$tag") as? JsonObject ?: return@runCatching null
+        val asset = (rel["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            .firstOrNull { (it["name"] as? JsonPrimitive)?.contentOrNull == name } ?: return@runCatching null
+        val id = (asset["id"] as? JsonPrimitive)?.contentOrNull ?: return@runCatching null
+        withContext(Dispatchers.IO) {
+            val req = request("$api/repos/${repo.owner}/${repo.name}/releases/assets/$id").header("Accept", "application/octet-stream").get().build()
+            Http.client.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+        }
+    }.getOrNull()
+
+    /** The public link of a file attached to the release [tag], or null. */
+    suspend fun releaseAssetLink(repo: Repo, tag: String, name: String): String? = runCatching {
+        val rel = call("GET", "/repos/${repo.owner}/${repo.name}/releases/tags/$tag") as? JsonObject ?: return@runCatching null
+        (rel["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            .firstOrNull { (it["name"] as? JsonPrimitive)?.contentOrNull == name }
+            ?.let { (it["browser_download_url"] as? JsonPrimitive)?.contentOrNull }
     }.getOrNull()
 
     suspend fun latestApkUrl(repo: Repo): String? {
@@ -385,16 +485,25 @@ class GitHubClient(private val token: String) {
             val picked = LinkedHashSet<String>()
             lines.forEachIndexed { i, l ->
                 val t = l.trim()
+                // Kotlin/Java compile errors, resource errors, and the Gradle failure block — all of them.
                 if (t.startsWith("e: ") || t.contains("error:", ignoreCase = true) ||
                     t.startsWith("ERROR:") || t.contains("Unresolved reference") ||
-                    t.contains("AAPT: error")
+                    t.contains("AAPT: error") || (t.contains("> Task") && t.endsWith("FAILED")) ||
+                    t.startsWith("FAILURE:") || t.startsWith("Caused by:") ||
+                    t.contains("Execution failed for task") || t.startsWith("* Where") ||
+                    t.contains("Compilation error") || t.contains("Could not resolve") ||
+                    t.contains("None of the following") || t.contains("overload resolution ambiguity", ignoreCase = true)
                 ) picked += t
+                // Keep the whole "What went wrong" explanation Gradle prints.
                 if (t.startsWith("* What went wrong")) {
-                    lines.drop(i + 1).take(8).forEach { picked += it.trim() }
+                    picked += t
+                    lines.drop(i + 1).takeWhile { !it.trim().startsWith("* Try") && !it.trim().startsWith("* Get more help") }
+                        .take(25).forEach { picked += it.trim() }
                 }
             }
             val text = picked.filter { it.isNotBlank() }.joinToString("\n")
-            return text.ifBlank { lines.takeLast(40).joinToString("\n") }.take(6000)
+            // If no recognised error lines, fall back to the tail of the log so something useful always shows.
+            return text.ifBlank { lines.takeLast(60).joinToString("\n") }.take(14000)
         }
     }
 }

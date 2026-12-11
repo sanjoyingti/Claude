@@ -19,6 +19,8 @@ data class SavedProject(
     val updated: Long = System.currentTimeMillis(),
     val project: Project? = null,
     val timeline: List<TimelineItem> = emptyList(),
+    /** True in snapshots saved while the build was running: if it's still true on the next launch, the build was killed mid-run (crash/battery). */
+    val wasRunning: Boolean = false,
 ) {
     val title: String get() = project?.appName
         ?: (timeline.firstOrNull { it is TimelineItem.User } as? TimelineItem.User)?.text?.take(50)
@@ -30,14 +32,35 @@ data class SavedProject(
 @Serializable
 private data class OldSaved(val project: Project? = null, val timeline: List<TimelineItem> = emptyList())
 
-/** The live state of one project: its steps, its app and whether a build of it is running now. */
-class ProjectState(val id: String) {
+/**
+ * One build project's live state. Several can run at the same time (a chat build and a Build-tab build, or builds
+ * from two chats); each has its own timeline, progress and running flag.
+ */
+class BuildSession(val id: String) {
     val timeline = mutableStateListOf<TimelineItem>()
     var project by mutableStateOf<Project?>(null)
     var running by mutableStateOf(false)
-    /** Live progress of the current long step (upload/unpack): 0..1, or null when there's none. */
     var progress by mutableStateOf<Float?>(null)
     var progressText by mutableStateOf("")
+    /** The request the service should run next for this session. */
+    @Volatile internal var pending: BuildRequest? = null
+    /** The last request started here (so a written build can continue where the owner chooses). */
+    @Volatile var lastRequest: BuildRequest? = null
+
+    /** Directions the person sent while the build runs; the agent reads them at its next step. */
+    val steering = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    /** The tab that started this build ("chat:<id>"), or "" for the Build tab: its app history is kept per this tab. */
+    @Volatile var ownerTab: String = ""
+    /** Set the moment Stop is tapped: the build halts at its very next step, model output chunk or GitHub request. */
+    @Volatile var stopRequested: Boolean = false
+
+    /** Steers the running build: shown in its steps, followed at the agent's next step. */
+    fun steer(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        steering += t
+        timeline += TimelineItem.Event(BuildEvent(BuildEvent.Kind.STEP, "↪ Your direction — following it now: $t"))
+    }
 }
 
 /**
@@ -45,8 +68,37 @@ class ProjectState(val id: String) {
  * come back to any of them later and keep asking for changes (like chats).
  */
 object BuildRunner {
-    /** Called on the main thread when a build ends, so the chat can post the result and its links. */
-    var onFinished: ((BuildResult, Project?, ProjectState) -> Unit)? = null
+    /** Called on the main thread when a build ends (with its session id), so the chat can post the result and its links. */
+    var onFinished: ((BuildResult, Project?, String) -> Unit)? = null
+
+    /** Every build session in use (running ones, and the one open in the Build tab). */
+    val sessions = androidx.compose.runtime.mutableStateMapOf<String, BuildSession>()
+
+    /** The session the Build tab shows. */
+    var current by mutableStateOf(BuildSession(UUID.randomUUID().toString()).also { sessions[it.id] = it })
+        private set
+
+    fun session(id: String?): BuildSession? = id?.let { sessions[it] }
+
+    /** True if any build is running. */
+    val anyRunning: Boolean get() = sessions.values.any { it.running }
+
+    /** How many builds are running now. */
+    val runningCount: Int get() = sessions.values.count { it.running }
+
+    /** A saved project as a session (already open, or loaded from disk), without switching the Build tab to it. */
+    fun sessionFor(context: Context, id: String): BuildSession? {
+        sessions[id]?.let { return it }
+        val saved = runCatching { json.decodeFromString<SavedProject>(File(dir(context), "$id.json").readText()) }.getOrNull() ?: return null
+        return BuildSession(saved.id).also { s ->
+            s.project = saved.project
+            s.timeline.addAll(saved.timeline)
+            sessions[s.id] = s
+        }
+    }
+
+    /** A brand-new session, without switching the Build tab to it. */
+    fun createSession(): BuildSession = BuildSession(UUID.randomUUID().toString()).also { sessions[it.id] = it }
 
     /** Download link for the source as a zip: the exact commit that was built, else the branch. */
     fun sourceZipUrl(p: Project): String =
@@ -56,47 +108,17 @@ object BuildRunner {
     /** The repo page on GitHub. */
     fun repoPage(p: Project): String = "https://github.com/${p.owner}/${p.repo}" + if (p.selfUpdate) "/tree/${p.branch}" else ""
 
-    /** The project on screen (Build tab, chat). Builds of other projects keep running in [active]. */
-    var open by mutableStateOf(ProjectState(UUID.randomUUID().toString()))
-        private set
-
-    /** Every project with a build running now (several can run at once); the open one may be among them. */
-    val active = androidx.compose.runtime.mutableStateMapOf<String, ProjectState>()
-
-    val timeline get() = open.timeline
-    /** A build of the open project is running. */
-    var running: Boolean
-        get() = open.running
-        internal set(v) { open.running = v }
-    var project: Project?
-        get() = open.project
-        internal set(v) { open.project = v }
-    val projectId: String get() = open.id
-    var progress: Float?
-        get() = open.progress
-        internal set(v) { open.progress = v }
-    var progressText: String
-        get() = open.progressText
-        internal set(v) { open.progressText = v }
-
-    /** Some build (of any project) is running. */
-    val anyRunning: Boolean get() = open.running || active.values.any { it.running }
-
-    /** The live state of project [id]: the open one, or one building in the background. */
-    fun state(id: String): ProjectState? = if (open.id == id) open else active[id]
-
-    /** Requests the service should start, by project. */
-    internal val pending = java.util.concurrent.ConcurrentHashMap<String, BuildRequest>()
+    // The Build tab's session, under the names the rest of the app already uses.
+    val timeline: androidx.compose.runtime.snapshots.SnapshotStateList<TimelineItem> get() = current.timeline
+    val running: Boolean get() = current.running
+    val project: Project? get() = current.project
+    val projectId: String get() = current.id
+    /** Live progress of the current long step (upload/unpack): 0..1, or null when there's none. */
+    val progress: Float? get() = current.progress
+    val progressText: String get() = current.progressText
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var loaded = false
-
-    /** Changes the open project between builds (e.g. the answer to "make a preview first?") and saves it. */
-    fun updateProject(context: Context, p: Project) {
-        if (running) return
-        project = p
-        save(context)
-    }
 
     private fun dir(context: Context) = File(context.filesDir, "build_projects").apply { mkdirs() }
     private fun prefs(context: Context) = context.getSharedPreferences("build_mode", Context.MODE_PRIVATE)
@@ -124,35 +146,54 @@ object BuildRunner {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +
             com.arin.CrashLog.handler { runCatching { com.arin.ArinApp.instance }.getOrNull() },
     )
-    private val pendingSaves = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     /** Saves soon (batched, off the main thread) so frequent progress updates don't make the app stutter. */
-    fun save(context: Context, st: ProjectState = open) {
-        if (pendingSaves[st.id]?.isActive == true) return
+    fun save(context: Context, s: BuildSession = current) {
+        if (pendingSaves[s.id]?.isActive == true) return
         val app = context.applicationContext
-        pendingSaves[st.id] = io.launch {
+        pendingSaves[s.id] = io.launch {
             kotlinx.coroutines.delay(1_500)
-            writeNow(app, st)
+            writeNow(app, s)
         }
     }
 
+    private val pendingSaves = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
     /** Saves right away (end of a build). */
-    fun saveNow(context: Context, st: ProjectState = open) {
-        pendingSaves.remove(st.id)?.cancel()
+    fun saveNow(context: Context, s: BuildSession = current) {
+        pendingSaves[s.id]?.cancel()
         val app = context.applicationContext
-        val snapshot = SavedProject(st.id, System.currentTimeMillis(), st.project, st.timeline.toList())
+        val snapshot = SavedProject(s.id, System.currentTimeMillis(), s.project, s.timeline.toList(), wasRunning = s.running)
         io.launch { write(app, snapshot) }
     }
 
-    private suspend fun writeNow(context: Context, st: ProjectState) {
+    private suspend fun writeNow(context: Context, s: BuildSession) {
         val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-            SavedProject(st.id, System.currentTimeMillis(), st.project, st.timeline.toList())
+            SavedProject(s.id, System.currentTimeMillis(), s.project, s.timeline.toList(), wasRunning = s.running)
         }
         write(context, snapshot)
     }
 
     /** One save at a time, so two never write the same file at once. */
     private val writeLock = Any()
+
+    /**
+     * On startup: ids of builds whose last saved snapshot was still "running" — i.e. the app was killed mid-build
+     * (crash/battery). Flips each flag off so it's reported only once. The build's checkpoint stays, so it can resume.
+     */
+    fun crashedSessions(context: Context): List<String> {
+        val out = mutableListOf<String>()
+        runCatching {
+            dir(context).listFiles { f -> f.name.endsWith(".json") }?.forEach { f ->
+                val sp = runCatching { json.decodeFromString<SavedProject>(f.readText()) }.getOrNull() ?: return@forEach
+                if (sp.wasRunning) {
+                    out += sp.id
+                    synchronized(writeLock) { runCatching { f.writeText(json.encodeToString(sp.copy(wasRunning = false))) } }
+                }
+            }
+        }
+        return out
+    }
 
     private fun write(context: Context, s: SavedProject) {
         if (s.timeline.isEmpty() && s.project == null) return
@@ -169,8 +210,7 @@ object BuildRunner {
             val tmp = File(dir(context), "${s.id}.tmp")
             tmp.writeText(json.encodeToString(s))
             tmp.renameTo(f)
-            // A project building in the background doesn't become the one Sanjoyingti reopens.
-            if (s.id == open.id) prefs(context).edit().putString("current", s.id).apply()
+            if (s.id == current.id) prefs(context).edit().putString("current", s.id).apply()
         }
     }
 
@@ -181,43 +221,41 @@ object BuildRunner {
 
     /** Opens a saved project to keep working on it. */
     fun open(context: Context, id: String): Boolean {
-        if (id == open.id) return true
-        // Building in the background: show its live state.
-        val live = active[id]
-        if (live != null) {
-            leaveOpen(context)
-            open = live
-            prefs(context).edit().putString("current", id).apply()
-            return true
-        }
-        val saved = runCatching { json.decodeFromString<SavedProject>(File(dir(context), "$id.json").readText()) }.getOrNull()
-            ?: return false
-        leaveOpen(context)
-        open = ProjectState(saved.id).apply {
-            project = saved.project
-            timeline.addAll(saved.timeline)
-        }
+        val s = sessionFor(context, id) ?: return false
+        if (current.id != s.id && !current.running) { saveNow(context, current); dropIfIdle(current) }
+        current = s
         prefs(context).edit().putString("current", id).apply()
         return true
     }
 
-    /** Before showing another project: a running one keeps building in the background, an idle one is saved. */
-    private fun leaveOpen(context: Context) {
-        val st = open
-        if (st.running || pending.containsKey(st.id)) active[st.id] = st else saveNow(context, st)
+    /**
+     * ARIN-PROTECTED: build-tab-shows-running — when the Build tab opens on an empty, idle session, show a running build
+     * instead (if one is running), so a build started from a chat still shows its live progress here. Only changes which
+     * session is displayed — each build keeps its own session, timeline, working directory and tab isolation.
+     */
+    fun showRunningIfIdle(context: Context) {
+        if (current.running || current.timeline.isNotEmpty() || current.project != null) return
+        sessions.values.firstOrNull { it.running }?.let { open(context, it.id) }
+    }
+
+    /** Forgets an idle session's in-memory copy (it's saved on disk) so sessions don't pile up. */
+    private fun dropIfIdle(s: BuildSession) {
+        if (!s.running && s.pending == null && s.id != current.id) sessions.remove(s.id)
     }
 
     fun delete(context: Context, id: String) {
-        if (state(id)?.running == true) return
+        if (sessions[id]?.running == true) return
         File(dir(context), "$id.json").delete()
-        AppPreview.forget(context, id)
         if (id == projectId) newProject(context)
+        sessions.remove(id)
     }
 
     /** Starts a fresh project; the current one stays saved in Projects (and its repo stays on GitHub). */
     fun newProject(context: Context) {
-        leaveOpen(context)
-        open = ProjectState(UUID.randomUUID().toString())
+        val old = current
+        if (old.timeline.isNotEmpty() || old.project != null) saveNow(context, old)
+        current = createSession()
+        if (!old.running) sessions.remove(old.id)
         prefs(context).edit().remove("current").apply()
     }
 }

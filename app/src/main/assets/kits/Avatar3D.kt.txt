@@ -1,0 +1,209 @@
+package @@PACKAGE@@.avatar
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import io.github.sceneview.SceneView
+import io.github.sceneview.math.Position
+import io.github.sceneview.node.ModelNode
+import io.github.sceneview.rememberEngine
+import io.github.sceneview.rememberModelInstance
+import io.github.sceneview.rememberModelLoader
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.util.Locale
+import kotlin.random.Random
+
+/*
+ * Arin's 3D assistant kit (added by Arin). Shows a 3D character from a .glb file in app/src/main/assets — Arin turns
+ * FBX, OBJ and glTF models into .glb with arin-3d — and brings it to life:
+ *
+ *   val avatar = remember { AvatarController() }
+ *   Avatar3D("models/assistant.glb", avatar, Modifier.fillMaxSize())
+ *   val voice = rememberAvatarVoice(avatar)
+ *   voice.speak("Hello! How can I help?")      // her mouth moves while she talks
+ *   avatar.play("Wave")                          // any animation in the model (avatar.animations lists them)
+ *   avatar.expression("smile", 1f)               // face shapes: smile, sad, surprise, wink, or any shape's own name
+ *
+ * One finger turns her around, two fingers zoom. She blinks by herself and plays her idle animation.
+ */
+
+/** Controls the 3D character shown by [Avatar3D]: animations, face shapes and the mouth. */
+class AvatarController {
+    internal var node: ModelNode? = null
+
+    /** How open the mouth is, 0–1 ([AvatarVoice] sets it while speaking). */
+    var mouth by mutableFloatStateOf(0f)
+
+    private val shapes = mutableStateMapOf<String, Float>()
+    internal var blink = 0f
+
+    /** The animations in the model, by name. */
+    val animations: List<String>
+        get() = node?.let { n -> (0 until n.animationCount).map { n.animator.getAnimationName(it) } } ?: emptyList()
+
+    /** The face shapes (morph targets) in the model, by name. */
+    val faceShapes: List<String>
+        get() = node?.renderableNodes?.flatMap { it.morphTargetNames }?.distinct() ?: emptyList()
+
+    /** Plays one animation by name (stops the others). */
+    fun play(name: String, loop: Boolean = true) {
+        val n = node ?: return
+        for (i in 0 until n.animationCount) n.stopAnimation(i)
+        n.playAnimation(name, loop = loop)
+    }
+
+    /** Plays one animation by its number (stops the others). */
+    fun play(index: Int, loop: Boolean = true) {
+        val n = node ?: return
+        if (index !in 0 until n.animationCount) return
+        for (i in 0 until n.animationCount) n.stopAnimation(i)
+        n.playAnimation(index, loop = loop)
+    }
+
+    /** Sets a face shape, 0–1: "smile", "sad", "surprise", "wink", "angry", or any shape's own name. */
+    fun expression(name: String, weight: Float) {
+        shapes[norm(name)] = weight.coerceIn(0f, 1f)
+    }
+
+    /** Back to a neutral face. */
+    fun neutral() = shapes.clear()
+
+    internal fun weights(names: List<String>): FloatArray = FloatArray(names.size) { i -> weightFor(norm(names[i])) }
+
+    private fun weightFor(t: String): Float {
+        var w = shapes[t] ?: 0f
+        if (t in MOUTH) w = maxOf(w, mouth)
+        if (t in BLINK) w = maxOf(w, blink)
+        for ((alias, targets) in ALIASES) if (t in targets) w = maxOf(w, shapes[alias] ?: 0f)
+        return w.coerceIn(0f, 1f)
+    }
+
+    companion object {
+        internal fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9]"), "")
+        // Common face-shape names: Apple ARKit (52 shapes), Ready Player Me / Oculus visemes, VRoid / VRM, Daz, CC.
+        private val MOUTH = setOf("jawopen", "mouthopen", "visemeaa", "vrcvaa", "aa", "a", "mouthaa", "fclmtha", "openmouth")
+        private val BLINK = setOf("eyeblinkleft", "eyeblinkright", "eyeblink", "blink", "eyesclosed", "eyeclose", "fcleyeclose",
+            "eyesblink", "blinkleft", "blinkright", "eyeblinkl", "eyeblinkr")
+        private val ALIASES = mapOf(
+            "smile" to setOf("mouthsmileleft", "mouthsmileright", "mouthsmile", "smile", "happy", "joy", "fclalljoy", "mouthsmilel", "mouthsmiler"),
+            "sad" to setOf("mouthfrownleft", "mouthfrownright", "browinnerup", "sad", "sorrow", "fclallsorrow"),
+            "surprise" to setOf("eyewideleft", "eyewideright", "browinnerup", "browouterupleft", "browouterupright", "jawopen", "surprised", "fclallsurprised"),
+            "angry" to setOf("browdownleft", "browdownright", "mouthpressleft", "mouthpressright", "angry", "fclallangry"),
+            "wink" to setOf("eyeblinkleft", "eyeblinkl", "winkleft", "wink"),
+        )
+    }
+}
+
+/**
+ * Shows the character in [assetPath] (a .glb in app/src/main/assets). [idleAnimation]: an animation to loop at rest
+ * (null: the model's own animations play).
+ */
+@Composable
+fun Avatar3D(assetPath: String, controller: AvatarController, modifier: Modifier = Modifier, idleAnimation: String? = null) {
+    val engine = rememberEngine()
+    val modelLoader = rememberModelLoader(engine)
+    val instance = rememberModelInstance(modelLoader, assetPath)
+    SceneView(modifier = modifier, engine = engine, modelLoader = modelLoader) {
+        instance?.let {
+            ModelNode(
+                modelInstance = it,
+                autoAnimate = idleAnimation == null,
+                animationName = idleAnimation,
+                scaleToUnits = 1.8f,
+                centerOrigin = Position(0f, 0f, 0f),
+                apply = { controller.node = this },
+            )
+        }
+    }
+    // Face shapes, about 30 times a second: blinking by herself, the mouth while talking, and expressions.
+    LaunchedEffect(controller) {
+        var nextBlink = System.currentTimeMillis() + 2_500L
+        while (isActive) {
+            val now = System.currentTimeMillis()
+            controller.blink = if (now >= nextBlink) {
+                if (now - nextBlink > 160) { nextBlink = now + Random.nextLong(2_500, 5_500); 0f } else 1f
+            } else 0f
+            controller.node?.renderableNodes?.forEach { r ->
+                val names = r.morphTargetNames
+                if (names.isNotEmpty()) runCatching { r.setMorphWeights(controller.weights(names), 0) }
+            }
+            delay(33)
+        }
+    }
+}
+
+/** The character's voice: Android's text-to-speech, with her mouth moving in time with each word. */
+class AvatarVoice(context: Context, private val avatar: AvatarController, private val locale: Locale = Locale.getDefault()) {
+    private val main = Handler(Looper.getMainLooper())
+    private var ready = false
+    private var talking = false
+    private var text = ""
+    private var word = ""
+    private var pos = 0
+    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
+        ready = status == TextToSpeech.SUCCESS
+        if (ready) runCatching { tts.language = locale }
+    }
+
+    private val mouthLoop = object : Runnable {
+        override fun run() {
+            if (!talking) { avatar.mouth = 0f; return }
+            val c = if (word.isNotEmpty()) word[pos % word.length].lowercaseChar() else ' '
+            pos++
+            avatar.mouth = when {
+                word.isEmpty() -> Random.nextFloat() * 0.7f + 0.1f
+                c in "aeiouy" -> 0.75f + Random.nextFloat() * 0.25f
+                c in "mbp" -> 0.05f
+                c.isLetter() -> 0.25f + Random.nextFloat() * 0.2f
+                else -> 0.1f
+            }
+            main.postDelayed(this, 75)
+        }
+    }
+
+    init {
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) { main.post { talking = true; pos = 0; main.removeCallbacks(mouthLoop); main.post(mouthLoop) } }
+            override fun onDone(utteranceId: String?) { main.post { talking = false; avatar.mouth = 0f } }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) { main.post { talking = false; avatar.mouth = 0f } }
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                main.post { word = text.substring(start.coerceIn(0, text.length), end.coerceIn(0, text.length)); pos = 0 }
+            }
+        })
+    }
+
+    /** Says [say] out loud (replacing anything still being said). */
+    fun speak(say: String) {
+        text = say
+        word = ""
+        if (ready) tts.speak(say, TextToSpeech.QUEUE_FLUSH, null, "avatar-" + System.nanoTime())
+        else main.postDelayed({ if (ready) tts.speak(say, TextToSpeech.QUEUE_FLUSH, null, "avatar-" + System.nanoTime()) }, 800)
+    }
+
+    fun stop() { tts.stop(); talking = false; avatar.mouth = 0f }
+
+    fun shutdown() { stop(); tts.shutdown() }
+}
+
+/** An [AvatarVoice] for a composable screen, shut down when the screen leaves. */
+@Composable
+fun rememberAvatarVoice(avatar: AvatarController): AvatarVoice {
+    val context = LocalContext.current
+    val voice = remember(avatar) { AvatarVoice(context, avatar) }
+    DisposableEffect(voice) { onDispose { voice.shutdown() } }
+    return voice
+}

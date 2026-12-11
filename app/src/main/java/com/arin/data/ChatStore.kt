@@ -24,8 +24,10 @@ data class Attachment(
     val textPath: String = "",
     /** Length of the full text, in characters. */
     val chars: Long = 0,
-    /** A copy in Download/Sanjoyingti that terminal tools (Termux, REA) can open; empty if none. */
+    /** A copy in Download/Arin that terminal tools (Termux, REA) can open; empty if none. */
     val sharedPath: String = "",
+    /** A private copy of the original file (up to 50 MB), so Arin can hand the file itself to a Web AI site; empty if none. */
+    val original: String = "",
 ) {
     val isMedia: Boolean get() = kind == IMAGE || kind == PDF
 
@@ -48,6 +50,8 @@ data class Message(
     val text: String,
     val thinking: String = "",
     val thoughtSeconds: Int = 0,
+    /** Which model wrote this reply (shown as "DeepSeek reasoned for 11 s"). */
+    val by: String = "",
     val attachments: List<Attachment> = emptyList(),
     /** Set when the reply failed; the text then holds the error to show. */
     val failed: Boolean = false,
@@ -59,10 +63,12 @@ data class Message(
     val media: List<MediaItem> = emptyList(),
     /** A build the model prepared but the person hasn't ordered yet: "name\u0000specification" (or "update\u0000change"). */
     val pendingBuild: String = "",
-    /** The Build project whose written code this message asks about (preview or not, then where to compile); "" for none. */
-    val compileAsk: String = "",
-    /** A failed build of this Build project: the message offers Try again / Start over. */
-    val failActions: String = "",
+    /** The reply was cut off (Arin closed or crashed, or the network dropped): it can be resumed or started over. */
+    val interrupted: Boolean = false,
+    /** Files created by the model and shown as downloadable file chips directly in the chat bubble. */
+    val deliveredFiles: List<String> = emptyList(),
+    /** A built/rebuilt APK on the phone, offered in the chat with Install and Share buttons (absolute path in Arin's Linux or cache). */
+    val apkPath: String = "",
 )
 
 @Serializable
@@ -78,7 +84,7 @@ data class MediaItem(
     val source: String = "",
 )
 
-/** A command Sanjoyingti ran in the terminal while writing a reply, with what it printed. */
+/** A command Arin ran in the terminal while writing a reply, with what it printed. */
 @Serializable
 data class CommandRun(
     val command: String,
@@ -101,6 +107,10 @@ data class Chat(
     val pinned: Boolean = false,
     /** REA (reverse engineering) turned on for this chat. */
     val reaOn: Boolean = false,
+    /** This chat's own model choice: provider, model id, and (for custom APIs) which saved API. Blank = not set yet. */
+    val provider: String = "",
+    val model: String = "",
+    val apiId: String = "",
 )
 
 /** What the chats list needs, without loading every message. */
@@ -179,14 +189,14 @@ class ChatStore(private val context: Context) {
      * The parts of saved chats that match [query], for the model to read: each matching message
      * with the message before and after it. Newest chats first; [exclude] is the current chat.
      */
-    fun recall(query: String, exclude: String?, maxChars: Int = 12_000): String {
+    fun recall(query: String, exclude: String?, maxChars: Int = 12_000, only: String? = null): String {
         val words = query.lowercase().split(Regex("""[^\p{L}\p{N}._-]+""")).filter { it.length >= 3 }.distinct()
         if (words.isEmpty()) return ""
         data class Hit(val score: Int, val text: String)
         val hits = mutableListOf<Hit>()
         val date = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.ENGLISH)
         for (s in list()) {
-            if (s.id == exclude) continue
+            if (only != null) { if (s.id != only) continue } else if (s.id == exclude) continue
             val chat = load(s.id) ?: continue
             val titleScore = words.count { s.title.contains(it, ignoreCase = true) } * 2
             val msgs = chat.messages.filterNot { it.failed }
@@ -197,7 +207,7 @@ class ChatStore(private val context: Context) {
                 .filter { it in msgs.indices }.distinct().sorted()
             val body = picked.joinToString("\n") { i ->
                 val m = msgs[i]
-                (if (m.fromUser) "Person: " else "Sanjoyingti: ") + m.text.replace(Regex("\\s+"), " ").take(700)
+                (if (m.fromUser) "Person: " else "Arin: ") + m.text.replace(Regex("\\s+"), " ").take(700)
             }
             hits += Hit(
                 titleScore + scored.sumOf { it.second },
