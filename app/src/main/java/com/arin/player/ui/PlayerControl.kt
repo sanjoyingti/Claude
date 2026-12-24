@@ -41,6 +41,8 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
 
     private var released = false
     private var repainting = false
+    private var left = false
+    private var videoTrack = -1
     @Volatile private var pictures = 0
     private var pfd: ParcelFileDescriptor? = null
     private var pendingSeek = -1L
@@ -148,23 +150,53 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         if (!player.isPlaying) player.play()
     }
 
+    /** The app is minimised: VLC gives its picture back, like in VLC's own app. The sound stops too. */
+    fun leave() {
+        stopRepaint()
+        player.pause()
+        if (left) return
+        left = true
+        if (player.videoTrack >= 0) videoTrack = player.videoTrack
+        player.setVideoTrack(-1)
+        player.detachViews()
+        pictures = 0
+    }
+
+    /** Back in the app. The picture comes back at the same moment, and the video stays paused. */
+    fun comeBack() {
+        if (!left || released) return
+        left = false
+        player.attachViews(layout, null, false, false)
+        layout.postDelayed({
+            if (!released && !left) {
+                if (videoTrack >= 0) player.setVideoTrack(videoTrack)
+                repaint()
+            }
+        }, 300)
+    }
+
     /**
-     * A paused video has no picture after coming back to the app: VLC draws again only from the next key frame. So it
-     * is started without sound at the same moment and paused as soon as the picture is there.
+     * VLC draws again only from the next key frame. So the video is started without sound at the same moment and
+     * paused as soon as the picture is there.
      */
-    fun repaint() {
-        if (released || repainting || !source.isLocal || player.isPlaying || pendingSeek >= 0) return
+    private fun repaint() {
+        if (repainting || !source.isLocal || player.isPlaying || pendingSeek >= 0) return
         if (lenMs <= 0 || posMs >= lenMs - 3000 || !player.isSeekable) return
         val at = posMs
         val began = System.currentTimeMillis()
         repainting = true
         player.setVolume(0)
         player.play()
-        layout.postDelayed({ if (!released && repainting) player.time = at }, 200)
+        layout.postDelayed({
+            if (!released && repainting) {
+                if (videoTrack >= 0 && player.videoTrack < 0) player.setVideoTrack(videoTrack)
+                player.time = at
+            }
+        }, 200)
         fun check() {
             if (released || !repainting) return
             val waited = System.currentTimeMillis() - began
-            if ((pictures > 0 && waited > 700) || waited > 2500) {
+            if ((pictures > 0 && waited > 800) || waited > 3000) {
                 player.pause()
                 repainting = false
                 layout.postDelayed({ if (!released && !muted) player.setVolume(100) }, 200)

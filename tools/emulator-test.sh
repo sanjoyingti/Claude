@@ -48,6 +48,8 @@ adb shell am start -W -n $P/com.arin.player.MainActivity -a android.intent.actio
 sleep 12; shot 3-playing
 control "Mute" && say "mute: tapped"; sleep 0.5; shot 4-muted
 
+PLAYED=$(where "0:00" > /dev/null && echo no || echo yes)
+say "starts by itself: $PLAYED"
 BEFORE=$(subs | python3 tools/count.py done)
 adb shell input keyevent KEYCODE_HOME
 sleep 3
@@ -80,6 +82,8 @@ say "lines after undo: $UNDONE"
 
 control "Play/Pause"; sleep 3; shot 10-playing-again
 
+for s in 4-muted 6-back-in-app 10-playing-again; do say "picture in $s: $(python3 tools/picture.py report/$s.png)%"; done
+
 adb logcat -d > report/logcat.txt
 grep -E "FATAL EXCEPTION|signal 11|Fatal signal|ANR in $P" -A15 report/logcat.txt | head -60 >> $R
 if grep -qE "FATAL EXCEPTION|Fatal signal|ANR in $P" report/logcat.txt; then say "RESULT: FAIL crash"
@@ -87,5 +91,7 @@ elif [ "$AFTER" != 3 ]; then say "RESULT: FAIL background generation did not fin
 elif ! grep -q "speech covered: OK" $R; then say "RESULT: FAIL speech without subtitles"
 elif [ "$MID" -ge "$LINES" ] || [ "$NOW" -le "$MID" ] || [ "$UNDONE" != "$LINES" ]; then say "RESULT: FAIL delete / make again / undo"
 elif ! grep -q "mute: tapped" $R; then say "RESULT: FAIL mute"
+elif [ "$PLAYED" != yes ]; then say "RESULT: FAIL the video didn't start"
+elif grep -qE "picture in .*: [0-9]?%" $R; then say "RESULT: FAIL black picture"
 else say "RESULT: PASS"; fi
 exit 0

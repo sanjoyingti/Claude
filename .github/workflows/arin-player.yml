@@ -50,7 +50,7 @@ jobs:
           name: apk-x86_64
       - name: Make a test video with real speech
         run: |
-          sudo apt-get install -y -qq ffmpeg > /dev/null
+          sudo apt-get install -y -qq ffmpeg python3-pil > /dev/null
           bash tools/make-test-video.sh test.mp4
           curl -sSL -o model.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
       - name: Enable KVM

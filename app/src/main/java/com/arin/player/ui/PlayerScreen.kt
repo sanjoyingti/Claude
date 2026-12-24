@@ -60,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -249,16 +250,16 @@ private fun PlayerContent(
         onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val vrNow by rememberUpdatedState(vr)
     DisposableEffect(lifecycle, engine) {
         val observer = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_STOP) {
-                control.stopRepaint()
-                player.pause()
+                if (vrNow) player.pause() else control.leave()
                 engine.watched = false
             } else if (e == Lifecycle.Event.ON_START) {
                 engine.watched = true
                 engine.resume()
-                view.postDelayed({ control.repaint() }, 400)
+                control.comeBack()
             }
         }
         lifecycle.addObserver(observer)
