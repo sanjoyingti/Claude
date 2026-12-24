@@ -54,10 +54,13 @@ object Kits {
     val found = mutableStateMapOf<String, List<Kit>>(); var busy by mutableStateOf(""); var tick by mutableIntStateOf(0)
     fun got(): JSONObject = JSONObject(Prefs.raw("kits").ifBlank { "{}" })
     private fun get(u: String) = java.net.URL(u).openConnection().apply { setRequestProperty("User-Agent", "Arin"); connectTimeout = 15000; readTimeout = 30000 }.getInputStream().use { it.readBytes() }
-    private fun raw(r: String, p: String) = get("https://raw.githubusercontent.com/$r/HEAD/" + p.split('/').joinToString("/") { Uri.encode(it) })
+    /** A repository as one ZIP: GitHub counts such downloads differently from its API, which allows only 60 questions an hour. */
+    private fun pack(r: String) = File(File(Prefs.app.cacheDir, "kits").apply { mkdirs() }, r.replace('/', '_') + ".zip")
+    private fun raw(r: String, p: String): ByteArray = java.util.zip.ZipFile(pack(r)).use { z -> z.entries().asSequence().first { it.name.substringAfter('/') == p }.let { z.getInputStream(it).readBytes() } }
     fun clean(s: String) = Regex("github\\.com/([^/\\s]+/[^/\\s#?]+)").find(s)?.groupValues?.get(1)?.removeSuffix(".git") ?: s.trim().trim('/')
     suspend fun load(repo: String): List<Kit> = withContext(Dispatchers.IO) {
-        val paths = JSONObject(get("https://api.github.com/repos/$repo/git/trees/HEAD?recursive=1").decodeToString()).optJSONArray("tree").objects().filter { it.optString("type") == "blob" }.map { it.optString("path") }
+        pack(repo).writeBytes(get("https://codeload.github.com/$repo/zip/HEAD"))
+        val paths = java.util.zip.ZipFile(pack(repo)).use { z -> z.entries().asSequence().filter { !it.isDirectory }.map { it.name.substringAfter('/') }.toList() }
         paths.filter { it.endsWith("manifest.json") }.take(60).mapNotNull { m -> runCatching {
             val d = m.removeSuffix("manifest.json"); val j = JSONObject(raw(repo, m).decodeToString()); val files = paths.filter { it.startsWith(d) }; val skills = files.filter { Regex("^skills/([^/]+\\.md|[^/]+/SKILL\\.md)$").matches(it.removePrefix(d)) }
             Kit(repo, j.optString("id").ifBlank { d.trim('/').substringAfterLast('/').ifBlank { repo.substringAfter('/') } }, j.optString("name").ifBlank { d.trim('/') }, j.optString("version"), j.optString("description"), skills, files, j.has("background") || j.has("worker") || j.has("tools"))
@@ -65,6 +68,7 @@ object Kits {
     }.also { l -> withContext(Dispatchers.Main) { found[repo] = l } }
     /** The whole folder goes into Linux, and each skill into Arin's list, where it can be switched off. */
     suspend fun install(k: Kit) {
+        if (!pack(k.repo).exists()) load(k.repo)
         val id = k.id.replace(Regex("[^\\w.-]"), "_").ifBlank { "plugin" }; val top = k.files.first { it.endsWith("manifest.json") }.removeSuffix("manifest.json"); val home = "/root/.arin/plugins/$id"
         val made = withContext(Dispatchers.IO) {
             val to = Engine.file(home).apply { deleteRecursively(); mkdirs() }
