@@ -220,7 +220,7 @@ object Direct {
     /** The longest answer a model can give, where its API has said so. */
     private val most = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
-    fun ask(http: OkHttpClient, a: Engine.Api, model: String, system: String, turns: List<Pair<Boolean, String>>, max: Int, onText: ((String) -> Unit)?, images: List<Pair<String, String>>): String {
+    fun ask(http: OkHttpClient, a: Engine.Api, model: String, system: String, turns: List<Pair<Boolean, String>>, max: Int, onText: ((String) -> Unit)?, images: List<Pair<String, String>>, turn: Int = 1): String {
         val claude = a.format == "Anthropic"
         val base = a.base.trimEnd('/')
         val msgs = org.json.JSONArray()
@@ -249,6 +249,8 @@ object Direct {
                 val t = resp.body?.string().orEmpty()
                 val now = body.optInt("max_tokens")
                 if (claude && resp.code == 400 && "max_tokens" in t && now > 1024) { most[a.base + model] = Regex("\\d{3,6}").findAll(t).map { it.value.toInt() }.filter { it < now }.maxOrNull() ?: (now / 2); return ask(http, a, model, system, turns, max, onText, images) }
+                // a fault of the API's server (Cloudflare's codes are 520 to 530) often passes in a moment
+                if ((resp.code in listOf(408, 425, 429, 500, 502, 503, 504) || resp.code in 520..530) && turn < 6) { resp.close(); Thread.sleep(1000L shl (turn - 1)); return ask(http, a, model, system, turns, max, onText, images, turn + 1) }
                 throw BrainError("${a.name}: " + (runCatching { JSONObject(t).optJSONObject("error")?.optString("message") }.getOrNull()?.ifBlank { null } ?: "HTTP ${resp.code} ${t.take(200)}"))
             }
             fun add(s: String) { if (s.isNotEmpty() && s != "null") { out.append(s); onText?.invoke(s) } }

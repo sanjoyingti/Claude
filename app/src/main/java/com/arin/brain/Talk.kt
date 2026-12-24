@@ -330,6 +330,7 @@ object Talk {
     /** One event of the engine. Returns true at the end. */
     private fun take(c: Chat, m: Msg, e: JSONObject): Boolean {
         val n = e.optInt("n", -1); val d = e.optString("d")
+        if (e.optString("t") in listOf("text", "think", "say", "step", "plan", "answer", "end")) m.notes.removeAll { it.startsWith("Waiting:") }  // the line to the API is back
         when (e.optString("t")) {
             "start" -> m.way = e.optString("way", m.way)
             "text" -> { if (m.clear) { m.text = ""; m.clear = false }; m.text += d }
@@ -354,7 +355,7 @@ object Talk {
             "changed" -> { m.changed.clear(); e.optJSONArray("files")?.let { a -> for (i in 0 until a.length()) a.optJSONArray(i)?.let { r -> m.changed += r.optString(0) to r.optString(1) } }; m.from = e.optString("from"); m.to = e.optString("to"); m.undone = false }
             "ask" -> { m.quests += Quest(e.optString("id"), e.optString("kind"), e.optString("title"), e.optString("ref"), e.optJSONArray("options").strings(), e.optString("body")); BrainService.show(); BrainService.askOutside(c, m.quests.last()) }
             "asked" -> m.quests.firstOrNull { it.id == e.optString("id") }?.let { it.answer = e.optString("note").ifBlank { e.optString("answer", "no") }; BrainService.show() }
-            "note" -> m.notes += d
+            "note" -> { if (d.startsWith("Waiting:")) m.notes.removeAll { it.startsWith("Waiting:") }; m.notes += d }
             "steer" -> m.notes += "You: $d"
             "missing" -> m.notes += "Not installed yet: " + e.optJSONArray("hands").strings().joinToString { Hands.name(it) }
             "undone" -> {}

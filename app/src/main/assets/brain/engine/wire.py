@@ -380,9 +380,20 @@ def _why(raw):
     try:
         j = json.loads(raw)
         e = j.get("error", j)
-        return (e.get("message") if isinstance(e, dict) else str(e)) or raw[:300]
+        return (e.get("message") or e.get("detail") or e.get("title") if isinstance(e, dict) else str(e)) or raw[:300]
     except (ValueError, AttributeError):
-        return raw[:300]
+        t = re.search(r"<title>(.*?)</title>", raw, re.S | re.I)  # a gateway's error page
+        return " ".join(t.group(1).split())[:300] if t else raw[:300]
+
+
+# The server behind the API, or the gateway in front of it (Cloudflare: 520 to 530), had a fault of its own. The same request often works a moment later.
+FAULT = {408, 425, 500, 502, 503, 504, *range(520, 531)}
+FAULT_TRIES = 10
+PASSING = re.compile(r"overloaded|rate.?limit|too many requests|temporar|try again|upstream|bad gateway|unavailable|timed? ?out|internal (server )?error|\b(429|50[0234]|52\d|530)\b", re.I)
+
+
+def _fault_pause(tries):
+    return min(2 ** (tries - 1), 15)
 
 
 def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=lambda: False):
@@ -441,6 +452,10 @@ def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=la
                 return
             except (OSError, http.client.HTTPException) as e:
                 broke = e
+            except ApiError as e:  # a fault that comes inside an answer
+                if said or tries >= FAULT_TRIES - 1 or stopped() or not PASSING.search(e.says):
+                    raise
+                broke = e.says
             finally:
                 con.over.set()
                 con.close()
@@ -472,18 +487,20 @@ def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=la
         if r.status in (400, 404, 415, 422, 500) and any(m.get("images") for m in messages) and re.search(r"image|vision|multimodal|multi-modal", says + raw, re.I):
             _blind.add((api["base"], model))  # this model takes no pictures: it gets the words without them
             continue
-        if r.status in (429, 500, 502, 503, 504, 529) and tries < 40 and not stopped():
+        busy = r.status in (429, 529)
+        if (busy or r.status in FAULT) and not stopped():
             tries += 1
             try:
                 pause = float(r.headers.get("Retry-After") or 0)
             except ValueError:
                 pause = 0
-            pause = min(pause or 0.5 * min(tries, 12), 60)
+            pause = min(pause or (0.5 * min(tries, 12) if busy else _fault_pause(tries)), 60)
+            if tries >= (40 if busy else FAULT_TRIES):
+                raise ApiError(r.status, says if busy else f"The server of your API ({urllib.parse.urlsplit(api['base']).hostname}) has a fault. Arin asked it {tries} times. Wait a few minutes, or pick another model. It said: {says}")
             if on_wait:
-                on_wait(pause, "the API is busy" if r.status in (429, 529) else f"the API answered {r.status}")
+                on_wait(pause, "the API is busy" if busy else f"your API's server has a fault ({r.status}), trying again, {tries} of {FAULT_TRIES}")
             _nap(pause, stopped)
-            if tries < (40 if r.status in (429, 529) else 5):
-                continue
+            continue
         raise ApiError(r.status, says)
 
 

@@ -3,8 +3,8 @@
 allprojects { p ->
     p.plugins.withId('com.android.application') {
         p.extensions.getByName('androidComponents').finalizeDsl { ext ->
-            ext.defaultConfig.versionCode = 418
-            ext.defaultConfig.versionName = '1.94.0-one-brain'
+            ext.defaultConfig.versionCode = 419
+            ext.defaultConfig.versionName = '1.94.1-one-brain'
         }
     }
 }
