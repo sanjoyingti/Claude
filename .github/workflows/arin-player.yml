@@ -80,7 +80,8 @@ jobs:
           prerelease: true
           make_latest: false
       - name: Passed?
-        run: grep -q "RESULT: PASS" report/report.txt
+        run: |
+          grep -q "RESULT: PASS" report/report.txt
 
   publish:
     needs: [build, emulator]
