@@ -93,7 +93,7 @@ object Themes {
     private fun d(n: String, bg: Long, a: Long, s: Long) = Pal(n, true, Color(bg), Color(a), Color(s))
     private fun l(n: String, bg: Long, a: Long, s: Long) = Pal(n, false, Color(bg), Color(a), Color(s))
     val builtIn = listOf(
-        l("First Light", 0xFFF6F8FA, 0xFF0B7A6E, 0xFF6A5AE0), l("Snowline", 0xFFEEF3FC, 0xFF2560B8, 0xFFC27420), l("Lagoon", 0xFFE4F4F6, 0xFF0E6C80, 0xFFC63F50),
+        Pal("Porcelain", false, Color(0xFFF7F7FA), Color(0xFFB45F06), Color(0xFF2F66C9), Color(0xFF1C1C22)), l("First Light", 0xFFF6F8FA, 0xFF0B7A6E, 0xFF6A5AE0), l("Snowline", 0xFFEEF3FC, 0xFF2560B8, 0xFFC27420), l("Lagoon", 0xFFE4F4F6, 0xFF0E6C80, 0xFFC63F50),
         l("Marigold", 0xFFFFF6DC, 0xFF9A5410, 0xFF2A7364), l("Orchid", 0xFFFAECF6, 0xFF9A2579, 0xFF2F6CC2), l("Moss", 0xFFEFF5E6, 0xFF46731C, 0xFFB44E14),
         l("Paper", 0xFFFBF7F0, 0xFF7A4B2A, 0xFF35617F), l("Rose Dawn", 0xFFFFF0F0, 0xFFB3304A, 0xFF3F64A8), l("Clear Sky", 0xFFEAF6FF, 0xFF0A62A0, 0xFFB95518),
         l("Mint", 0xFFECFBF3, 0xFF0B7146, 0xFF6F45C2), l("Lavender", 0xFFF3F0FE, 0xFF5B45C8, 0xFFAF4470), l("Dune", 0xFFF7F1E6, 0xFF805300, 0xFF0C6D76),
@@ -113,7 +113,7 @@ object Themes {
     fun drop(p: Pal) { own.removeAll { it.name == p.name }; save() }
     private fun save() = Prefs.raw("themes_own", jarr(own.map { it.json() }).toString())
     fun all() = builtIn + own
-    fun find(n: String) = all().firstOrNull { it.name == n } ?: builtIn[12]
+    fun find(n: String) = all().firstOrNull { it.name == n } ?: builtIn.first { it.name == "Night Peak" }
 }
 
 val LocalPal = staticCompositionLocalOf { Themes.builtIn[12] }
@@ -192,7 +192,7 @@ fun Peaks(p: Pal, modifier: Modifier = Modifier, stroke: Float = 3f, back: Boole
 
 @Composable
 fun T(s: String, size: Float = 15f, color: Color = pal.text, weight: FontWeight = FontWeight.Normal, font: FontFamily? = null, modifier: Modifier = Modifier, lines: Int = Int.MAX_VALUE, align: TextAlign? = null, height: Float = 1.42f) =
-    Text(s, modifier, color, size.sp, letterSpacing = 0.sp, fontWeight = weight, fontFamily = font ?: Fonts.of(Prefs.fontApp), maxLines = lines, overflow = TextOverflow.Ellipsis, textAlign = align, lineHeight = (size * height).sp)
+    Text(Tr.of(s), modifier, color, size.sp, letterSpacing = 0.sp, fontWeight = weight, fontFamily = font ?: Fonts.of(Prefs.fontApp), maxLines = lines, overflow = TextOverflow.Ellipsis, textAlign = align, lineHeight = (size * height).sp)
 
 @Composable
 fun T(s: AnnotatedString, size: Float = 15f, color: Color = pal.text, font: FontFamily? = null, modifier: Modifier = Modifier, lines: Int = Int.MAX_VALUE, height: Float = 1.42f) =

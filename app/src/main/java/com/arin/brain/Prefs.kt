@@ -33,6 +33,8 @@ object Prefs {
             is Float -> sp.getFloat(key, normal) as T
             else -> normal
         }
+        internal val name get() = key
+        internal fun back() { st().value = normal; sp.edit().remove(key).apply() }
         operator fun getValue(o: Any?, p: KProperty<*>): T = st().value
         operator fun setValue(o: Any?, p: KProperty<*>, v: T) {
             st().value = v
@@ -41,6 +43,9 @@ object Prefs {
             }.apply()
         }
     }
+
+    /** Everything that is only about looks and habits. What the owner chose for the AI itself stays. */
+    fun reset() { val stay = setOf("look", "seen_version", "brain_api", "brain_model", "brain_login", "hands_off", "standing", "skills_on", "voice_url", "hand", "way"); all.filter { it.name !in stay }.forEach { it.back() } }
 
     fun raw(key: String): String = sp.getString(key, "") ?: ""
     fun raw(key: String, v: String) = sp.edit().putString(key, v).apply()
@@ -69,6 +74,28 @@ object Prefs {
     var petOver by Pref("pet_over", false)
     var floating by Pref("floating", false)
     var language by Pref("language", "")
+
+    // ---- the settings in AntiGem's order
+    var home by Pref("home_style", "ask")            // ask = "How can I help you today?" | peaks = Arin's mountains
+    var motion by Pref("motion", true)
+    var links by Pref("links", "arin")               // arin = Arin's browser | phone = the phone's own
+    var subtitle by Pref("chat_subtitle", true)
+    var sideOld by Pref("side_old", true)            // Arin's own chats in the list of chats
+    var jump by Pref("jump", true)
+    var pill by Pref("pill", true)
+    var pillLeft by Pref("pill_left", false)
+    var pillPages by Pref("pill_pages", "chat,code,term,files,browser,notes,harnesses,settings")
+    var petSize by Pref("pet_size", 62)
+    var petMoves by Pref("pet_moves", true)
+    var petRest by Pref("pet_rest", true)            // it sits still while the phone saves battery
+    var maths by Pref("maths", true)
+    var diagrams by Pref("diagrams", true)
+    var stemHint by Pref("stem_hint", false)         // tells the AI that Arin shows formulas and diagrams
+    var steer by Pref("steer", true)                 // a message during work: true = to the harness now, false = in the row
+    var termKeys by Pref("term_keys", true)
+    var termRow by Pref("term_row", "")              // the owner's own row of keys
+    var uiLang by Pref("ui_lang", "")                // "" = English
+    var classicTools by Pref("classic_tools", true)
 
     // ---- who does the work
     var way by Pref("way", "one")                    // brain | all | one | mission | review

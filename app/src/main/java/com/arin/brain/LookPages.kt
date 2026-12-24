@@ -27,6 +27,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -133,7 +135,11 @@ fun PetView(kind: String, modifier: Modifier = Modifier) {
     if (kind == "none") return
     val p = pal; val work = Talk.working.isNotEmpty(); val a = rememberInfiniteTransition(label = "pet"); val t by a.animateFloat(0f, 1f, infiniteRepeatable(tween(if (work) 900 else 3600, easing = LinearEasing)), label = "t"); val hop = remember { Animatable(0f) }
     LaunchedEffect(work) { if (!work) { repeat(2) { hop.animateTo(1f, tween(170)); hop.animateTo(0f, tween(190)) } } }
-    Canvas(modifier) { pet(kind, p, work, t, hop.value) }
+    val still = !Prefs.petMoves || Prefs.petRest && remember { Prefs.app.getSystemService(android.os.PowerManager::class.java).isPowerSaveMode }
+    if (kind.startsWith("/")) {
+        val pic = remember(kind) { runCatching { android.graphics.BitmapFactory.decodeFile(kind)?.asImageBitmap() }.getOrNull() } ?: return
+        androidx.compose.foundation.Image(pic, null, modifier.graphicsLayer { if (!still) translationY = kotlin.math.sin(t * 6.28f) * size.height * .03f - hop.value * size.height * .2f }, contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+    } else Canvas(modifier) { pet(kind, p, work, if (still) 0f else t, if (still) 0f else hop.value) }
 }
 
 /** The pet on Arin's own pages. It can be dragged; a tap opens the chat that is at work; holding it, or dragging it to the bottom, puts it away. */
@@ -142,8 +148,8 @@ fun Pet() {
     if (Prefs.pet == "none" || FloatService.petShown) return
     var x by remember { mutableFloatStateOf(Prefs.raw("pet_x").toFloatOrNull() ?: .82f) }; var y by remember { mutableFloatStateOf(Prefs.raw("pet_y").toFloatOrNull() ?: .62f) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val w = with(LocalDensity.current) { (maxWidth - 64.dp).toPx() }; val h = with(LocalDensity.current) { (maxHeight - 64.dp).toPx() }
-        PetView(Prefs.pet, Modifier.offset { IntOffset((x * w).roundToInt(), (y * h).roundToInt()) }.size(62.dp).semantics { contentDescription = "Pet" }
+        val w = with(LocalDensity.current) { (maxWidth - (Prefs.petSize + 2).dp).toPx() }; val h = with(LocalDensity.current) { (maxHeight - (Prefs.petSize + 2).dp).toPx() }
+        PetView(Prefs.pet, Modifier.offset { IntOffset((x * w).roundToInt(), (y * h).roundToInt()) }.size(Prefs.petSize.dp).semantics { contentDescription = "Pet" }
             .pointerInput(Unit) { detectDragGestures(onDragEnd = { if (y >= .99f) { y = .62f; FloatService.choose("none"); Nav.say("The pet is put away. Settings, Pet brings it back.") } else { Prefs.raw("pet_x", "$x"); Prefs.raw("pet_y", "$y") } }) { c, d -> c.consume(); x = (x + d.x / w).coerceIn(0f, 1f); y = (y + d.y / h).coerceIn(0f, 1f) } }
             .pointerInput(Unit) { detectTapGestures(onLongPress = { Nav.confirm("Put the pet away?", "Settings, Pet brings it back.", "Put it away") { FloatService.choose("none") } }) { Talk.working.firstOrNull()?.let { Talk.show(it) } ?: Nav.say(listOf("Nothing to do. Shall we make something?", "I am here.", "All quiet.").random()) } })
     }

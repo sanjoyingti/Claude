@@ -127,7 +127,7 @@ fun TerminalPage(arg: String) {
                 if (t.link.isNotEmpty()) Btn("Open " + t.link.removePrefix("http://").removePrefix("https://").take(22), Modifier.weight(1f), Kind.Soft, radius = 14.dp) { Nav.go("browser", t.link) }
                 Btn("Send to chat", Modifier.weight(1f), Kind.Soft, radius = 14.dp) { onMain { val s = t.view?.ask("Te.picked()||Te.text(60)").orEmpty(); Talk.now.draft = (Talk.now.draft + "\n\nFrom the terminal:\n```\n" + s.takeLast(5000) + "\n```\n").trim(); Nav.go("chat") } }
             }
-            Keys(t)
+            if (Prefs.termKeys) Keys(t)
         }
         BottomBar()
     }
@@ -139,6 +139,8 @@ private fun Keys(t: Terms.Term) {
     fun key(s: String) { t.view?.evaluateJavascript("Te.key(${q(s)})", null) }
     fun mods() { t.view?.evaluateJavascript("Te.mod(${Terms.ctrl},${Terms.alt})", null) }
     Column(Modifier.fillMaxWidth().background(p.bg).padding(horizontal = 8.dp, vertical = 6.dp), Arrangement.spacedBy(6.dp)) {
+        val own = Prefs.termRow.split(' ').filter { it.isNotBlank() }
+        if (own.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(5.dp)) { own.forEach { k -> Box(Modifier.height(42.dp).widthIn(min = 42.dp).clip(RoundedCornerShape(11.dp)).background(p.panel2).tap(k) { key(k) }.padding(horizontal = 12.dp), Alignment.Center) { Mono(k, 13f) } } }
         listOf(listOf("ESC", "/", "-", "|", "HOME", "↑", "END", "PGUP"), listOf("TAB", "CTRL", "ALT", "~", "←", "↓", "→", "PGDN")).forEach { row -> Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp)) { row.forEach { k ->
             val on = k == "CTRL" && Terms.ctrl || k == "ALT" && Terms.alt
             Box(Modifier.weight(1f).height(42.dp).clip(RoundedCornerShape(11.dp)).background(if (on) p.accent else p.panel2).tap(when (k) { "↑" -> "Up"; "↓" -> "Down"; "←" -> "Left"; "→" -> "Right"; else -> k }, hold = if (k == "CTRL") ({ key("\u0003") }) else null) {

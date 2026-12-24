@@ -42,7 +42,7 @@ class FloatService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewMod
     private fun draw() {
         if (!Droid.canDrawOverlays(this) || !Prefs.floating && !(Prefs.petOver && Prefs.pet != "none")) { stopSelf(); return }
         if (Prefs.floating && bubble == null) bubble = small("bubble", 58) { open() } else if (!Prefs.floating) { bubble?.let { runCatching { wm.removeView(it) } }; bubble = null }
-        val wantPet = Prefs.petOver && Prefs.pet != "none"; if (wantPet && pet == null) pet = small("pet", 66) { if (Prefs.floating) open() else startActivity(DoorActivity.intent("chat", Talk.now.id)) } else if (!wantPet) { pet?.let { runCatching { wm.removeView(it) } }; pet = null }
+        val wantPet = Prefs.petOver && Prefs.pet != "none"; if (wantPet && pet == null) pet = small("pet", Prefs.petSize + 4) { if (Prefs.floating) open() else startActivity(DoorActivity.intent("chat", Talk.now.id)) } else if (!wantPet) { pet?.let { runCatching { wm.removeView(it) } }; pet = null }
         petShown = pet != null
     }
     private fun view(c: @Composable () -> Unit) = ComposeView(this).apply { setViewTreeLifecycleOwner(this@FloatService); setViewTreeSavedStateRegistryOwner(this@FloatService); setViewTreeViewModelStoreOwner(this@FloatService); setContent { Dressed(rememberPal(), c) } }

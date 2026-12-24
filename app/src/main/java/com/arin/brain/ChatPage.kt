@@ -49,7 +49,7 @@ fun ChatPage(vm: ChatViewModel) {
     LaunchedEffect(Overlay.given.size) { while (Overlay.given.isNotEmpty()) { val (t, u) = Overlay.given.removeAt(0); if (c.msgs.isNotEmpty()) Talk.new(""); val n = Talk.now; if (t.isNotBlank()) n.draft = t; u.forEach { x -> Talk.bring(n, x)?.let { n.draftFiles += it } }; vm.sharedText = null; vm.pending.toList().forEach(vm::removePending) } }
     Column(Modifier.fillMaxSize()) {
         ChatTop(c)
-        Box(Modifier.weight(1f).fillMaxWidth()) { if (c.msgs.isEmpty()) NewChat(c) else Talked(c) }
+        Box(Modifier.weight(1f).fillMaxWidth()) { if (c.msgs.isEmpty()) { if (Prefs.home == "ask") AskHome(c) else NewChat(c) } else Talked(c) }
         Composer(c)
         if (c.msgs.isEmpty()) BottomBar() else Spacer(Modifier.navigationBarsPadding().imePadding())
     }
@@ -60,7 +60,7 @@ private fun ChatTop(c: Chat) = Row(Modifier.fillMaxWidth().statusBarsPadding().h
     val p = pal
     IconBtn(Ico.menu, "Menu") { Nav.menu = true }
     Column(Modifier.weight(1f).then(if (c.msgs.isNotEmpty()) Modifier.tap("Who does the work") { Nav.sheet { Picker(c) } } else Modifier)) {
-        Head(c.title, 18f, lines = 1); if (c.msgs.isNotEmpty()) T(c.label + on(c), 13f, p.accent, lines = 1)
+        Head(c.title, 18f, lines = 1); if (c.msgs.isNotEmpty() && Prefs.subtitle) T(c.label + on(c), 13f, p.accent, lines = 1)
     }
     if (c.msgs.isEmpty()) Chip(if (c.project.isBlank()) "Choose project" else File(c.project).name, icon = Ico.folder, line = true) { Nav.sheet { ProjectSheet(c) } } else IconBtn(Ico.dots, "Chat menu") { Nav.sheet { ChatMenu(c) } }
     IconBtn(Ico.edit, "New chat", hold = { Talk.new(temp = true); Nav.say("A chat that is not kept") }) { Talk.new(); Nav.go("chat") }
@@ -112,7 +112,7 @@ private fun NewChat(c: Chat) = BoxWithConstraints(Modifier.fillMaxSize()) {
         }
     }
 }
-private fun choose(c: Chat, way: String) { c.way = way; if (way in setOf("brain", "all", "one")) Prefs.way = way }
+fun choose(c: Chat, way: String) { c.way = way; if (way in setOf("brain", "all", "one")) Prefs.way = way }
 
 @Composable
 private fun Way(name: String, sub: String, on: Boolean, modifier: Modifier, art: @Composable () -> Unit, pick: () -> Unit) {
@@ -143,7 +143,7 @@ private fun Talked(c: Chat) {
             items(c.msgs, key = { it.id }) { m -> if (m.mine) Mine(c, m) else Answer(c, m) }
             item("end") { Spacer(Modifier.height(1.dp)) }
         }
-        if (!stick && st.canScrollForward) Row(Modifier.align(Alignment.BottomEnd).padding(12.dp), Arrangement.spacedBy(8.dp)) {
+        if (Prefs.jump && !stick && st.canScrollForward) Row(Modifier.align(Alignment.BottomEnd).padding(12.dp), Arrangement.spacedBy(8.dp)) {
             IconBtn(Ico.up, "Back to your last question", box = 44.dp, bg = p.panel3, size = 20.dp) { scope.launch { val i = c.msgs.indexOfLast { it.mine && c.msgs.indexOf(it) < st.firstVisibleItemIndex }; st.animateScrollToItem(maxOf(0, i)) } }
             IconBtn(Ico.down, "To the end", box = 44.dp, bg = p.panel3, size = 20.dp) { stick = true; scope.launch { st.animateScrollToItem(c.msgs.size) } }
         }
@@ -154,7 +154,7 @@ private fun Talked(c: Chat) {
 private fun Mine(c: Chat, m: Msg) = Column(Modifier.fillMaxWidth().padding(start = 38.dp), Arrangement.spacedBy(6.dp), Alignment.End) {
     val p = pal
     m.files.forEach { FileCard(it) }
-    if (m.text.isNotBlank()) Box(Modifier.clip(RoundedCornerShape(20.dp, 20.dp, 5.dp, 20.dp)).background(p.bubble).tap(hold = { Nav.sheet { MineMenu(c, m) } }) {}.padding(horizontal = 15.dp, vertical = 11.dp)) { T(m.text, 15.5f * Prefs.sizeChat, p.text) }
+    if (m.text.isNotBlank()) Box(Modifier.clip(RoundedCornerShape(20.dp, 20.dp, 5.dp, 20.dp)).background(p.bubble).tap(hold = { Nav.sheet { MineMenu(c, m) } }) {}.padding(horizontal = 15.dp, vertical = 11.dp)) { T(androidx.compose.ui.text.AnnotatedString(m.text), 15.5f * Prefs.sizeChat, p.text) }
 }
 
 @Composable
@@ -452,6 +452,7 @@ private fun Composer(c: Chat) {
             var now by remember { mutableStateOf(System.currentTimeMillis()) }; LaunchedEffect(c.since) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
             T(time((now - c.since).coerceAtLeast(0) / 1000.0), 13f, p.muted)
         }
+        if (Prefs.home == "ask") Pills(c)
         Suggest(c, v, ::set)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(glassy(p.panel2)).then(if (c.temp) Modifier.border(1.dp, p.line2, RoundedCornerShape(26.dp)) else Modifier)) {
             if (c.draftFiles.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) { c.draftFiles.toList().forEach { f -> FileCard(f) { c.draftFiles.remove(f) } } }

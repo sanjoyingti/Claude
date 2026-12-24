@@ -77,6 +77,7 @@ object Nav {
         asking != null -> { asking = null; true }
         sheets.isNotEmpty() -> { sheets.removeAt(sheets.lastIndex); true }
         menu -> { menu = false; true }
+        Overlay.visiting && stack.size <= 2 -> { Overlay.leave(); true }
         stack.size > 1 -> { stack.removeAt(stack.lastIndex); true }
         else -> false
     }
@@ -120,6 +121,11 @@ object Nav {
 /** The new look steps aside when Arin's own screen has something to show: voice mode, a wake word, a reply's notification. */
 object Overlay {
     var aside by mutableStateOf(false)
+    /** From Arin's original screen one of the new tools was opened: "back" returns to the original screen. */
+    var visiting by mutableStateOf(false)
+    fun leave() { visiting = false; Nav.stack.clear(); Nav.stack += Nav.At("chat"); Nav.activity.get()?.let(::sync) }
+    /** The whole app in Arin's original screens, or in the new ones. */
+    fun original(on: Boolean) { visiting = false; aside = false; Prefs.look = if (on) "classic" else "new"; if (on) { Nav.stack.clear(); Nav.stack += Nav.At("chat") }; Nav.activity.get()?.let(::sync) }
     private var seen = 0
     /** What came in from outside for the new look: words and files for the message box. */
     val given = mutableStateListOf<Pair<String, List<android.net.Uri>>>()
@@ -149,7 +155,7 @@ object Overlay {
     /** Arin's own screen lies under the new look, so a screen reader must not read both. */
     fun sync(a: Activity) {
         val content = a.findViewById<ViewGroup>(android.R.id.content) ?: return
-        val hide = Prefs.look == "new" && !aside
+        val hide = (Prefs.look == "new" || visiting) && !aside
         for (n in 0 until content.childCount) content.getChildAt(n).let { v ->
             if (v.tag == null) v.importantForAccessibility = if (hide) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         }
@@ -179,7 +185,7 @@ fun BrainRoot(vm: ChatViewModel) {
     val p = rememberPal()
     val a = Nav.activity.get()
     val needsYou = com.arin.movie.Perchance.needsYou || com.arin.movie.Perchance.watching
-    val classic = Prefs.look == "classic" || Overlay.aside || needsYou || Launch.voicePending
+    val classic = Prefs.look == "classic" && !Overlay.visiting || Overlay.aside || needsYou || Launch.voicePending
     LaunchedEffect(Launch.voicePending) { if (Launch.voicePending) Overlay.aside = true }
     val night = isSystemInDarkTheme()
     LaunchedEffect(classic, p, a) {
@@ -188,19 +194,7 @@ fun BrainRoot(vm: ChatViewModel) {
         WindowCompat.getInsetsController(act.window, act.window.decorView).apply { val light = if (classic) !night else !p.dark; isAppearanceLightStatusBars = light; isAppearanceLightNavigationBars = light }
         if (Prefs.keepScreen) act.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
-    Dressed(p) { if (classic) ClassicDoor() else NewLook(vm, p) }
-}
-
-/** The way back from Arin's own screen: one small button at the edge, which can be moved up and down. */
-@Composable
-private fun ClassicDoor() {
-    var y by remember { mutableFloatStateOf(0f) }
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.align(Alignment.CenterEnd).offset { IntOffset(0, y.roundToInt()) }.padding(end = 4.dp).size(44.dp).clip(CircleShape).background(pal.panel2)
-            .semantics { contentDescription = "Back to the new look" }
-            .pointerInput(Unit) { detectDragGestures { c, d -> c.consume(); y += d.y } }
-            .pointerInput(Unit) { detectTapGestures { Overlay.aside = false; Prefs.look = "new"; Nav.activity.get()?.let(Overlay::sync) } }, Alignment.Center) { ArinMark(24.dp, pal.accent, pal.second) }
-    }
+    Dressed(p) { if (classic) ClassicDoor(vm) else NewLook(vm, p) }
 }
 
 @Composable
@@ -213,8 +207,9 @@ private fun NewLook(vm: ChatViewModel, p: Pal) {
     BackHandler { if (!Nav.back()) Nav.activity.get()?.moveTaskToBack(true) }
     Box(Modifier.fillMaxSize().background(p.bg).pointerInput(Unit) { detectTapGestures { } }) {
         Wallpaper(p)
-        AnimatedContent(at, transitionSpec = { fadeIn(androidx.compose.animation.core.tween(140)) togetherWith fadeOut(androidx.compose.animation.core.tween(90)) }, contentKey = { it.key }, label = "page") { to -> kept.SaveableStateProvider(to.key) { Box(Modifier.fillMaxSize()) { Pages(vm, to) } } }
+        AnimatedContent(at, transitionSpec = { fadeIn(androidx.compose.animation.core.tween(if (Prefs.motion) 140 else 0)) togetherWith fadeOut(androidx.compose.animation.core.tween(if (Prefs.motion) 90 else 0)) }, contentKey = { it.key }, label = "page") { to -> kept.SaveableStateProvider(to.key) { Box(Modifier.fillMaxSize()) { Pages(vm, to) } } }
         Pet()
+        if (Prefs.pill && !Overlay.visiting) Pill()
         AnimatedVisibility(Nav.menu, enter = fadeIn(), exit = fadeOut()) { Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .55f)).pointerInput(Unit) { detectTapGestures { Nav.menu = false } }) }
         AnimatedVisibility(Nav.menu, enter = slideInHorizontally { -it }, exit = slideOutHorizontally { -it }) { SideMenu(vm) }
         Nav.sheets.forEach { s -> Sheet { s() } }

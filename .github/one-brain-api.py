@@ -59,6 +59,8 @@ def think(q):
     if any("read the earlier picture" in u.lower() for u in users[-3:]):
         t = "\n".join(words(x.get("content")) for x in m); i = t.find("ALL TEXT IN THE PICTURE")
         return "text", "It says: " + (t[i + 24:i + 160] if i >= 0 else "nothing reached me")
+    if last.startswith("Translate these texts"):
+        return "text", json.dumps(["ß " + w for w in json.loads(last[last.rindex("\n[") + 1:])], ensure_ascii=False)
     if "one complete small app" in system:
         return "text", MINI
     if "colour theme" in last:

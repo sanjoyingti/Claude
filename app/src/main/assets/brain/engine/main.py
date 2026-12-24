@@ -5,6 +5,8 @@ Arin Brain, part 7: the engine itself. Runs inside Arin's Linux and answers only
 The app talks to it with a secret made fresh at every start. The harnesses talk to /h/<their own throwaway key>. The owner's
 real API key is held in memory only: it is never written to the phone's storage and no harness ever gets it.
 """
+import urllib.request
+import shlex
 import base64
 import json
 import os
@@ -84,7 +86,7 @@ class Engine:
         with self.app_cv:
             self.app.append({"id": i, "args": args, "chat": getattr(line, "chat", ""), "cwd": cwd})
             self.app_cv.notify_all()
-            end = time.time() + 180
+            end = time.time() + (6 * 3600 if args and args[0] == "harness" else 180)
             while i not in self.app_done and time.time() < end:
                 self.app_cv.wait(1)
             return self.app_done.pop(i, {"text": "Arin's screen did not answer. Open Arin and try again.", "bad": True})
@@ -136,6 +138,8 @@ class Door(BaseHTTPRequestHandler):
             if self.path.startswith("/h/"):
                 return self.harness(how)
             raw = self.body()
+            if self.path.split("?")[0].rstrip("/") == "/mcp":
+                return self.mcp(how, raw)
             if self.headers.get("X-Arin") != self.secret:
                 return self.js({"error": "not allowed"}, 403)
             q = json.loads(raw) if raw else {}
@@ -159,6 +163,98 @@ class Door(BaseHTTPRequestHandler):
                 self.js({"error": traceback.format_exc(limit=2)[-400:]}, 500)
             except OSError:
                 pass
+
+    # ---------------------------------------------------------------- the new tools for Arin's own chat, as one small MCP server
+
+    MCP_TOOL = {"name": "arin", "description": "The phone, Arin's browser, notes, web search and coding harnesses. cmd: help | web \"words\" | read <url> | open <url> | notes list | phone \"torch on\" | harness claude \"job\" (or codex, opencode, dsh, agy, brain, all).",
+                "inputSchema": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}}
+
+    def mcp(self, how, raw):
+        if self.headers.get("Authorization") != "Bearer " + self.secret:
+            return self.js({"error": "not allowed"}, 401)
+        if how != "POST":
+            return self.js({"error": "only POST"}, 405)
+        q = json.loads(raw)
+        m, i = q.get("method", ""), q.get("id")
+        if i is None:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        if m == "initialize":
+            out = {"protocolVersion": (q.get("params") or {}).get("protocolVersion") or "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "arin-tools", "version": "1"}}
+        elif m == "tools/list":
+            out = {"tools": [self.MCP_TOOL]}
+        elif m == "tools/call":
+            cmd = str(((q.get("params") or {}).get("arguments") or {}).get("cmd") or "help").strip()
+            try:
+                a = shlex.split(cmd)
+            except ValueError:
+                a = cmd.split()
+            a = a[1:] if a[:1] == ["arin"] else a
+            if not a or a[0] == "help":
+                with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli", "arin")) as f:
+                    r = {"text": f.read().split('HELP = """', 1)[1].split('"""', 1)[0]}
+            else:
+                r = self.e.ask_app(a, "", "/root")
+            out = {"content": [{"type": "text", "text": str(r.get("text", ""))[:60_000]}], "isError": bool(r.get("bad"))}
+        elif m == "ping":
+            out = {}
+        else:
+            return self.js({"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "not here: " + m}})
+        return self.js({"jsonrpc": "2.0", "id": i, "result": out})
+
+    def do_mcp_test(self, q):
+        """Which tools a server has. Works for a web address and for a program that is started here."""
+        hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "Arin", "version": "1"}}}
+        ready, ask = {"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        if q.get("url"):
+            session = {}
+
+            def send(o):
+                h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": "Arin", **session}
+                if q.get("key"):
+                    h["Authorization"] = "Bearer " + q["key"]
+                with urllib.request.urlopen(urllib.request.Request(q["url"], json.dumps(o).encode(), h), timeout=30) as r:
+                    if r.headers.get("Mcp-Session-Id"):
+                        session["Mcp-Session-Id"] = r.headers["Mcp-Session-Id"]
+                    if "id" not in o:
+                        return None
+                    if "event-stream" not in (r.headers.get("Content-Type") or ""):
+                        return json.loads(r.read() or b"{}")
+                    for row in r:
+                        if row.startswith(b"data:"):
+                            j = json.loads(row[5:])
+                            if j.get("id") == o["id"]:
+                                return j
+            send(hello)
+            send(ready)
+            j = send(ask)
+        else:
+            env = {**os.environ, "PATH": os.path.join(self.e.hands.bin, "node", "bin") + ":" + os.environ.get("PATH", "")}
+            p = subprocess.Popen(shlex.split(q["command"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, start_new_session=True)
+            stop = threading.Timer(120, p.kill)
+            stop.start()
+            try:
+                j = None
+                for o in (hello, ready, ask):
+                    p.stdin.write(json.dumps(o) + "\n")
+                    p.stdin.flush()
+                    while "id" in o:
+                        row = p.stdout.readline()
+                        if not row:
+                            raise RuntimeError("The program closed without an answer")
+                        try:
+                            j = json.loads(row)
+                        except ValueError:
+                            continue
+                        if j.get("id") == o["id"]:
+                            break
+            finally:
+                stop.cancel()
+                p.kill()
+        if (j or {}).get("error"):
+            raise RuntimeError(str(j["error"].get("message")))
+        return {"tools": [{"name": t.get("name"), "about": (t.get("description") or "")[:160]} for t in ((j or {}).get("result") or {}).get("tools") or []]}
 
     # ---------------------------------------------------------------- the harnesses
 

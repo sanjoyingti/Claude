@@ -212,7 +212,7 @@ object Talk {
         if (text.isBlank() && files.isEmpty()) return
         if (Slash.run(c, text)) return
         if (c.busy) {
-            if (queue || files.isNotEmpty()) c.queue += Queued(text, files) else steer(c, text)
+            if (queue || !Prefs.steer || files.isNotEmpty()) c.queue += Queued(text, files) else steer(c, text)
             return
         }
         go(c, text, files)
@@ -283,7 +283,8 @@ object Talk {
 
     private fun standing(): String {
         val s = com.arin.data.Settings(Prefs.app)
-        val own = listOf(if (Prefs.contextOn) Prefs.context else "", s.aboutYou.takeIf { it.isNotBlank() }?.let { "About the owner: $it" }.orEmpty(), s.howToAnswer).filter { it.isNotBlank() }
+        val said = listOf(if (Prefs.contextOn) Prefs.context else "", s.aboutYou.takeIf { it.isNotBlank() }?.let { "About the owner: $it" }.orEmpty(), s.howToAnswer).filter { it.isNotBlank() }
+        val own = if (Prefs.stemHint) said + "The app shows formulas written as \$…\$ or \$\$…\$\$ and diagrams in ```mermaid blocks. Use them where they help." else said
         return if (own.isEmpty()) "" else "\n\n" + own.joinToString("\n")
     }
 
@@ -411,6 +412,13 @@ object Talk {
             }
             FileIn(f.name, f.path, mime, f.length())
         }.getOrElse { Nav.say("That file could not be read"); null }
+    }
+
+    /** A job from Arin's original chat, or from the terminal, for one harness. It is an ordinary chat in the list. */
+    fun start(text: String, who: String, project: String): Chat {
+        load()
+        val c = Chat(newId()).apply { loaded = true; this.project = project; if (who in Hands.ids) { way = "one"; hand = who } else way = who }
+        val here = now; go(c, text); if (here !== c) now = here; return c
     }
 
     /** Takes over a chat from the engine's side: words come from a widget, a tile, the floating chat or a routine. */

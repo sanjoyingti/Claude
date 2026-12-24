@@ -13,7 +13,8 @@ arin clip                   the clipboard               arin clip "text"        
 arin battery | arin toast "text" | arin notify "title" "text" | arin vibrate | arin share <file>
 arin ask "question" "A" "B" ask the owner and wait      arin remember "fact"     keep it for every chat
 arin recall                 the remembered facts        arin theme '<json>'      try new colours
-arin deliver <file>         give the owner a file"""
+arin deliver <file>         give the owner a file
+arin harness <who> "job"    a job for claude, codex, opencode, dsh, agy, brain (picks one) or all"""
 
 args = sys.argv[1:]
 if not args or args[0] in ("help", "-h", "--help"):

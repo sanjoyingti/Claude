@@ -36,6 +36,8 @@ object Engine {
     private val type = "application/json".toMediaType()
     private val lock = Mutex()
     @Volatile private var door: Pair<Int, String>? = null
+    /** Port and key of the running engine, for the tools of Arin's own chat. */
+    fun address(): Pair<Int, String>? = door ?: readDoor()
 
     private val c: Context get() = Prefs.app
     fun linuxReady() = Linux.installed(c)

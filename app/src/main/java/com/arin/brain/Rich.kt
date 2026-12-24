@@ -112,7 +112,7 @@ private fun inline(s: String, p: Pal): AnnotatedString = buildAnnotatedString {
     append(s.substring(at))
 }
 private fun Float.em() = androidx.compose.ui.unit.TextUnit(this, androidx.compose.ui.unit.TextUnitType.Em)
-private inline fun AnnotatedString.Builder.link(u: String, p: Pal, f: AnnotatedString.Builder.() -> Unit) = withLink(LinkAnnotation.Clickable(u, TextLinkStyles(SpanStyle(p.accent, textDecoration = TextDecoration.Underline))) { if (u.startsWith("http")) Nav.go("browser", u) else Nav.go("code", u) }) { f() }
+private inline fun AnnotatedString.Builder.link(u: String, p: Pal, f: AnnotatedString.Builder.() -> Unit) = withLink(LinkAnnotation.Clickable(u, TextLinkStyles(SpanStyle(p.accent, textDecoration = TextDecoration.Underline))) { if (u.startsWith("http")) { if (Prefs.links == "phone") Nav.open(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u))) else Nav.go("browser", u) } else Nav.go("code", u) }) { f() }
 
 @Composable
 fun Rich(text: String, size: Float = 15.5f * Prefs.sizeChat, project: String = "") {
@@ -122,18 +122,18 @@ fun Rich(text: String, size: Float = 15.5f * Prefs.sizeChat, project: String = "
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(9.dp)) {
             parts.forEach { x ->
                 when (x) {
-                    is Part.P -> if (mathIn.containsMatchIn(x.s)) WebBlock(x.s, "text") else T(remember(x.s, p) { inline(x.s, p) }, size)
+                    is Part.P -> if (Prefs.maths && mathIn.containsMatchIn(x.s)) WebBlock(x.s, "text") else T(remember(x.s, p) { inline(x.s, p) }, size)
                     is Part.H -> T(remember(x.s, p) { inline(x.s, p) }, size * when (x.n) { 1 -> 1.36f; 2 -> 1.22f; 3 -> 1.10f; else -> 1.02f }, font = Fonts.of(Prefs.fontHead), modifier = Modifier.padding(top = 5.dp), height = 1.3f)
                     is Part.Li -> Row(Modifier.padding(start = (x.deep * 14).dp), Arrangement.spacedBy(9.dp)) {
                         val box = Regex("^\\[([ xX])]\\s+").find(x.s)
                         if (box != null) Icon24(if (box.groupValues[1] == " ") Ico.square else Ico.check, if (box.groupValues[1] == " ") p.muted else p.ok, 19.dp, modifier = Modifier.padding(top = 2.dp)) else T(x.mark, size, p.accent, FontWeight.Medium)
                         val s = if (box != null) x.s.substring(box.value.length) else x.s
-                        if (mathIn.containsMatchIn(s)) WebBlock(s, "text") else T(remember(s, p) { inline(s, p) }, size, modifier = Modifier.weight(1f))
+                        if (Prefs.maths && mathIn.containsMatchIn(s)) WebBlock(s, "text") else T(remember(s, p) { inline(s, p) }, size, modifier = Modifier.weight(1f))
                     }
                     is Part.Quote -> Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) { Box(Modifier.width(3.dp).fillMaxHeight().background(p.line2)); T(remember(x.s, p) { inline(x.s, p) }, size, p.soft) }
                     is Part.Rule -> Line()
-                    is Part.Maths -> WebBlock(x.s, "maths")
-                    is Part.Code -> if (x.lang == "mermaid" && !x.open) WebBlock(x.code, "mermaid") else CodeBox(x.lang, x.code, project)
+                    is Part.Maths -> if (Prefs.maths) WebBlock(x.s, "maths") else CodeBox("maths", x.s, project)
+                    is Part.Code -> if (Prefs.diagrams && x.lang == "mermaid" && !x.open) WebBlock(x.code, "mermaid") else CodeBox(x.lang, x.code, project)
                     is Part.Grid -> Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { Grid(x.rows, p) }
                 }
             }

@@ -101,6 +101,13 @@ object AppTools {
             "notify" -> { BrainService.alert(rest.hashCode(), x, a.drop(2).joinToString(" "), "chat", chat); "Shown" }
             "vibrate" -> { @Suppress("DEPRECATION") (c.getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator).vibrate(android.os.VibrationEffect.createOneShot(400, -1)); "Done" }
             "share" -> { Out.share(listOf(find(x, cwd))); "The share list is open" }
+            "harness" -> {
+                val who = Hands.ids.firstOrNull { it == x || Hands.name(it).equals(x, true) } ?: x; val job = a.drop(2).joinToString(" ")
+                if (who !in Hands.ids && who != "brain" && who != "all" || job.isBlank()) throw BrainError("Write: arin harness claude \"job\". Names: " + Hands.ids.joinToString() + ", brain, all")
+                val t = withContext(Dispatchers.Main) { Talk.start(job, who, if (cwd.startsWith("/root/.arin") || cwd == "/root") "" else cwd) }
+                delay(500); while (t.busy) delay(400)
+                t.last?.full.orEmpty().ifBlank { "It ended without an answer" }
+            }
             "deliver" -> { val f = find(x, cwd); val m = Talk.find(chat)?.last; if (m != null) withContext(Dispatchers.Main) { m.files += FileIn(f.name, f.path, Out.mime(f), f.length()) }; if (m == null) Out.download(f) else "Given to the owner in the chat" }
             "remember" -> { MemoryStore(c).add(rest, chat); "I will remember that in this chat. For every chat, the owner adds it under Memory." }
             "recall" -> MemoryStore(c).list().filter { it.visibleIn(chat) }.joinToString("\n") { "- " + it.text }.ifBlank { "Nothing is remembered yet" }

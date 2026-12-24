@@ -1,0 +1,1897 @@
+A .json file from Export
+A browser of its own for testing pages (runs in Linux)
+A chat that is not kept
+A fact for every chat
+A few phones show their own list of apps that may start by themselves. Arin must be allowed there too.
+A file Arin can bring back (.json)
+A folder of its own
+A harness
+A heading
+A language as a file
+A locked copy. You can delete the open one afterwards
+A message you send during work
+A name and a command. Tap to run it, hold to put its icon on the home screen. The first three are also in Arin's widget.
+A new chat in this folder
+A new look
+A new note
+A page that opens in any browser
+A page that runs in Arin's Linux
+A picture behind the pages
+A picture of yours
+A picture with a see-through background (PNG or WebP) looks best.
+A plugin brings skills, MCP tools, or both. Its skills go to an agent only when your message is about them.
+A program in Arin's Linux (Stdio) or a web address (HTTP). Every agent can use the tools of the servers that are on.
+A second harness checks the work
+A small Ubuntu inside Arin. It needs about 5 minutes on Wi-Fi, once.
+A small chat over other apps
+A small friend on the screen
+A small memory of facts (runs in Linux)
+A small round button over other apps. Tap it for a chat, drag it where you like. Drag it to the bottom centre to put it away.
+A tap opens your pages. Drag it up, down, or to the other side.
+A team is One Brain with named members. Each has a role, a character, a harness and a memory of what you liked.
+AES/GCM/NoPadding
+API key
+API or login
+Aa
+About
+About & help
+About you, and how to answer
+Accept
+Account
+Account & CLI
+Account & CLI, MCP servers, skills & plugins, commands
+Account and projects
+Account, identity, projects
+Accounts
+Add
+Add a file, a photo or a tool
+Add a font file (.ttf or .otf)
+Add a language
+Add a member
+Add a pet
+Add a plugin
+Add a question with +, or set a routine in a team.
+Add a routine
+Add a skill
+Add a token
+Add a token of GitHub or GitLab
+Add a token of GitHub or GitLab first. It stays on this phone.
+Add an API
+Add it now
+Add it to “Never auto sleeping apps”.
+Add one
+Add one under SSH first.
+Add or change an API
+Add repository
+Add server
+Add something with +.
+Add what is on the screen
+Add your API
+Add your Custom API first
+Add your Custom API, or use your Claude or ChatGPT login.
+Added
+Added to the list
+Address (origin)
+Address of the page
+Address of the server
+Address there, for example localhost:8080
+Address, or name/project on GitHub
+Adds about 40 tokens to a request
+Advanced
+Again
+Agent and model
+Agent memory
+Agent picker
+Agent selection
+Agent steps
+Agents
+Agents always work on this phone. Other computers are for the terminal.
+Agents with names, roles and routines
+All
+All at once
+All at once, split
+All at once: each makes its own part
+All at once: the same job for every harness
+All commands
+All harnesses share one short text and two tools. The smallest use of tokens.
+All new tools
+All of Arin's own screens are unchanged. Settings, Classic Arin. The small button at the edge brings you back.
+All of Arin's own settings
+All of them try it, and the best result is used.
+All pages
+All quiet.
+All settings
+Allow
+Allow Arin over other apps?
+Allow it
+Allow once
+Allow the camera first
+Allow the microphone to dictate
+Allowed
+Also as icons and in the widget
+Also my project folders
+Also over other apps
+Also show Arin's own chats
+Always
+An AI on the phone itself
+An Android app
+An empty folder
+Android
+Android 12 and newer allow about 32 helper programs for all apps together. When there are more, Android closes some without a word, and a harness may stop in the middle. One switch turns this off. No computer is needed.
+Android 14 and newer have a switch for it
+Android allows about 32 helper programs for all apps together. One switch in Developer options lifts that.
+Android apps
+Android asks before Arin is removed
+Android asks before Arin is removed. Off unless you want it.
+Android asks you once.
+Android automation
+Android development
+Android didn't let Arin save there
+Android does not show them on this phone
+Android lets Arin work in the background.
+Android may stop Arin
+Android may stop Arin when the screen is off.
+Android opens its list. Choose Arin and switch it on, then come back and tap again.
+Android then asks before Arin can be uninstalled. Arin takes no other rights, and you can switch this off at any time.
+Android's limit on helper programs
+Android's own print window: choose “Save as PDF”
+Android's own question about battery use
+Android's own switches
+AndroidKeyStore
+Announcements
+Another API or model
+Another PIN
+Another account
+Another chat
+Another computer (SSH)
+Another folder
+Another folder in Linux
+Answer with the word ready.
+Answers are spoken
+Answers at localhost:3000, no packages needed
+Answers in chats
+Answers read aloud
+Anthropic
+AntiGem style
+Antigravity
+Any public project with SKILL.md files
+App
+App builders
+App permissions
+App, answers, code and terminal
+App, headings, chat, code, your own font files
+Appearance
+Approvals
+Arabic
+Archive
+Archive them
+Arin
+Arin Update
+Arin can be uninstalled again after this.
+Arin can't show this kind of file itself.
+Arin counts what it sends itself. The bill is made by your API's own count.
+Arin gives each job to the harness that suits it.
+Arin is working
+Arin itself
+Arin keeps going until the whole goal is reached.
+Arin keeps the project's state before and after every message, hidden from your own Git. Tap a moment to go back to it.
+Arin makes a key in Linux. Put the public part on the other computer, into ~/.ssh/authorized_keys.
+Arin may not see the phone's files yet
+Arin needs you, or is done
+Arin original
+Arin sends these checks and the engine's last words along
+Arin updates itself
+Arin works round after round until the whole goal is reached.
+Arin's Claude Code page
+Arin's Linux
+Arin's Linux is not installed yet
+Arin's Linux is not installed yet. Install it once (about 5 minutes), then every harness works.
+Arin's Linux on this phone
+Arin's Linux, and your other computers
+Arin's backup, as before
+Arin's browser
+Arin's browser for the agent
+Arin's files in Android's file picker
+Arin's folder
+Arin's mountains
+Arin's natural voice
+Arin's older way, still there
+Arin's own
+Arin's own backup
+Arin's own builder makes it, step by step, and gives you the APK
+Arin's own built-in harness is always there and needs no download.
+Arin's own chat
+Arin's own chat may use these tools
+Arin's own chats
+Arin's own instructions are used as well
+Arin's own log
+Arin's own plugins
+Arin's own screens, exactly as before. A small button at the edge brings you back.
+Arin's own settings
+Arin's own settings have more.
+Arin's own switch, for every chat
+Arin's own voice settings
+Arin's pet
+Arin's voice assistant
+Arin, built in
+Arin-backup-
+Arin: Linux, harnesses, chats
+Arin: for a short time only
+Arin:brain
+ArinPhone
+As a zip
+Ask
+Ask a question, brainstorm ideas, or start coding
+Ask about the screen
+Ask before Arin is uninstalled
+Ask before risky steps
+Ask me first
+Ask the AI about it
+Ask the AI about this file
+Ask the AI about this page
+Ask the AI how something works
+Ask the AI: “calm forest at dusk”
+Ask when risky
+Asked you a question
+Asks before each command
+Asks before risky steps
+Assamese
+At work
+Aurora
+Authentication failed
+Authorization
+Auto
+Auto-run
+Auto-run (Turbo)
+Back
+Back again
+Back to the new look
+Back to the version before
+Back to your last question
+Back where it was
+Background
+Backup
+Backups
+Backups, storage, start over
+Bar at the bottom
+Base URL
+Battery
+Battery settings of Android and Samsung
+Battery, notices, screen
+BatteryLife
+Before
+Behaviour
+Behind the pages
+Bengali
+Big changes
+Bin
+Bodo
+Boolean
+Both are the same.
+Both must be the same
+Bottom navigation
+Brain
+Branches
+Bring back
+Bring back a saved chat
+Bring back from the archive
+Bring files here from other apps
+Bring in a language file
+Bring it back
+Bring one back
+Bring one in from a file
+Bring the programs up to date
+Bring them back
+Bring this backup back?
+Browse well known servers
+Browser
+Browser menu
+Build an app
+Build and test mini apps
+Build the APK
+Builder
+Built in: arin notes
+Built in: arin open, page, tap
+Built in: arin screen, press, phone
+Built in: arin theme
+Built in: every agent has it
+Button
+By name
+Calm the picture
+Camera
+Can I read this in the sun?
+Cancel
+Careful with Git
+Cargo.toml
+Cat
+Change
+Change API
+Change it
+Change nothing
+Change the address
+Change the project
+Change to Arin's original screens?
+Change to the AntiGem style
+Changed
+Changes
+Changing it
+Character: how it works
+Chat
+Chat menu
+Chat navigation
+Chat wallpaper
+Chat with an agent
+Chat, Code, Terminal, Files, All pages
+ChatGPT login
+Chats
+Chats and files of Arin's own pages
+Chats of the teams
+Chats, archive, bring one back
+Chats, keys and files stay
+Chats, notes, teams, skills, themes, mini apps, Private Space (still locked), settings and, if you want, your projects. API keys and logins are left out.
+Check again
+Check the result above. Tell me what to change or what to do next.
+Checker
+Checks and repairs
+Cherry
+Chinese
+Choose
+Choose a .ttf or .otf file
+Choose a PIN or a password
+Choose a picture
+Choose a way above, or type a command.
+Choose another language than English first. Then you can change its texts here.
+Choose everything
+Choose harnesses
+Choose none
+Choose one, or none
+Choose project
+Choose text to copy
+Choose the API and model
+Choose the floating pet
+Choose the voice
+Choose your Custom API and a model first, under “Who does the work”.
+Classic Arin
+Claude
+Claude Code
+Claude Code, Codex, OpenCode, DeepSeek Harness and Antigravity, on your Custom API or on your login.
+Claude Haiku, quick and light
+Claude Opus, for hard work
+Claude Sonnet, the usual one
+Claude format
+Claude login
+Clear
+Clear Sky
+Clear cookies and saved pages
+Clear the browser?
+Clear writing
+Cleared
+ClickableViewAccessibility
+Close
+Close the list
+Close this tab
+Close this terminal
+Cloud agents
+Cloud agents run at Google and only with a Google account that has them. Arin's agents run on this phone. With your own login you can use Google's page:
+Cocoa
+Code
+Code and terminal
+Code editor
+Code editor, real terminals, Run, Git, browser, files with a bin, notes, teams, skills, plugins, mini apps, reader, Private Space, timers, scripts, Linux desktop, network.
+Codes
+Codex
+Codex wants to run a command
+Colour
+Colours, fonts, sizes, bars, pets and switches of the new pages go back to how they came. Chats, APIs, keys, logins, skills, teams, notes and files stay, and so do Arin's own settings.
+Command, or several lines
+Commands
+Commands & Permissions
+Commands and changes in a chat
+Commit
+Committed
+Connect to PC
+Connection
+Cookie
+Copied
+Copy
+Copy all
+Copy as plain text
+Copy everything
+Copy into this chat's project
+Copy its path
+Copy its text
+Copy the address
+Copy the answer
+Copy the code
+Copy the password
+Copying
+Counting
+Credit saver
+Critics look at your plan before anything is built.
+Critics look at your plan from different sides before anything is built.
+Cursive
+Custom Plugins
+Custom fonts
+Custom plugin
+Dark
+Data & recovery
+Data protection
+Deep Sea
+DeepSeek
+DeepSeek Harness
+Defaults
+Delete
+Delete all of it
+Delete all of it for good?
+Delete for good
+Delete the line
+Delete the team
+Delete them
+Delete this pet
+Delete what Arin keeps for a short time
+Deleting, sending, installing
+Describe a skill
+Design review
+Designer
+Desktop page
+Developer
+Developer tools
+Diagram
+Dictate
+Dictation language
+Didn't work
+Django server
+Does this look good at night?
+Don't
+Don't wait
+Done
+Done, or needs you
+Double the line
+Down
+Drag to look at older lines.
+Draw diagrams
+Draw formulas
+Drawing
+Dune
+E-mail on commits
+EEE H:mm
+EEE d
+EEE d MMM, H:mm
+ESC, CTRL, arrows and more
+Each harness keeps its own tools, with short rules.
+Each harness sends everything it wants to. This uses many times more.
+Ed.find('',false,false,false,'')
+Ed.go('all')
+Ed.go('comment')
+Ed.go('del')
+Ed.go('more')
+Ed.go('redo')
+Ed.go('twice')
+Ed.go('undo')
+Ed.go('up')
+Ed.move('down')
+Ed.move('end')
+Ed.move('home')
+Ed.move('left')
+Ed.move('right')
+Ed.move('up')
+Ed.picked()
+Ed.step(false)
+Ed.step(true)
+Ed.swap(false)
+Ed.swap(true)
+Ed.type('()',1)
+Ed.type('[]',1)
+Ed.type('\\t')
+Edit
+Edit 
+Edit it
+Editor
+Editor menu
+Effort of the model
+Elements
+Ember
+Empty the bin
+End
+English
+Enter key
+Enter key sends
+Enter sends the message
+Every answer in the open chat
+Every day
+Every harness has files and a terminal. For the phone, the browser, notes and the web it uses the command “arin”. You can type the same in Arin's terminal.
+Every harness makes its own part, then Arin joins them.
+Every hour
+Every message keeps the project's state before and after. Tap Undo under an answer, or open Undo points in the chat menu.
+Every message, every harness
+Every setting Arin had before
+Every step can be taken back
+Every week
+Everyone says what they think, then the brain sums it up
+Everything Arin had
+Everything in Private Space is deleted. Without the PIN nobody can read it any more.
+Everything it did
+Everything looks as before. The small round button at the edge opens all new tools there, and brings you back here.
+Everything that was written, as plain text
+Exact times
+Export
+Facts Arin remembers about you
+Facts for every chat
+Fetch
+Few tokens
+File
+File or photo
+Files
+Files go back to how they were, and the later messages go away
+Files go back to the last commit, new files are deleted. Arin's undo points of this chat stay.
+Files in other apps
+Files of the project
+Files of this chat
+Find
+Find and replace in all files
+Find in all files
+Find in this file
+Finder
+Finding a bug
+Finished
+First Light
+First make it happen again and write down how. Read the error to its end. Find the cause before changing anything, and say it in one sentence. Make the smallest change that removes the cause. Add or run a test that fails without the fix.
+Five harnesses
+Five together
+Fix it
+Fix-it team
+Fixer
+Flask, at localhost:5000
+Float
+Floating button
+Floating chat
+Floating chat over other apps
+Fold the steps when done
+Folded
+Folder
+Folder above
+Folder in Linux
+Follow light and dark of the phone
+For Arin's own chat
+For every chat
+For example: update a project, start a server, make a backup.
+For rooted phones
+Forget it
+Formulas and drawings in answers
+Four together
+Fox
+Free tokens
+Free up space
+Frees space of old downloads
+French
+From GitHub or a ZIP file
+From a file
+From a picture of yours
+From the next time a page opens
+Full access
+Full access, or ask before commands
+Function not implemented
+Games
+Gave you a file
+German
+Gestures
+Get a project
+Get it
+Get one from GitHub or GitLab
+Get skills from GitHub
+Git
+Git didn't answer
+Git is not used here yet
+Git is on
+Git menu
+Git, network, APKs, desktop, building
+GitHub
+GitHub and GitLab
+GitHub repository
+GitLab
+Give it work
+Given to the owner in the chat
+Glass and motion
+Global context
+Go back
+Go back to Settings and open Developer options at the end of the list.
+Go back to any moment of this chat
+Go back to this moment?
+Go on
+Go on from here in a new chat
+Go to a line
+Go to line
+Goes to the agent now
+Good web pages
+Good work
+Google login
+Google's program opens in the terminal and shows a link. Open it, log in, and paste the code back.
+Graphite
+Gujarati
+H:mm
+Harnesses
+Harnesses at work
+Harnesses it may use, and their model
+Harnesses that work together, and their model
+Harnesses, scripts and you can use the phone from the terminal: arin help.
+Header
+Headings
+Hello, this is how I sound.
+Help
+Help, news, checks, developer
+Hidden files
+Hide
+Hide the files
+Hide this
+High
+Hindi
+History
+Hold Arin's icon
+Hold CTRL to stop a program.
+Hold a page to put its icon on the home screen
+Hold a page to put its icon on your home screen.
+Hold a tab to give it a name.
+Hold a word to mark it, then Send to chat.
+Hold an agent in a new chat to open its settings.
+Hold one of your own messages in a chat to keep it here.
+Hold the home screen, Widgets, Arin
+Hold the home screen, choose Widgets, then Arin
+Holding the send button always puts it in the row.
+Home
+Home screen
+How can I help you today?
+How do I 
+How hard it thinks
+How it should talk
+How little is sent to your API
+How many tokens are saved: /saver shared
+How the harnesses did
+How they are shown
+I am here.
+I forgot it
+I will
+I will remember that in this chat. For every chat, the owner adds it under Memory.
+Icon on the home screen
+Identity
+If words become hard to read, calm the picture more.
+In All at once with the shortest token saver, servers stay out, because their descriptions cost tokens.
+In Android's own “open file” window, only when you pick one
+In a row
+In all files
+In the archive
+In the bin for 30 days
+In the open chat
+In the order of AntiGem
+In the shortest level all harnesses share one short text and two tools, so your API can take most of it from its cache. The numbers are under each answer.
+In this chat's folder
+In use
+In use now
+Indonesian
+Install
+Install Arin's Linux first
+Install Linux
+Install Linux and a harness
+Install ZIP
+Install all that are missing
+Install and manage plugins: MCP tools and skills
+Install it
+Install the desktop
+Install, log in, model, test
+Install, log in, test
+Install, switch on or off
+Install, tools, updates
+Install, update, tools
+Installed
+Installed ones and repositories
+Installed with its first message
+Installing
+Installing 
+Installing Arin's Linux
+Installing Arin's Linux first
+Installing it once. 
+Instructions
+Instructions and tools
+Instructions for every AI
+Integer
+It appears when you type /
+It comes after this work
+It could not be fetched
+It could not be packed
+It could not be removed
+It could not be renamed
+It could not be saved
+It could not be undone
+It could not be unpacked
+It did not open
+It did not start
+It did not start. 
+It didn't work
+It didn't work.
+It ended without an answer
+It goes into this chat's project folder.
+It is back. Arin closes now.
+It is empty: no faults.
+It is here
+It is in the project
+It is off
+It is online
+It is running
+It is set
+It keeps every version of a project, and can send it to GitHub or GitLab.
+It keeps going in the background
+It moves
+It needs about 150 MB once.
+It never asks
+It never asks. This is how Arin always was.
+It printed nothing
+It sleeps while nothing happens, wakes while the AI works, and hops when the work is done. Tap the one you have again, hold it on the screen, or drag it to the bottom, and it goes away.
+It was moved or deleted.
+It's next in the row
+Italian
+Its chats and files stay
+Its free models, no account needed
+Its job
+Its job: 
+Its key is removed from this phone.
+Its messages and undo points are removed. Files in a project folder stay.
+Its own models
+Its skills and files go.
+Its usual one
+Its work
+Japanese
+Jarvis
+JetBrains Mono
+Jump button
+Kannada
+Keep a command as a script
+Keep agents running
+Keep every harness running
+Keep it
+Keep it as a note
+Keep it short: these words go along with every request, so they cost tokens every time.
+Keep the screen on
+Keep this page
+Kept in Notes
+Kept or read notes
+Kept pages
+Key
+Key saved. Type here to change it
+Key, if it needs one
+Key, or the whole otpauth:// address
+Key: saved. Type here to change it
+Keyboard and keys
+Knowledge
+Korean
+Kotlin and Jetpack Compose unless the project does it differently. Handle rotation, dark mode, back and the keyboard. Ask for a permission only when it is needed, and work without it. Build before you say it is done, and fix every warning you caused.
+LaTeX between dollar signs
+Lagoon
+Language
+Language you speak
+Large
+Large box
+Large files
+Large letters, one sentence after another
+Largest first
+Lavender
+Lean
+Leave it out
+Left
+Let Android keep them all running
+Let Arin work
+Let Arin work with the screen off
+Let a computer in
+Let the AI fix it
+Let the AI look
+Let the AI make a theme: /theme calm forest
+Let the AI write a skill
+Let the AI write it
+Let the AI write one
+Let them talk about something
+Let your model make one
+Lets the AI read and press the screen
+Lexend
+Licences of what comes from others
+Light
+Light and dark, your own, or one the AI makes
+Links
+Linux
+Linux could not be installed. Look at Arin's settings, Linux, for the reason.
+Linux desktop
+List
+Listening
+Load again
+Loading the list
+Loads again when a file changes
+Local
+Local models
+Lock it now
+Lock it with this
+Locked notes and passwords
+Locked notes, passwords and codes
+Log in
+Log in first
+Log in to other machines
+Log in to the computer from here
+Log in to your own servers
+Log in with your ChatGPT account. It is the same login as in Arin's Claude Code page.
+Log in with your Claude account. It is the same login as in Arin's Claude Code page.
+Log in without a password
+Logged in on this phone
+Login
+Logs
+Logs and the engine
+Long
+Long lines on one line
+Look
+Look again
+Look at git status first. Small commits with a message that says why. Never rewrite pushed history. Say which branch you are on.
+Look at or change single texts
+Look at the first rows and the types before computing. Never estimate a figure: compute it with code and show the code. Name how many rows were left out and why. Give the answer in one sentence, then the table.
+Look at the newest state of the server
+Look into the traffic
+Looked it up in the browser
+Looked through the files
+Looking
+Low
+Low is quick and cheap. High is for hard work.
+MCP Servers
+MCP servers
+Main
+Main colour
+Main, middle and helper models
+Maintenance
+Make
+Make a backup
+Make a strong one
+Make it
+Make it a comment, or not
+Make it a note
+Make it a one-tap prompt
+Make it something to do
+Make one
+Make one from a sentence
+Make pages that work on a 360 px wide phone first. One clear main action per page. Text contrast at least 4.5 to 1, touch targets at least 44 px. Real words, no filler text. No needless libraries. Look at the page in a browser or check its HTML before you say it is done.
+Make the team
+Makefile
+Making it
+Malayalam
+Manipuri
+Many harnesses at once
+Marathi
+Marigold
+May it act without asking
+May it run commands without asking
+Medium
+Meeting
+Members, roles, goals, routines
+Members, routines, goals
+Memory
+Memory: what it has learned
+Menu
+Merge
+Mermaid blocks
+Message
+Message 
+Message Arin
+Message all of them
+Message details
+Message queue
+Message the team, @ for one
+Messages while an agent works
+Messages, requests, elements and storage of this page
+Mine
+Mini app developer
+Mini apps
+Mint
+Minutes before a request is given up
+Minutes before a silent API is given up
+Minutes to wait
+Mission
+Mission on
+Mobile data
+Model
+Model Context Protocol (MCP)
+Model Context Protocol tools and integrations
+Model on the login
+Models and data sets on Hugging Face
+Models that run on the phone, for Arin's own chat
+Monday to Friday
+More
+More for this answer
+Moss
+Most apps from the store refuse such a certificate since Android 7. For them you only see which servers they talk to.
+Move
+Move the line up
+Move to the bin
+Movie Maker
+Moving
+Moving pages
+My Custom API
+My pets
+Name
+Name (you choose)
+Name and look of the icon
+Name of the branch
+Name of the file
+Name of the folder
+Name of the language
+Name of the model
+Name of the project
+Name of the prompt
+Name of the team
+Name of the zip
+Name of this chat
+Name of this terminal
+Name on commits
+Names that begin with a dot
+Needs Android's permission
+Needs Android's permission to show over other apps
+Needs Arin's screen control
+Needs a model
+Needs no extra program
+Neon
+Nepali
+Network
+Network interceptor
+Never
+Never asks
+New
+New API
+New PIN or password
+New branch
+New chat
+New chat page
+New chat, terminal, notes, mini apps
+New file
+New file or folder
+New folder
+New in Arin
+New line
+New member
+New name
+New pages
+New plugin
+New project
+New prompt
+New script
+New skill
+New tab
+New terminal
+New tools
+Newer Android versions ask you to allow this once
+Newest chats and scripts
+Newest first
+Newest messages
+Next
+Next sentence
+Next up
+Night Peak
+No API or no model chosen
+No API yet
+No ChatGPT account is needed.
+No Claude account is needed.
+No Google account is needed.
+No account is needed.
+No answer
+No answer from the page
+No app on this phone can open files
+No app on this phone can open that
+No changes
+No chats here yet.
+No commits yet on 
+No computer yet
+No connection
+No file is open
+No fix
+No harness is installed yet. The one you pick is installed by itself with your first message.
+No notes yet
+No output
+No output yet
+No page is open
+No pet
+No plugins installed. Choose a ZIP with a manifest.json and a skills folder, or look under Repositories.
+No points yet
+No prompts yet
+No scripts yet
+No skills found there
+No such setting here
+No theme came back
+No work yet
+NoPadding
+None
+None is on, so Arin's own built-in harness does the work.
+None on
+None yet, only the built-in one
+None yet. Add one, or use your Claude or ChatGPT login.
+None yet. The tools that are built in need no server.
+Normal
+Not good
+Not here
+Not here any more
+Not installed
+Not installed yet
+Not installed yet.
+Not installed yet: 
+Not logged in yet
+Not needed
+Not reachable
+Not rooted
+Not saved
+Note
+Note or list
+Noted
+Notes
+Notes and to-dos
+Notes, passwords and two-step codes, locked with your PIN.
+Notes, passwords, codes and files, locked on this phone. No AI can read them.
+Nothing
+Nothing changed since the last commit.
+Nothing changes in your project until you say yes
+Nothing found
+Nothing found.
+Nothing has run yet
+Nothing here yet
+Nothing is planned
+Nothing is remembered yet
+Nothing to do
+Nothing to do. Shall we make something?
+Nothing to read yet
+Nothing to show yet
+Nothing yet
+Nothing yet. Write for example: I live in Assam. My phone is a Galaxy S25 Ultra.
+Notice when work is done
+Notifications
+Odia
+Off
+Off unless you want it. You can switch it off at any time.
+Off until you switch it on. The first time it downloads one small program.
+Offline models
+On
+On Google's machines
+On a Samsung phone also
+On a canvas, with touch
+On a login the program talks to its maker itself, under your account's own rules and limits.
+On the clipboard
+On the computer
+On the list
+On the screen
+On this phone
+On your phone
+Once
+Once more
+One
+One Brain
+One Brain does this chat
+One Brain, all at once or one harness
+One Brain, all at once, or one
+One Brain, every harness and Arin's own pages use these. The keys stay on this phone.
+One agent, One Brain or all at once
+One at a time
+One emoji or letter
+One harness
+One harness: /one codex
+One line for each job. All harnesses of this chat read these lines, so none starts from zero. You can change them.
+One line instead of the whole list
+One on
+One page with styles and a script
+One sentence back
+One small tool for its AI: phone, browser, notes and the agents. It adds about 100 tokens to a request.
+One tap runs a command
+One-tap prompts
+One-tap scripts
+Only add repositories you trust: a plugin tells your agents what to do.
+Only in one chat
+Only on this phone
+Only the one you pick. Hold its button on the new-chat page for its settings.
+Only this chat
+Only this harness uses it
+Only you can open this.
+Only you can see it
+Open
+Open 
+Open Arin's page in Android's settings
+Open Developer options
+Open Google Antigravity
+Open Harnesses
+Open Private Space
+Open Settings, About phone, Software information.
+Open a text file
+Open an APK
+Open connections in Linux
+Open in Arin
+Open in Chrome
+Open its code
+Open libraries
+Open one from the project.
+Open terminals
+Open the code
+Open the desktop
+Open the diagram large
+Open the floating chat
+Open the list
+Open the logins
+Open the page
+Open them
+Open with another app
+Open with my fingerprint
+Open with…
+OpenAI
+OpenAI format
+OpenCode
+OpenCode brings a few free models of its own. No account is needed.
+OpenCode's own models
+Opening
+Opens in any browser
+Or use just one
+Or when Arin needs you
+Or write your answer
+Orchid
+Other computers (SSH)
+Other models get their job in the brain's words, never your own message.
+Other quick ways
+Others
+Others wrote them. Read a skill before you use it.
+Otherwise it makes a new line
+Otherwise you get a notice when it is done
+Outside Arin
+Owl
+PBKDF2WithHmacSHA256
+PIN or password
+Pack into a zip
+Packages
+Packages, storage, clean up
+Packing
+Page
+Page back
+Page forward
+Page icons
+Pages
+Pages fade when they change
+Pages in it
+Paper
+Password
+Passwords
+Paste
+Paste the clipboard
+Pause
+Permissions
+Personality
+Pet
+Pet over other apps
+Pets
+Phone
+Phone actions and screen control
+Phone and safety
+Phone storage
+Phone web app
+Phone, browser, notes and web
+Photo
+Phrases
+Pick a model
+Pick an installed plugin
+Pick the colours yourself
+Picks for you
+Pin
+Pin to the top
+Pine
+Plain text (.txt)
+Plugin developer
+Plugins
+Plugins are MCP servers: tools from elsewhere. The harnesses get them in the lean level of the token saver and without it. In the shortest level they stay out, because their descriptions cost many tokens.
+Plum
+Pods
+Polish
+Porcelain
+Port forwards
+Port on this phone
+Portuguese
+Private
+Private Space
+Program
+Project
+Project checkpoints
+Project folder
+Project of this chat
+Project on GitHub
+Projects
+Projects and settings in one file
+Projects live in it.
+Providers
+Proxy address: 127.0.0.1, port 8781
+Pull
+Pull down twice, tap the pencil and drag “Ask Arin” up
+Punjabi
+Push
+Put here
+Put in a text from the clipboard or a file, or choose “Read it in the reader” under an answer.
+Put in its place
+Put in the base URL first
+Put in the base URL, the key and a model.
+Put in the text of the clipboard
+Put it away
+Put the pet away?
+Puts a terminal on the home screen
+Puts it back in the message box
+Putting it together
+Python program
+Question and agents
+Questions about public GitHub projects
+Quick pages
+Quick presets and templates
+Quiet text
+REA is added. Its server runs once REA is installed under Open an APK.
+REA, reverse engineering
+Ran the tests
+Read
+Read 
+Read aloud
+Read and write other folders (runs in Linux)
+Read answers aloud
+Read every answer aloud
+Read it again
+Read it aloud
+Read it in the reader
+Read it with its layout
+Reader
+Reading the page
+Reading voice
+Reads and presses for you
+Reads any text aloud
+Reads the page and adds its text
+Ready
+Ready-made
+Ready: the eye in the floating chat adds what is on the screen
+Record
+Recorded, written down and sent as text
+Redo
+Refresh
+Remark
+Remember a fact in this chat
+Remember at all
+Remembered in this chat
+Remind me
+Reminder
+Remove
+Remove from the row
+Remove this repository
+Removing
+Replace
+Replace all
+Repositories
+Requests
+Requests, sizes, tokens
+Reset
+Reset these settings
+Reset these settings?
+Rest while the phone saves battery
+Restart
+Restore
+Reverse engineering of APKs
+Right
+Robot
+Roboto
+Role: what this member does
+Root found
+Root mode (chroot)
+Rose Dawn
+Routines
+Routines and reminders
+Routines, reminders, scripts at set times
+Run
+Run a command: /run npm test
+Run code in the page
+Run it
+Run the project's own tests
+Run the tests
+Run this code
+Running…
+Runs by itself, or asks
+Runs on
+Runs on 
+Russian
+SKILL.md
+SSH computers
+STEM & diagrams
+Safety
+Same as the brain
+Same job, best wins
+Same model everywhere, so only your main model reads your words.
+Save
+Save as
+Save as PDF or print
+Save as a file
+Save everything to a file and bring it back
+Save everything, bring it back
+Save in Downloads
+Saved
+Saved and hidden
+Saved as page.png
+Saved. Type here to change it
+Saves an open copy in Downloads
+Saving power
+Say what doesn't work
+Say what should be different
+Screen and phone
+Scripts
+Search
+Search a text
+Search chats
+Search every setting
+Search files
+Search in this chat
+Search in this folder and below
+Search or type an address
+Search settings
+Search your apps
+Search, or type a model's name
+Second colour
+Security
+See
+See changes
+See its change
+See the page
+See the requests
+See what goes out
+See your own projects here
+See-through panels
+See-through panels and moving pages
+Seeing and touching other apps needs Arin's screen control: Arin's own settings, Phone and assistant.
+Send
+Send it again
+Send it to the server
+Send now
+Send now to the harnesses. Hold to put it in the row.
+Send to GitHub or GitLab
+Send to chat
+Sending
+Sends
+Sends, or makes a new line
+Sent
+Serif
+Serve it on localhost:8080
+Server in Node.js
+Sessions
+Sessions list
+Set
+Set aside
+Set changes aside
+Set up a fingerprint in Android first
+SetJavaScriptEnabled
+Settings
+Settings & Preferences
+Settings, Battery, Background usage limits.
+Settings, Pet brings it back.
+Settled where two parts met: 
+Share
+Share or bring back
+Share the file
+Share the project as a zip
+Share this chat as text
+Short instructions for one kind of work
+Short instructions for one kind of work. A skill only goes to the AI when your message is about it, so it costs little.
+Short sentences, plain words, active voice. The most important thing first. No empty phrases. Keep the writer's own voice. Numbers and names exactly as given.
+Shortest
+Shortest for One Brain and all at once, lean when you use one harness.
+Shortest, lean or off
+Show
+Show Arin's files to other apps
+Show it
+Show it in the terminal
+Show less
+Show me
+Show me before it is used
+Show my public key
+Show or hide the pet
+Show the bar at the bottom
+Show the button
+Show the extra keys
+Show the files
+Show the floating button
+Show the jump buttons
+Show the tokens under answers
+Show tokens under answers
+Show who does the work
+Shown
+Shows pages as on a computer
+Site or app
+Sits still while the phone saves battery
+Size
+Size and font
+Size and movement
+Size of the screen
+Skills
+Skills & Plugins
+Slash Commands
+Small apps from one sentence, each with its own icon.
+Small apps the AI makes
+Small game
+Smaller box
+Snowline
+Something doesn't work
+Something else
+Something to do
+Sort and more
+Sound, vibration, kinds
+Spanish
+Speaking to Arin
+Speed
+Split the job
+Start
+Start again
+Start it again
+Start over?
+Start the desktop
+Start the engine again
+Start with
+Start with Git
+Start, stop, address
+StartActivityAndCollapseDeprecated
+Starting
+Stash
+Stash pop
+Stdio
+Steer it, or hold Send to queue
+Steps
+Stop
+Stop all work
+Stop all work?
+Stop reading
+Stop the engine?
+Stop the work
+Stop the work first
+Stop this one
+Stop when one passes every test
+Stopped
+Stopped.
+Stopping
+Storage
+Storm
+String
+Style of the app
+Switch it off
+Switch on “Disable child process restrictions”.
+Switching off
+Tab
+Take Arin out of “Sleeping apps” and “Deep sleeping apps”.
+Take an APK apart
+Take back everything after this
+Take it in
+Take it out
+Take the last change back
+Taken back
+Talk instead of typing
+Talk now
+Talk to Arin
+Tall
+Tamil
+Tap Build number seven times. Android says that you are a developer now.
+Tap to choose
+Tap to look
+Tasks
+Te.picked()||Te.text(60)
+Te.reset()
+Te.text()
+Te.text(80)
+Team
+Team menu
+Teams
+Tell the AI about formulas and diagrams
+Tells the AI that it can use them
+Telugu
+Terminal
+Terminal here
+Terminal icon
+Terminal in this chat's folder
+Terminal menu
+Termux
+Test
+Test and refresh
+Test apps on this phone
+Test it now
+Test of 
+Tester
+Testing
+Text
+Text size
+Text size and font
+Text size and fonts
+Text with marks (.md)
+Text, a web page, or a file you can bring back
+Text, fonts, wallpaper, chat and bars
+Text, keys, sessions, Linux
+Texts
+Thai
+That could not be downloaded
+That could not be opened
+That could not be shared
+That didn't work
+That file could not be read
+That file is not a chat of Arin
+That file is too large
+That font can't be used
+That is not a backup of Arin
+That is not a language file
+That is not a mini app
+That is not a skill file
+That page could not be read
+That picture can't be used
+That picture could not be read
+That project can't be read
+That result is gone
+That was not the right one.
+The AI left some texts out. Tap Go on to try again.
+The AI writes it for you
+The agents need Arin's Linux, once.
+The answer had no skill in it
+The answer was no page. Try again, or choose a stronger model.
+The arin command
+The bin is empty
+The brain and each harness run on your Custom API, or on your own Claude, ChatGPT or Google login. Tap the name in the message box.
+The brain and the harnesses get those that fit
+The brain is thinking
+The chat is back
+The chat was deleted.
+The chat's own folder
+The clipboard is empty
+The clipboard is empty, or Arin is not on the screen (Android only shows it to the app in front)
+The code from the chat
+The earlier settings page
+The engine
+The engine is asleep. It starts with the next message.
+The engine stopped: 
+The engine's log
+The files are as they were then
+The files become as they were then. You can come back the same way.
+The first time it is installed, about 80 MB
+The floating chat is off. Settings, Floating chat brings it back.
+The harness engine
+The harness engine did not start. 
+The harnesses can read and write them too, with “arin notes”.
+The harnesses need Arin's Linux (once, about 5 minutes on Wi-Fi). Until then the brain answers by itself.
+The harnesses run in Arin's Linux. It is installed together with the first one.
+The harnesses share one short text and one cache.
+The harnesses work in this folder.
+The icon could not be added
+The key that a site shows beside its square picture
+The language of the app
+The line under the title
+The list could not be loaded
+The list of jobs closes after the work
+The list of versions 415 to 417
+The menu at the side
+The microphone is in use
+The model it starts with
+The new look could not open
+The next one
+The one before
+The others need not go on using credit
+The owner sees the new colours now and can keep them
+The pet is put away. Settings, Pet brings it back.
+The phone is in no Wi-Fi. Connect it first.
+The phone is online by
+The phone's browser
+The phone's own choice
+The phone's own files
+The plugin is in
+The program
+The program itself, on its own login
+The project's own tests
+The quick brown fox jumps over the lazy dog. 0123456789
+The rows of extra keys
+The share list is open
+The switch is there from Android 14 on (on many phones also in 12 and 13). Without it, use fewer harnesses at once.
+The team remembers what to do better
+The team shares the work.
+The terminal did not open
+The terminal only sees Arin's Linux
+The torch is off
+The torch is on
+The translation stopped
+Theme
+Themes
+There are no notes
+There are no notes yet.
+There is already one with this name
+There is no manifest.json in that file
+There is no such number. Run: arin notes list
+There is none
+There is nothing to undo
+They appear when a harness works in this chat.
+They find out why something is broken and mend it.
+They make small apps and web pages together.
+They need a wallpaper
+They will remember it
+They write texts together.
+Thinking
+This address needs your GitHub or GitLab token. Add it under GitHub and GitLab, then try again.
+This app has a fault: 
+This can't be undone.
+This chat
+This chat stays as it is
+This chat's folder
+This counts for every agent on your API. On a login, an agent works with full access.
+This counts for every harness on your API. On a login, a harness works with full access.
+This file is gone
+This folder is empty
+This is the new chat
+This is the version before
+This needs Android 9
+This needs Arin's Linux.
+This page is not here
+This phone can't open that
+This phone has no reading voice
+This phone has no speech service. Voice mode in Arin works without it.
+This phone has no torch
+This phone has root. Arin's Ubuntu runs without it, and every agent works. A chroot is not built into Arin.
+This phone is not rooted. Arin's Ubuntu needs no root, and every agent works in it.
+This phone needs no permission for it
+This phone, or a computer by SSH
+This picture can't be shown
+This project has no tests that Arin knows how to run.
+This team is gone
+This was cut off, because Android closed Arin's Linux. Send it again to go on.
+Those of the Claude Code page are kept there
+Those of the original Chat tab
+Thought
+Three together
+Through a VPN
+Throw away
+Throw away all changes since the last commit
+Throw away all changes?
+Tile in Quick Settings
+Time, for example 07:30
+Timers
+Title
+To do
+To send a file from another app to Arin, use Share there.
+To the agent
+To the end
+To the end, and to your last question
+Today
+Token (ghp_… or github_pat_…)
+Token (glpat-…)
+Token for private projects
+Token saver
+Tokens and requests
+Tokens and savings under an answer
+Tokens are for private projects and for sending. Arin's own pages use the same GitHub token.
+Tokens for private projects
+Tokens in
+Tokens out
+Tokens per day
+Tokens, requests and savings
+Tokens, requests and what was saved
+Tomorrow
+Tools
+Tools from elsewhere
+Tools it can use
+Tools of the harnesses
+Traffic viewer
+Translate
+Translate the app
+Translate your last answer into 
+Translating 
+Tried the program
+True Black
+Try again
+Try it on
+Try the last message again
+Turbo
+Turkish
+Two together
+Two-step code
+Type / in the message box and the name. What you write after the name is added.
+Type @ for a file of the project (or a member of a team), / for commands and your own prompts.
+Type a command
+Type a name
+Ubuntu
+Ubuntu, in its home folder
+Undo
+Undo points
+Uninstall protection
+Unknown phone action. Run: arin help
+Unpack here
+Unpacking
+Unpin
+Up
+Up to date
+Up-to-date documentation of code libraries
+Update
+Updates
+Urdu
+Usage
+Use One Brain in this chat
+Use a server's port here
+Use all at once in this chat
+Use and traffic
+Use as main
+Use at least 4 letters or digits
+Use it
+Use it for this Wi-Fi
+Use my facts in the new chats
+Use the PIN
+Use the fingerprint
+Use them
+Use this result instead
+Use your fingerprint for Private Space
+Used
+Used the phone for it
+User name or e-mail
+Uses your light theme by day
+Utilities
+Vietnamese
+ViewConstructor
+Voice
+Voice calls
+Voice control of Arin
+Voice control: speak, and Arin does it
+Voice note
+Voice, dictation and reading
+Voices, sending words, language, wake word
+Wait for a slow API
+Waiting for your answer
+Waiting time
+Waits in the row
+Wake word
+Wake word, voice mode, live voice
+Wallpaper and glass
+Web AI
+Web page
+Web page (.html)
+Web page or address
+Web search
+Web server in Python
+Well known ones
+What Android lets Arin do
+What Arin sent to your API
+What Arin wrote down
+What a chat shows and does
+What are we making?
+What did you change?
+What doesn't work?
+What everything does
+What fills the phone
+What fingers do there
+What is new
+What is the question?
+What is this project, and how do I run it?
+What is this team for?
+What it did
+What it has saved goes too.
+What it is for
+What it keeps
+What it may do
+What it thought
+What runs in it is ended
+What should Arin do?
+What should be better?
+What should change?
+What should it be good at?
+What should it say?
+What should the app do? For example: count my glasses of water and remind me every two hours
+What should the team do?
+What the AI can do with it
+What the AI may do
+What the AI should do
+What the brain thought
+What the harnesses remember here
+What they remember here
+What they used
+What to do with them
+What you delete here stays for 30 days.
+When a team is done or needs you
+When many work at once
+When?
+Where a web address opens
+Where agents run
+Which agents a new chat offers
+Which are on, and what all of them know
+Which language?
+Which ones you may use depends on your plan.
+Which programs listen
+Which voice reads
+While Arin is open
+While it works
+While you dictate
+Who does the work
+Who does the work and with which model
+Who does the work?
+Whoever is in the same network and knows this password can get in. Switch it off when you are done.
+Whole app
+Whole word
+Wi-Fi
+Wi-Fi settings, this network, Proxy: Manual, 127.0.0.1 and 8781. Then open mitm.it in a browser for its certificate.
+Wide
+Widget
+Widget with chats and scripts
+Widget, icons and floating chat
+Windows, mouse, file manager
+Wireless debugging
+With a test
+With console and network list
+Without packages that can be fetched again
+Words or signs, with spaces between them
+Words that call it, with commas
+Words that clear the message
+Words that fill themselves in
+Words that send
+Words that send or start over
+Words that send your message
+Words that start over
+Work at set times: questions, routines of a team, scripts, reminders. They also run while Arin is closed.
+Work in it
+Work that is running ends.
+Work the team does by itself at set times
+Work with the screen off
+Working
+Working with data
+Works offline and can be put on the home screen
+Works offline, English
+Works with the phone locked
+Wrap long lines
+Write
+Write /one claude, codex, opencode, deepseek or antigravity
+Write and tap Send: every harness at work gets your words with its next step. Hold Send: your message waits in the row. The square stops everything.
+Write it again
+Write it as user@address
+Write it down somewhere safe. If you forget it, nobody can open this again, not even Arin.
+Write one
+Write the time as 07:30
+Write the whole path, beginning with /
+Write the word ready into the file ready.txt, then say that you are done.
+Write: arin harness claude "job". Names: 
+Writer
+Writers
+Writing it
+Writing it down
+Wrote and changed the files for it
+X-Arin
+Yes
+Yes. Every page changes with it, also the terminal and the editor.
+You allow each command
+You answer inside a small app. Answer briefly, without marks or headings unless asked.
+You are Arin, the assistant in the owner's Android app. Answer clearly, and as fully as the question needs.
+You are logged in to ChatGPT.
+You are logged in to Claude.
+You are logged in to Google.
+You can install it again at any time.
+You choose for every chat.
+You have the newest
+You picked it.
+You stopped it, or it was cut off, before it was finished
+You use a login
+You will be signed out of the sites you opened here.
+Your AI translates the app once
+Your API
+Your API can't write speech down, so the recording is attached
+Your ChatGPT account
+Your Claude account
+Your Custom API, its base URL and model
+Your Custom APIs
+Your PIN
+Your answer
+Your colours
+Your computer logs in to Arin's Linux by SSH, in the same Wi-Fi or on the phone's hotspot. VS Code can open your projects that way too (Remote SSH).
+Your computer works in Arin's Linux
+Your fingerprints changed, so use the PIN once
+Your home screen doesn't take new icons from apps
+Your main API and model
+Your main model answers
+Your main model answers itself, or gives each job to the harness that suits it. If one gets stuck, another takes over. Big changes are looked at by a second one.
+Your main model does it once.
+Your name on commits
+Your own AI translates the new pages once, about 25,000 tokens. After that it costs nothing. Arin's original screens stay in English.
+Your own font files
+Your own row
+Your own row of keys
+Your own words after /
+Your pages from everywhere
+Your project gets this one. The other change is taken back.
+Your project has not changed yet.
+Your projects
+Your standing words, with today's date and more
+Your teams
+Your themes
+Your words and facts for all of them
+Your words for every agent
+Yours
