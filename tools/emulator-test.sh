@@ -120,7 +120,10 @@ adb push scene.mp4 /data/data/$P/files/scene.mp4 > /dev/null
 adb shell "rm -f /data/data/$P/files/subs/*; chown -R $OWNER:$OWNER /data/data/$P/files; restorecon -R /data/data/$P/files"
 adb shell am start -W -n $P/com.arin.player.MainActivity -a android.intent.action.VIEW -d "file:///data/data/$P/files/scene.mp4" > /dev/null
 T1=$SECONDS
-for i in $(seq 1 100); do [ "$(subs | python3 tools/count.py done)" = 1 ] && break; sleep 1; done
+LAST=
+seen() { local s; s=$(adb shell uiautomator dump /sdcard/u2.xml > /dev/null 2>&1; adb shell cat /sdcard/u2.xml | grep -oE "(Listening|Translating|Re-checking|Words ready|Subtitles ready)[^\"]*" | tail -1); [ "$s" != "$LAST" ] && say "    $((SECONDS - T1)) s: $s"; LAST="$s"; }
+adb shell input tap 160 430
+for i in $(seq 1 100); do [ "$(subs | python3 tools/count.py done)" = 1 ] && break; seen; sleep 0.5; done
 say "fast engine: words of the 45 s scene ready after $((SECONDS - T1)) s"
 sleep 12; shot 13-scene
 subs > report/scene.json

@@ -330,7 +330,9 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
             try {
                 val start = edge(i)
                 val end = if (i == pieces - 1) durationMs + 10_000 else edge(i + 1)
-                val made = soundsIn(start, end)
+                // an engine on the phone needs the whole processor: take turns instead of slowing each other down
+                val pcm = readAudio(maxOf(0, start - 1500), end + 1500)
+                val made = if (remoteFirst()) soundsIn(pcm, start, end) else phoneTurn.withLock { soundsIn(pcm, start, end) }
                 synchronized(this) { store?.commitSounds(i, start, if (i == pieces - 1) Long.MAX_VALUE else end, made, generation) }
                 publish()
                 save()
@@ -348,9 +350,11 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         }
     }
 
-    private suspend fun soundsIn(start: Long, end: Long): List<Cue> {
+    private suspend fun soundsIn(start: Long, end: Long) = soundsIn(readAudio(maxOf(0, start - 1500), end + 1500), start, end)
+
+    private fun soundsIn(pcm: FloatArray?, start: Long, end: Long): List<Cue> {
+        if (pcm == null) return emptyList()
         val from = maxOf(0, start - 1500)
-        val pcm = readAudio(from, end + 1500) ?: return emptyList()
         return sounds.find(pcm).map { Cue(from + it.startMs, from + it.endMs, it.text, "") }.filter { it.midMs in start until end }
     }
 

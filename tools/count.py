@@ -22,7 +22,7 @@ elif what == "scene":  # the second video: everything in English, sounds named, 
     checks = {
         "only English letters": all(ord(ch) < 0x250 or 0x2000 <= ord(ch) < 0x2100 for c in cues for ch in c["t"]),
         "Japanese translated": any(w in japanese for w in ("school", "lunch", "bread", "bento")),
-        "English kept": "country" in " ".join(c["t"] for c in words).lower(),
+        "English kept": "fellow americans" in " ".join(c["t"] for c in words).lower().replace(",", ""),
         "starts with the voice": abs(first - 2.53) < 0.3,
         "hiss named": any("hiss" in c["t"] and 11 <= c["s"] / 1000 <= 15 for c in sounds),
     }

@@ -281,6 +281,14 @@ class SubtitleLogicTest {
         assertEquals("I went to school", English.accept("I went to 学 school"))
     }
 
+    @Test fun fastEngineWordsKeepTheirSpaces() {
+        fun text(lang: String, vararg t: String) =
+            LineBuilder.fromWords(FastTranscriber.words(Array(t.size) { t[it] }, FloatArray(t.size) { it * 0.3f }, lang, 9000), lang).joinToString("|") { it.text }
+        assertEquals("And so my fellow", text("JA", "And", " so", " my", " fel", "low"))
+        assertEquals("presented with 50 pieces.", text("EN", " presented", " with", "50", " pieces", "."))
+        assertEquals("学校へ。", text("JA", "学", "校", "へ", "。"))
+    }
+
     @Test fun soundsAreNamedAtTheRightMoment() {
         val pcm = FloatArray(16 * 30_000)
         fun noise(from: Int, to: Int) { for (i in from * 16 until to * 16) pcm[i] = if (i % 3 == 0) 0.3f else -0.2f }

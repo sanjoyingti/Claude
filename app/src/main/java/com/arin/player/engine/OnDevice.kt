@@ -249,7 +249,8 @@ class FastTranscriber(private val ctx: Context, private val whisper: LocalTransc
         // the language of a word or two is easily mistaken
         for ((k, h) in heard.withIndex()) {
             val (p, r) = h
-            if (r.lang != lang && r.lines.isNotEmpty() && p.last - p.first < 2500) heard[k] = p to hear(pcm.slice(p.first, p.last), lang)
+            val english = r.lang == "EN" && r.lines.sumOf { it.text.length } >= 8 // hardly ever a mistake
+            if (r.lang != lang && !english && r.lines.isNotEmpty() && p.last - p.first < 2500) heard[k] = p to hear(pcm.slice(p.first, p.last), lang)
         }
         return ChunkResult(lang, heard.flatMap { (p, r) -> r.lines.map { it.shifted(p.first).copy(lang = r.lang) } }
             // one single letter is a noise, not a word
@@ -306,6 +307,8 @@ class FastTranscriber(private val ctx: Context, private val whisper: LocalTransc
             recognizer = null
         }
 
+        private fun isLatin(c: Char) = c.isLetter() && c.code < 0x250
+
         /** Every token has its own time. In languages without spaces each one is a "word", else a space starts a new one. */
         internal fun words(tokens: Array<String>, times: FloatArray, lang: String, endMs: Long): List<Word> {
             val single = LineBuilder.isNoSpace(lang)
@@ -316,9 +319,12 @@ class FastTranscriber(private val ctx: Context, private val whisper: LocalTransc
                 val tok = raw.trim(' ', '▁')
                 val mark = tok.isNotEmpty() && tok.none { it.isLetterOrDigit() }
                 val before = out.lastOrNull()
+                // English words inside Japanese or Chinese keep their spaces
+                val latin = single && before != null && tok.isNotEmpty() && isLatin(tok[0]) && isLatin(before.text.last())
                 val number = before != null && tok.isNotEmpty() && tok[0].isDigit() && before.text.last().isLetter()
                 when {
                     tok.isEmpty() -> Unit
+                    latin -> out[out.size - 1] = before!!.copy(endMs = at + 150, text = before.text + (if (starts) " " else "") + tok)
                     before != null && (mark || (!single && !starts && !number)) -> out[out.size - 1] = before.copy(endMs = maxOf(before.endMs, if (mark) before.endMs else at + 150), text = before.text + tok)
                     else -> out += Word(at, at + 200, tok)
                 }
