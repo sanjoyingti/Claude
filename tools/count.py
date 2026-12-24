@@ -11,6 +11,10 @@ if what == "done":
     print(len(data["done"]))
 elif what == "lines":
     print(len(data["cues"]))
+elif what == "between":  # lines inside and outside of a part, in seconds
+    a, b = (float(x) * 1000 for x in sys.argv[2:4])
+    inside = sum(a <= (c["s"] + c["e"]) / 2 <= b for c in data["cues"])
+    print(inside, len(data["cues"]) - inside)
 else:
     cues = data["cues"]
     # where JFK speaks: (name, start, end) in seconds

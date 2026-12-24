@@ -80,6 +80,20 @@ control "More"; sleep 1; shot 9-menu; tap "Undo subtitle change"; sleep 2
 UNDONE=$(subs | python3 tools/count.py lines)
 say "lines after undo: $UNDONE"
 
+# type a part in by hand: 1:38 to 1:53
+type_in() { tap "$1"; sleep 1; adb shell input text "$2"; sleep 0.5; }
+control "Fix subtitles"; sleep 2
+type_in "Start minutes" 1; type_in "Start seconds" 38
+type_in "End minutes" 0; shot 11-typed-wrong
+PROBLEM=$(where "The end must be later than the start" > /dev/null && echo shown || echo missing)
+type_in "End minutes" 1; type_in "End seconds" 53
+adb shell input keyevent KEYCODE_ENTER; sleep 1; shot 12-typed
+IN0=$(subs | python3 tools/count.py between 98 113)
+tap "Delete and make again"; sleep 2
+IN1=$(subs | python3 tools/count.py between 98 113)
+for i in $(seq 1 60); do IN2=$(subs | python3 tools/count.py between 98 113); [ "${IN2% *}" -gt "${IN1% *}" ] && break; sleep 3; done
+say "typed 1:38-1:53 (lines inside, outside): $IN0 at first, $IN1 after deleting, $IN2 after making again; wrong order warning $PROBLEM"
+
 control "Play/Pause"; sleep 3; shot 10-playing-again
 
 for s in 4-muted 6-back-in-app 10-playing-again; do say "picture in $s: $(python3 tools/picture.py report/$s.png)%"; done
@@ -90,6 +104,7 @@ if grep -qE "FATAL EXCEPTION|Fatal signal|ANR in $P" report/logcat.txt; then say
 elif [ "$AFTER" != 3 ]; then say "RESULT: FAIL background generation did not finish"
 elif ! grep -q "speech covered: OK" $R; then say "RESULT: FAIL speech without subtitles"
 elif [ "$MID" -ge "$LINES" ] || [ "$NOW" -le "$MID" ] || [ "$UNDONE" != "$LINES" ]; then say "RESULT: FAIL delete / make again / undo"
+elif [ "$PROBLEM" != shown ] || [ "${IN0% *}" = 0 ] || [ "${IN1% *}" != 0 ] || [ "${IN2% *}" = 0 ] || [ "${IN0#* }" != "${IN1#* }" ] || [ "${IN0#* }" != "${IN2#* }" ]; then say "RESULT: FAIL typed times"
 elif ! grep -q "mute: tapped" $R; then say "RESULT: FAIL mute"
 elif [ "$PLAYED" != yes ]; then say "RESULT: FAIL the video didn't start"
 elif grep -qE "picture in .*: [0-9]?%" $R; then say "RESULT: FAIL black picture"

@@ -187,6 +187,19 @@ class SubtitleLogicTest {
         assertTrue(!LineBuilder.bunched(s) && s[4].endMs in 2000..5000 && s[5].startMs == 5000L)
     }
 
+    @Test fun typedTimesAreRead() {
+        assertEquals(98_000L, com.arin.player.ui.TypedTime("", "1", "38").ms)
+        assertEquals(3_723_500L, com.arin.player.ui.TypedTime("1", "2", "3,5").ms)
+        assertEquals(5_000L, com.arin.player.ui.TypedTime("", "", "5.").ms)
+        assertEquals(0L, com.arin.player.ui.TypedTime("", "", "").ms)
+        assertEquals(com.arin.player.ui.TypedTime("1", "02", "03.5"), com.arin.player.ui.TypedTime.of(3_723_540, true))
+        assertEquals(com.arin.player.ui.TypedTime("", "2", "09.0"), com.arin.player.ui.TypedTime.of(129_000, false))
+        assertNull(com.arin.player.ui.rangeProblem(98_000, 113_000, 150_000))
+        assertNotNull(com.arin.player.ui.rangeProblem(98_000, 90_000, 150_000))
+        assertNotNull(com.arin.player.ui.rangeProblem(98_000, 200_000, 150_000))
+        assertNotNull(com.arin.player.ui.rangeProblem(160_000, 170_000, 150_000))
+    }
+
     @Test fun cloudSpeaksWhisperAndChat() = runBlocking {
         val server = okhttp3.mockwebserver.MockWebServer()
         val body = JSONObject().put("ok", true).toString()

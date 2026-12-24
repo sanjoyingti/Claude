@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -71,6 +72,8 @@ fun FixSubtitlesDialog(engine: SubtitleEngine, initial: LongRange, posMs: Long, 
         return
     }
 
+    val problem = rangeProblem(from, to, lenMs)
+    val hours = lenMs >= 3_600_000
     val inside = cues.filter { it.midMs in from..to }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -78,8 +81,9 @@ fun FixSubtitlesDialog(engine: SubtitleEngine, initial: LongRange, posMs: Long, 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Part to fix: ${exact(from)} – ${exact(to)}", fontWeight = FontWeight.SemiBold)
-                Stepper("Start", exact(from)) { from = (from + it).coerceIn(0, to - 500) }
-                Stepper("End", exact(to)) { to = (to + it).coerceIn(from + 500, max) }
+                TimeRow("Start", from, hours, false) { from = it.coerceAtLeast(0) }
+                TimeRow("End", to, hours, true) { to = it.coerceAtLeast(0) }
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SuggestionChip(onClick = {
                         from = initial.first
@@ -89,7 +93,9 @@ fun FixSubtitlesDialog(engine: SubtitleEngine, initial: LongRange, posMs: Long, 
                     SuggestionChip(onClick = { around(30_000) }, label = { Text("30 s") })
                     SuggestionChip(onClick = { around(120_000) }, label = { Text("2 min") })
                 }
-                if (inside.isEmpty()) {
+                if (problem != null) {
+                    // says above what to change
+                } else if (inside.isEmpty()) {
                     Text("No subtitles in this part", color = dim, fontSize = 13.sp)
                 } else {
                     inside.take(6).forEach { Text("${fmt(it.startMs)}  ${it.text}", color = dim, fontSize = 13.sp) }
@@ -102,6 +108,7 @@ fun FixSubtitlesDialog(engine: SubtitleEngine, initial: LongRange, posMs: Long, 
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth(),
+                    enabled = problem == null,
                 ) { Text(if (inside.isEmpty()) "Make subtitles for this part" else "Delete and make again") }
                 OutlinedButton(
                     onClick = {
@@ -109,7 +116,7 @@ fun FixSubtitlesDialog(engine: SubtitleEngine, initial: LongRange, posMs: Long, 
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = inside.isNotEmpty(),
+                    enabled = problem == null && inside.isNotEmpty(),
                 ) { Text("Only delete") }
                 OutlinedButton(onClick = { engine.undo() }, modifier = Modifier.fillMaxWidth(), enabled = undo != null) {
                     Icon(Icons.AutoMirrored.Filled.Undo, null)
@@ -126,11 +133,15 @@ fun FixSubtitlesDialog(engine: SubtitleEngine, initial: LongRange, posMs: Long, 
 }
 
 @Composable
-private fun Stepper(label: String, value: String, onStep: (Long) -> Unit) {
+private fun TimeRow(label: String, ms: Long, hours: Boolean, last: Boolean, onChange: (Long) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.width(44.dp), fontSize = 14.sp)
-        TextButton(onClick = { onStep(-1000) }) { Text("−1 s") }
-        Text(value, Modifier.weight(1f), fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        TextButton(onClick = { onStep(1000) }) { Text("+1 s") }
+        Text(label, Modifier.width(36.dp), fontSize = 14.sp)
+        Step("−1 s") { onChange(ms - 1000) }
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center) { TimeInput(label, ms, hours, last, onChange) }
+        Step("+1 s") { onChange(ms + 1000) }
     }
 }
+
+@Composable
+private fun Step(text: String, onClick: () -> Unit) =
+    TextButton(onClick, Modifier.width(44.dp), contentPadding = PaddingValues(0.dp)) { Text(text, fontSize = 13.sp) }
