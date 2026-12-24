@@ -11,10 +11,13 @@ import java.util.UUID
 
 /** One step of a harness: a command, an edit, a file it read. */
 class Step(val id: String, val kind: String, title: String) {
-    var title by mutableStateOf(title); var state by mutableStateOf("run"); var code by mutableStateOf<Int?>(null); var out by mutableStateOf(""); var diff by mutableStateOf(""); var secs by mutableStateOf(0.0)
+    var title by mutableStateOf(title); var state by mutableStateOf("run"); var code by mutableStateOf<Int?>(null); var out by mutableStateOf(""); var diff by mutableStateOf(""); var secs by mutableStateOf(0.0); val born = System.currentTimeMillis()
     fun json() = json("id" to id, "k" to kind, "t" to title, "s" to state, "c" to code, "o" to out.take(6000), "d" to diff.take(20000), "x" to secs)
     companion object { fun of(j: JSONObject) = Step(j.optString("id"), j.optString("k"), j.optString("t")).apply { state = j.optString("s"); code = if (j.has("c")) j.optInt("c") else null; out = j.optString("o"); diff = j.optString("d"); secs = j.optDouble("x", 0.0) } }
 }
+
+/** A piece of a chat with one harness, in the order it came: its words, its thoughts, or a step. */
+class Bit(val kind: String, text: String = "", val step: Step? = null) { var text by mutableStateOf(text) }
 
 /** One harness at work on one job. */
 class Lane(val n: Int) {
@@ -44,18 +47,20 @@ class Msg(val id: String, val mine: Boolean, text: String = "", val at: Long = S
     val files = mutableStateListOf<FileIn>(); val lanes = mutableStateListOf<Lane>(); val plan = mutableStateListOf<Pair<String, String>>(); val notes = mutableStateListOf<String>(); val quests = mutableStateListOf<Quest>()
     var pick by mutableStateOf(""); var why by mutableStateOf(""); val tries = mutableStateListOf<String>(); val changed = mutableStateListOf<Pair<String, String>>(); var from by mutableStateOf(""); var to by mutableStateOf(""); var undone by mutableStateOf(false)
     var tests by mutableStateOf(""); var pass by mutableStateOf<Boolean?>(null); var testOut by mutableStateOf(""); var secs by mutableStateOf(0.0); var thought by mutableStateOf(""); var use by mutableStateOf<JSONObject?>(null); var clear by mutableStateOf(false)
+    val flow = mutableStateListOf<Bit>() // with one harness: everything in the order it happened
     var said by mutableStateOf("") // what the brain said before it gave out work
     var end by mutableStateOf("") // the summary Arin itself adds when the AI wrote none
     /** The answer with its summary: what is copied, read aloud, exported and kept. */
     val full get() = if (end.isBlank()) text else (text.trimEnd() + "\n\n" + end).trim()
     fun lane(n: Int) = lanes.firstOrNull { it.n == n } ?: Lane(n).also { lanes += it }
     fun json() = json("id" to id, "m" to mine, "t" to text, "a" to at, "s" to state, "b" to by, "w" to way, "f" to jarr(files.map { it.json() }), "l" to jarr(lanes.map { it.json() }), "pl" to jarr(plan.map { jarr(listOf(it.first, it.second)) }), "no" to jarr(notes), "q" to jarr(quests.map { it.json() }),
-        "pi" to pick, "wy" to why, "tr" to jarr(tries), "ch" to jarr(changed.map { jarr(listOf(it.first, it.second)) }), "fr" to from, "to" to to, "un" to undone, "te" to tests, "pa" to pass, "x" to secs, "u" to use, "sa" to said, "en" to end)
+        "pi" to pick, "wy" to why, "tr" to jarr(tries), "ch" to jarr(changed.map { jarr(listOf(it.first, it.second)) }), "fr" to from, "to" to to, "un" to undone, "te" to tests, "pa" to pass, "x" to secs, "u" to use, "sa" to said, "en" to end, "fl" to jarr(flow.map { b -> jarr(listOf(b.kind, b.step?.id ?: b.text.take(20000))) }))
     companion object {
         private fun pairs(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONArray(it)?.let { r -> r.optString(0) to r.optString(1) } }
         fun of(j: JSONObject) = Msg(j.optString("id"), j.optBoolean("m"), j.optString("t"), j.optLong("a")).apply {
             state = j.optString("s", "done"); by = j.optString("b"); way = j.optString("w"); files += j.optJSONArray("f").objects().map(FileIn::of); lanes += j.optJSONArray("l").objects().map(Lane::of); plan += pairs(j.optJSONArray("pl")); notes += j.optJSONArray("no").strings(); quests += j.optJSONArray("q").objects().map(Quest::of)
             pick = j.optString("pi"); why = j.optString("wy"); tries += j.optJSONArray("tr").strings(); changed += pairs(j.optJSONArray("ch")); from = j.optString("fr"); to = j.optString("to"); undone = j.optBoolean("un"); tests = j.optString("te"); pass = if (j.has("pa")) j.optBoolean("pa") else null; secs = j.optDouble("x", 0.0); use = j.optJSONObject("u"); end = j.optString("en"); said = j.optString("sa")
+            val steps = lanes.flatMap { it.steps }.associateBy { it.id }; flow += pairs(j.optJSONArray("fl")).mapNotNull { (k, t) -> if (k == "step") steps[t]?.let { Bit(k, step = it) } else Bit(k, t) }
         }
     }
 }
@@ -102,6 +107,20 @@ object Hands {
         try { com.arin.terminal.Linux.install(Prefs.app) { l -> card.onLine(l); say(l.trim().lines().last().take(140)) } }
         finally { withContext(NonCancellable + Dispatchers.Main) { delay(300); card.end() } }
         if (!Engine.linuxReady()) throw BrainError("Linux could not be installed. Look at Arin's settings, Linux, for the reason.")
+    }
+
+    /** The harness this chat is with is put in by itself when it isn't there yet. */
+    suspend fun ready(h: String, m: Msg) {
+        runCatching { refresh() }
+        if (installed(h)) return
+        failed = ""; install(h)
+        while (true) {
+            delay(400)
+            if (installed(h) && installing != h) break
+            if (failed.isNotEmpty() && installing != h && h !in waiting) throw BrainError(failed)
+            m.lane(0).let { it.hand = h; it.who = name(h); it.note = "Installing it once. " + log }
+        }
+        m.lanes.removeAll { it.n == 0 }
     }
 
     /** Installs one after another; Linux is installed first if it's missing. */
@@ -217,11 +236,14 @@ object Talk {
         BrainService.hold(c.id)
         c.job = bg.launch(Dispatchers.Main) {
             try {
-                val words = text + seen(m, files)
+                val words = text + if (Engine.linuxReady()) "" else seen(m, files)
+                val pics = if (Engine.linuxReady()) seen(m, attached(c, files)) else ""
                 m.lanes.removeAll { it.n == 0 }
                 if (!Engine.linuxReady()) plain(c, m, words, files)
                 else {
-                    val body = withContext(Dispatchers.IO) { Engine.find(Engine.apis()); request(c, text, files, words.drop(text.length)) }
+                    if (c.way == "one" && c.hand in Hands.ids) Hands.ready(c.hand, m)
+                    else if (c.way != "one" && Hands.on.isNotEmpty() && Hands.on.none(Hands::installed)) Hands.ready(Hands.on.first(), m)
+                    val body = withContext(Dispatchers.IO) { Engine.find(Engine.apis()); request(c, text, files, pics) }
                     c.from = Engine.call("run", body).optInt("from"); save(c)
                     follow(c, m).join()
                 }
@@ -237,6 +259,9 @@ object Talk {
      * Pictures for a model that can't see: Arin's own reader ([com.arin.selffix.VisionBridge]) reads them on the phone, and the
      * words go along. The picture is still sent too, for a model that can see after all. Videos are read for every model.
      */
+    /** The files of this message, and the last pictures of the chat: "build it" after a picture means that picture. */
+    private fun attached(c: Chat, files: List<FileIn>): List<FileIn> = (files + c.msgs.filter { it.mine }.flatMap { it.files.toList() }.filter { it.image }.takeLast(3).reversed()).distinctBy { it.path }.filter { File(it.path).exists() }
+
     private suspend fun seen(m: Msg, files: List<FileIn>): String {
         val (_, model) = Engine.brain(); val kind = com.arin.llm.Provider.Custom
         val look = files.map { com.arin.data.Attachment(it.name, kind = if (it.image) com.arin.data.Attachment.IMAGE else com.arin.data.Attachment.TEXT, path = it.path, mime = it.mime, size = it.size) }
@@ -267,12 +292,12 @@ object Talk {
         val s = com.arin.data.Settings(Prefs.app)
         val apis = Engine.apis(); val (api, model) = Engine.brain()
         val names = if (files.isEmpty()) "" else "\n(Attached, in the folder attached/: " + files.joinToString { it.name } + ")"
-        val saver = when (Prefs.saver) { "auto" -> if (c.way == "one") "lean" else "shared"; else -> Prefs.saver }
+        val saver = when (Prefs.saver) { "auto" -> if (c.way == "one") "full" else "shared"; else -> Prefs.saver }
         val team = Teams.find(c.team).takeIf { c.way == "team" }
         val skills = Skills.text(text)
-        val use = if (team != null) team.members.map { it.hand }.distinct() else Hands.on.ifEmpty { listOf("arin") } + if (c.way == "all") emptyList() else listOf("arin")
-        return json("chat" to c.id, "text" to (text + names + more).trim(), "way" to c.way, "project" to c.project.ifBlank { null }, "use" to jarr(use), "hand" to c.hand, "share" to c.share, "saver" to saver, "look" to Prefs.second, "first" to Prefs.firstWins, "apply" to Prefs.apply, "ask" to Prefs.ask,
-            "effort" to Prefs.effort.ifBlank { null }, "timeout" to Prefs.timeout * 60, "context" to (standing().trim() + skills).ifBlank { null }, "phone" to (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL),
+        val use = if (team != null) team.members.map { it.hand }.distinct() else Hands.on.filter(Hands::installed).ifEmpty { listOf("arin") }
+        return json("chat" to c.id, "text" to (text + names).trim(), "way" to c.way, "project" to c.project.ifBlank { null }, "use" to jarr(use), "hand" to c.hand, "share" to c.share, "saver" to saver, "look" to Prefs.second, "first" to Prefs.firstWins, "apply" to Prefs.apply, "ask" to Prefs.ask,
+            "effort" to Prefs.effort.ifBlank { null }, "timeout" to Prefs.timeout * 60, "context" to (standing().trim() + skills + more).ifBlank { null }, "phone" to (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL),
             "facts" to if (Prefs.useFacts && s.memoryOn) jarr(MemoryStore(Prefs.app).list().filter { it.visibleIn(c.id) }.takeLast(24).map { it.text }) else null,
             "brain" to json("api" to api?.id, "model" to if (Prefs.brainLogin.isNotEmpty()) Prefs.raw("login_model_" + Prefs.brainLogin) else model, "login" to Prefs.brainLogin.ifBlank { null }),
             "apis" to jarr(apis.map { it.json() }), "hands" to JSONObject().apply { Hands.ids.forEach { h -> put(h, Prefs.handCfg(h)) } },
@@ -307,9 +332,9 @@ object Talk {
         when (e.optString("t")) {
             "start" -> m.way = e.optString("way", m.way)
             "text" -> { if (m.clear) { m.text = ""; m.clear = false }; m.text += d }
-            "said" -> { m.said = e.optString("text"); m.clear = true }
-            "think" -> if (n <= 0) m.thought = (m.thought + d).takeLast(6000) else m.lane(n).let { it.thought = (it.thought + d).takeLast(4000) }
-            "say" -> m.lane(n).let { it.said = (it.said + d).takeLast(14000) }
+            "said" -> { m.said = e.optString("text"); m.text = ""; m.clear = false }
+            "think" -> if (n <= 0) m.thought = (m.thought + d).takeLast(6000) else if (m.way == "one") flow(m, "think", d) else m.lane(n).let { it.thought = (it.thought + d).takeLast(4000) }
+            "say" -> { m.lane(n).let { it.said = (it.said + d).takeLast(14000) }; if (m.way == "one") flow(m, "text", d) }
             "plan" -> { m.plan.clear(); e.optJSONArray("jobs").objects().forEach { m.plan += it.optString("to") to it.optString("job") } }
             "all" -> { m.by = if (e.optString("share") == "split") "All at once, split" else if (e.optString("share") == "review") "Design review" else "All at once" }
             "lane" -> m.lane(n).apply {
@@ -319,7 +344,7 @@ object Talk {
             }
             "step" -> m.lane(n).let { l ->
                 if (l.note == "Starting") l.note = "At work"
-                val id = e.optString("id"); val s = l.steps.firstOrNull { it.id == id } ?: Step(id, e.optString("kind"), e.optString("title")).also { l.steps += it }
+                val id = e.optString("id"); val s = l.steps.firstOrNull { it.id == id } ?: Step(id, e.optString("kind"), e.optString("title")).also { l.steps += it; if (m.way == "one") m.flow += Bit("step", step = it) }
                 if (e.optString("title").isNotEmpty()) s.title = e.optString("title"); if (e.has("state")) s.state = e.optString("state"); if (e.has("code") && !e.isNull("code")) s.code = e.optInt("code"); if (e.has("out")) s.out = e.optString("out"); if (e.has("diff")) s.diff = e.optString("diff"); if (e.has("secs")) s.secs = e.optDouble("secs")
             }
             "tests" -> { val t = "${e.optInt("ok")} of ${e.optInt("all")}"; if (n > 0 && m.lanes.any { it.n == n }) m.lane(n).apply { tests = t; pass = e.optBoolean("pass") }; m.tests = t; m.pass = e.optBoolean("pass"); m.testOut = e.optString("cmd") + "\n" + e.optString("out") }
@@ -333,10 +358,15 @@ object Talk {
             "missing" -> m.notes += "Not installed yet: " + e.optJSONArray("hands").strings().joinToString { Hands.name(it) }
             "undone" -> {}
             "total" -> m.use = e
-            "answer" -> { val t = e.optString("text"); if (t.isNotBlank()) m.text = t; m.state = if (e.optBoolean("ok")) "done" else if (m.text.isBlank() || m.notes.lastOrNull() == "Stopped.") "stopped" else "failed" }
+            "answer" -> { val t = e.optString("text"); if (t.isNotBlank()) { m.text = t; m.flow.lastOrNull()?.let { b -> if (b.kind == "text" && t.trim().startsWith(b.text.trim())) m.flow.removeAt(m.flow.lastIndex) } }; m.state = if (e.optBoolean("ok")) "done" else if (m.text.isBlank() || m.notes.lastOrNull() == "Stopped.") "stopped" else "failed" }
             "end" -> { m.secs = e.optDouble("secs"); if (m.state == "working") m.state = if (e.optBoolean("ok")) "done" else "stopped"; return true }
         }
         return false
+    }
+
+    private fun flow(m: Msg, kind: String, d: String) {
+        val l = m.flow.lastOrNull()
+        if (l != null && l.kind == kind) l.text += d else if (d.isNotBlank()) m.flow += Bit(kind, d.trimStart())
     }
 
     private fun done(c: Chat, m: Msg) {

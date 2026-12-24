@@ -106,7 +106,7 @@ private fun NewChat(c: Chat) = BoxWithConstraints(Modifier.fillMaxSize()) {
                 Teams.list.forEach { t -> Chip(t.name, line = true, on = c.team == t.id && c.way == "team", icon = Ico.team) { if (c.way == "team" && c.team == t.id) choose(c, "brain") else { c.team = t.id; if (t.project.isNotBlank()) c.project = t.project; c.way = "team" } } }
             }
             if (!Engine.linuxReady()) Panel(color = p.card, pad = 14.dp) { T("The harnesses need Arin's Linux (once, about 5 minutes on Wi-Fi). Until then the brain answers by itself.", 14f); Spacer(Modifier.height(10.dp)); Btn("Install Linux and a harness", kind = Kind.Violet, radius = 14.dp) { Nav.go("harnesses") } }
-            else if (Hands.ids.none(Hands::installed)) Panel(color = p.card, pad = 14.dp) { T("No harness is installed yet. Arin's own built-in one works right away; the others install with one tap.", 14f); Spacer(Modifier.height(10.dp)); Btn("Choose harnesses", kind = Kind.Violet, radius = 14.dp) { Nav.go("harnesses") } }
+            else if (Hands.ids.none(Hands::installed)) Panel(color = p.card, pad = 14.dp) { T("No harness is installed yet. The one you pick is installed by itself with your first message.", 14f); Spacer(Modifier.height(10.dp)); Btn("Choose harnesses", kind = Kind.Violet, radius = 14.dp) { Nav.go("harnesses") } }
             if (!api) Panel(color = p.card, pad = 14.dp) { T("Add your Custom API, or use your Claude or ChatGPT login.", 14f); Spacer(Modifier.height(10.dp)); Btn("Add it now", kind = Kind.Violet, radius = 14.dp) { Nav.go("apis") } }
             Spacer(Modifier.height(4.dp))
         }
@@ -135,7 +135,7 @@ private fun Talked(c: Chat) {
     var stick by remember(c) { mutableStateOf(true) }
     LaunchedEffect(c) { if (c.msgs.isNotEmpty()) st.scrollToItem(c.msgs.size, 0) }
     LaunchedEffect(st.isScrollInProgress) { if (!st.isScrollInProgress) stick = !st.canScrollForward else if (st.lastScrolledBackward) stick = false }
-    val l = c.msgs.lastOrNull(); val size = c.msgs.size to ((l?.text?.length ?: 0) + (l?.lanes?.sumOf { it.steps.size * 3 + it.note.length } ?: 0) + (l?.quests?.size ?: 0) + (l?.notes?.size ?: 0))
+    val l = c.msgs.lastOrNull(); val size = c.msgs.size to ((l?.text?.length ?: 0) + (l?.lanes?.sumOf { it.steps.size * 3 + it.note.length } ?: 0) + (l?.flow?.sumOf { it.text.length + 1 } ?: 0) + (l?.quests?.size ?: 0) + (l?.notes?.size ?: 0))
     LaunchedEffect(size) { if (stick) { st.scrollToItem(c.msgs.size, 0) } }
     LaunchedEffect(c.msgs.size) { stick = true }
     Box(Modifier.fillMaxSize()) {
@@ -183,8 +183,9 @@ fun bytes(b: Long): String = when { b >= 1L shl 30 -> "%.1f GB".format(b / 10737
 private fun Answer(c: Chat, m: Msg) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
     val p = pal; val work = m.state == "working"; val many = m.way == "all" && m.tries.isNotEmpty() || m.by.startsWith("All at once")
     if (m.thought.isNotBlank()) Fold(if (work && m.text.isBlank() && m.lanes.isEmpty()) "Thinking" else "What the brain thought", m.thought, work && m.text.isBlank())
-    if (m.said.isNotBlank() && m.said != m.text) Rich(m.said, project = c.folder)
-    if (m.lanes.isNotEmpty()) { if (many) Tries(c, m) else Jobs(c, m) }
+    if (m.said.isNotBlank() && m.said.trim() != m.text.trim()) Rich(m.said, project = c.folder)
+    if (m.way == "one" && m.lanes.none { it.n == 0 } && (m.flow.isNotEmpty() || m.lanes.none { it.steps.isNotEmpty() })) Flow(c, m)
+    else if (m.lanes.isNotEmpty()) { if (many) Tries(c, m) else Jobs(c, m) }
     m.notes.filter { it != "Stopped." }.forEach { Row(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(9.dp)) { Icon24(if (it.startsWith("You: ")) Ico.chat else Ico.info, p.muted, 17.dp, modifier = Modifier.padding(top = 2.dp)); T(it, 13.5f, p.muted) } }
     if (m.tests.isNotEmpty() && !many) TestCard(m)
     m.quests.forEach { q -> if (q.answer.isEmpty()) AskCard(c, m, q) else if (q.kind != "command") T("${q.title} — ${q.answer}", 13.5f, p.muted, modifier = Modifier.padding(horizontal = 4.dp)) }
@@ -203,6 +204,41 @@ private fun Answer(c: Chat, m: Msg) = Column(Modifier.fillMaxWidth(), Arrangemen
             if (Prefs.showUse) m.use?.let { u -> T(usage(u), 12f, p.muted, lines = 1, modifier = Modifier.tap { Nav.go("usage") }.padding(8.dp)) }
         }
     }
+}
+
+/** A chat with one harness: its words and its steps, one after another, as they came. Steps that follow each other fold into one line. */
+@Composable
+private fun Flow(c: Chat, m: Msg) {
+    val work = m.state == "working"; val parts = ArrayList<Any>()  // a Bit, or a list of steps
+    m.flow.forEach { b -> if (b.kind == "step" && b.step != null) { val s = b.step; val l = parts.lastOrNull() as? Row1; if (l != null) l.steps += s else parts.add(Row1(arrayListOf(s))) } else if (b.text.isNotBlank()) parts.add(b) }
+    if (parts.isEmpty() && work) Row(Modifier.padding(4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Busy(16.dp); T(m.lanes.lastOrNull()?.note?.takeIf { it.isNotBlank() && it != "At work" } ?: "Thinking", 14f, pal.muted) }
+    parts.forEachIndexed { i, x ->
+        val last = work && i == parts.lastIndex
+        androidx.compose.runtime.key(i) {
+            if (x is Bit) { if (x.kind == "think") Fold(if (last) "Thinking" else "Thought", x.text, last) else Rich(x.text, project = c.folder) }
+            else if (x is Row1) Steps(x.steps, last)
+        }
+    }
+}
+
+private class Row1(val steps: ArrayList<Step>)
+
+@Composable
+private fun Steps(l: List<Step>, now: Boolean) {
+    val p = pal; var open by remember(now) { mutableStateOf(now || !Prefs.foldSteps) }
+    Column(Modifier.fillMaxWidth()) {
+        if (l.size > 1) Row(Modifier.fillMaxWidth().tap { open = !open }.heightIn(min = 40.dp).padding(horizontal = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+            val bad = l.count { it.state == "fail" }
+            if (l.any { it.state == "run" }) Busy(15.dp) else Icon24(Ico.term, p.muted, 16.dp)
+            T(whatWasDone(l) + if (bad > 0) ", $bad didn't work" else "", 13.5f, p.muted, FontWeight.Medium, modifier = Modifier.weight(1f)); Icon24(if (open) Ico.down else Ico.next, p.muted, 15.dp)
+        }
+        if (open || l.size == 1) l.forEach { StepRow(it, true) }
+    }
+}
+private fun whatWasDone(l: List<Step>): String {
+    fun n(k: Int, one: String, many: String) = if (k == 0) null else if (k == 1) one else many.replace("#", "$k")
+    val e = l.count { it.kind == "edit" }; val r = l.count { it.kind == "read" }; val c = l.count { it.kind == "cmd" }
+    return listOfNotNull(n(e, "changed a file", "# changes to files"), n(r, "read a file", "read # files"), n(c, "ran a command", "ran # commands"), n(l.size - e - r - c, "one more step", "# more steps")).joinToString().replaceFirstChar { it.uppercase() }
 }
 
 /** "3 requests, 4.1k words in" — short, and what was saved. */
@@ -271,10 +307,10 @@ fun StepRow(s: Step, more: Boolean) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             if (s.state == "run") Busy(15.dp) else Icon24(when (s.kind) { "edit" -> Ico.edit; "read" -> Ico.eye; "cmd" -> Ico.term; else -> Ico.bolt }, if (s.state == "fail") p.warn else p.muted, 16.dp)
             Mono(s.title.ifBlank { s.kind }.lineSequence().first(), 12.5f, lines = if (open) 6 else 1, modifier = Modifier.weight(1f))
-            val c = s.code; if (s.state == "fail") T(if (c != null) "stopped, $c" else "failed", 12f, p.warn) else if (s.secs >= 1) T(time(s.secs), 12f, p.muted)
+            val c = s.code; if (s.state == "fail") T(if (c != null) "stopped, $c" else "failed", 12f, p.warn) else if (s.state == "run") { var t by remember(s) { mutableStateOf(0) }; LaunchedEffect(s) { while (true) { t = ((System.currentTimeMillis() - s.born) / 1000).toInt(); kotlinx.coroutines.delay(1000) } }; if (t >= 2) T(time(t.toDouble()), 12f, p.muted) } else if (s.secs >= 1) T(time(s.secs), 12f, p.muted)
         }
         if (open) Column(Modifier.fillMaxWidth().background(p.code).horizontalScroll(rememberScrollState()).padding(12.dp)) {
-            if (s.diff.isNotBlank()) T(remember(s.diff, p) { Hue.diff(s.diff.take(12000), p) }, 12f, font = Fonts.of(Prefs.fontCode)) else SelectionContainer { Mono((if (s.title.contains('\n')) s.title + "\n\n" else "") + s.out.ifBlank { "No output" }.takeLast(8000), 12f, p.soft) }
+            if (s.diff.isNotBlank()) T(remember(s.diff, p) { Hue.diff(s.diff.take(12000), p) }, 12f, font = Fonts.of(Prefs.fontCode)) else SelectionContainer { Mono((if (s.title.contains('\n')) s.title + "\n\n" else "") + s.out.ifBlank { if (s.state == "run") "Running…" else "It printed nothing" }.takeLast(8000), 12f, p.soft) }
         }
     }
 }

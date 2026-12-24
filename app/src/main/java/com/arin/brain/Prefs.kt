@@ -18,7 +18,7 @@ object Prefs {
         private set
 
     /** Every choice is read here, once and before the first page is drawn, so no page can meet one that is made while it is being drawn. */
-    fun load(c: Context) { app = c.applicationContext; sp = app.getSharedPreferences("arin_brain", Context.MODE_PRIVATE); all.forEach { it.st() } }
+    fun load(c: Context) { app = c.applicationContext; sp = app.getSharedPreferences("arin_brain", Context.MODE_PRIVATE); if (!sp.getBoolean("chat417", false)) sp.edit().putBoolean("chat417", true).remove("way").apply(); all.forEach { it.st() } }
     private val all = ArrayList<Pref<*>>()
 
     class Pref<T>(private val key: String, private val normal: T) {
@@ -71,7 +71,7 @@ object Prefs {
     var language by Pref("language", "")
 
     // ---- who does the work
-    var way by Pref("way", "brain")                  // brain | all | one | mission | review
+    var way by Pref("way", "one")                    // brain | all | one | mission | review
     var hand by Pref("hand", "claude")
     var share by Pref("share", "same")               // same | split
     var second by Pref("second_look", "big")         // never | big | always

@@ -247,7 +247,7 @@ class Run(threading.Thread):
         return have or ["arin"]
 
     def rules(self, h, mode, notes, extra=""):
-        s = saver.RULES if mode == "shared" else "" if not self.cfg(h)["login"] else saver.LEAN
+        s = saver.RULES if mode == "shared" else saver.FULL if mode == "full" else "" if not self.cfg(h)["login"] else saver.LEAN
         ctx = self.standing()
         parts = [s, "THE OWNER'S STANDING INSTRUCTIONS\n" + ctx if ctx else "", "WHAT HAPPENED BEFORE IN THIS CHAT\n" + self.c.notes() if self.c.notes() else "", "PROJECT NOTES\n" + notes if notes else "", extra]
         return "\n\n".join(p for p in parts if p)
@@ -276,7 +276,7 @@ class Run(threading.Thread):
         if not c["login"] and not c["model"]:
             raise RuntimeError(f"Pick a model for {c['api'].get('name') or 'your API'} first.")
         tag = f"[arin job {self.id}-{n}]"
-        body = ("JOB: " + text + (f"\nYOUR WAY: {angle}" if angle else "")).strip()
+        body = text.strip() if mode == "full" and not angle else ("JOB: " + text + (f"\nYOUR WAY: {angle}" if angle else "")).strip()
         name = who or NAMES[h]
         line = saver.Line(uuid.uuid4().hex, h, n, cwd, os.path.join(self.c.home, "run"), c["api"], c["model"], mode, self.rules(h, mode, notes, saver.SUMMARY if final else ""), body, self.c.emit,
                           lambda k, t, ref: self.c.ask(k, t, ref, body=name), tag, effort or c["effort"], gate, self.r.get("ask") or "never", self.r.get("timeout") or 900, self.c.always)
@@ -289,7 +289,7 @@ class Run(threading.Thread):
             if h == "arin":
                 self.alone(line, pictures)
             else:
-                own = "\n\n".join(x for x in (self.standing(), saver.SUMMARY if final else "") if x)
+                own = "\n\n".join(x for x in (saver.FULL, self.standing(), saver.SUMMARY if final else "") if x)
                 for turn in range(3):
                     p = self.e.hands.start(h, tag + "\n" + (body if mode != "shared" or c["login"] else text), line, os.path.join(self.c.home, "homes", h), cwd, c["login"], c["model"], again, mode,
                                            line.system if mode != "full" else own, self.r.get("mcp") if mode != "shared" else None, effort or c["effort"])

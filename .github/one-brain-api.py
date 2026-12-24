@@ -36,6 +36,8 @@ def steps_for(job):
         return [{"edits": [{"path": "test_page.py", "new": TEST}], "then": "python3 -m unittest -v test_page 2>&1 | tail -6"}, {"text": "Two tests pass: seven days are shown, and the page fits a phone."}]
     if "seven day" in low or "7-day" in low:
         return [{"edits": [{"path": "index.html", "new": PAGE}, {"path": "style.css", "new": CSS}, {"path": "app.js", "new": JS}]}, {"text": "I built the page in three files: index.html, style.css and app.js. It shows seven days."}]
+    if "two steps" in low:
+        return [{"cmd": "echo first; sleep 4"}, {"cmd": "echo second"}, {"text": "Both steps are done."}]
     if "ready.txt" in low:
         return [{"cmd": "printf ready > ready.txt && cat ready.txt"}, {"text": "Done. The file says ready."}]
     if "phone" in low and "battery" in low:
@@ -54,6 +56,9 @@ def think(q):
     asked = "Summary — what I did" in system or "Summary — what I did" in last
     if "From the facts alone" in system:
         return "text", END.strip()
+    if "read the earlier picture" in last.lower():
+        t = "\n".join(words(x.get("content")) for x in m); i = t.find("ALL TEXT IN THE PICTURE")
+        return "text", "It says: " + (t[i + 24:i + 160] if i >= 0 else "nothing reached me")
     if "one complete small app" in system:
         return "text", MINI
     if "colour theme" in last:
