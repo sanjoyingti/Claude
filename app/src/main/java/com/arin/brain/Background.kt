@@ -82,7 +82,7 @@ class BrainService : Service() {
         fun askOutside(chat: Chat, q: Quest) {
             if (ArinApp.inForeground) return
             channels()
-            val b = NotificationCompat.Builder(c, ALERTS).setSmallIcon(R.drawable.ic_notify).setContentTitle(q.title).setContentText(q.ref.ifBlank { chat.title }).setStyle(NotificationCompat.BigTextStyle().bigText(q.ref.ifBlank { q.body }.take(900))).setAutoCancel(true).setContentIntent(door("chat", chat.id))
+            val b = NotificationCompat.Builder(c, ALERTS).setSmallIcon(R.drawable.ic_notify).setContentTitle(if (q.kind == "command") q.wish() else q.title).setContentText(if (q.kind == "command") q.title else chat.title).setStyle(NotificationCompat.BigTextStyle().bigText((if (q.kind == "command") q.title else q.body.ifBlank { chat.title }).take(900))).setAutoCancel(true).setContentIntent(door("chat", chat.id))
             when (q.kind) {
                 "command" -> { b.addAction(0, "Allow once", button("yes", chat.id, q.id, "yes")); b.addAction(0, "Always", button("yes", chat.id, q.id, "always")); b.addAction(0, "Don't", button("yes", chat.id, q.id, "no")) }
                 "apply" -> { b.addAction(0, "Use it", button("yes", chat.id, q.id, q.options.firstOrNull() ?: "yes")); b.addAction(0, "Don't", button("yes", chat.id, q.id, "no")) }

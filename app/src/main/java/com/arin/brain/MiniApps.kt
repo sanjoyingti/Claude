@@ -84,6 +84,7 @@ class MiniAppActivity : androidx.activity.ComponentActivity() {
         @Suppress("DEPRECATION") setTaskDescription(ActivityManager.TaskDescription(a.name, Pins.picture("", android.graphics.Color.parseColor(a.color), a.mark)))
         val host = "m$id.mini.arin"; val loader = WebViewAssetLoader.Builder().setDomain(host).addPathHandler("/", WebViewAssetLoader.InternalStoragePathHandler(this, a.dir)).build(); val errors = mutableStateListOf<String>()
         val w = WebView(this).apply {
+            fill()
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false; addJavascriptInterface(MiniBridge(id, this), "ArinPhone")
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? { if (r.url.path == "/arin.js") return WebResourceResponse("text/javascript", "utf-8", MiniBridge.JS.byteInputStream()); if (r.isForMainFrame && r.url.host == host) { val h = a.page.readText(); val i = Regex("(?i)<head[^>]*>").find(h)?.range?.last?.plus(1) ?: 0; return WebResourceResponse("text/html", "utf-8", (h.substring(0, i) + "<script src=\"/arin.js\"></script>" + h.substring(i)).byteInputStream()) }; return loader.shouldInterceptRequest(r.url) }

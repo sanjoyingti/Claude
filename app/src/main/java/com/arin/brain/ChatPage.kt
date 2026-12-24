@@ -327,8 +327,8 @@ private fun TestCard(m: Msg) {
 private fun AskCard(c: Chat, m: Msg, q: Quest) {
     val p = pal; var own by remember { mutableStateOf("") }
     Panel(color = p.card, pad = 14.dp) {
-        T(if (q.kind == "command") "${q.body.lineSequence().first()} wants to ${q.title.replaceFirstChar { it.lowercase() }}" else q.title, 15f, weight = FontWeight.Medium)
-        if (q.kind == "command") Mono(q.ref, 13f, p.soft, Modifier.padding(top = 4.dp), lines = 8) else if (q.kind == "apply") T("Your project has not changed yet.", 13.5f, p.soft) else if (q.body.isNotBlank()) T(q.body, 13.5f, p.soft)
+        T(if (q.kind == "command") q.wish() else q.title, 15f, weight = FontWeight.Medium)
+        if (q.kind == "command") Mono(q.title, 13f, p.soft, Modifier.padding(top = 6.dp), lines = 8) else if (q.kind == "apply") T("Your project has not changed yet.", 13.5f, p.soft) else if (q.body.isNotBlank()) T(q.body, 13.5f, p.soft)
         Spacer(Modifier.height(12.dp))
         when (q.kind) {
             "command" -> Row(Modifier, Arrangement.spacedBy(8.dp)) { Btn("Allow once", Modifier.weight(1.1f), Kind.Violet, radius = 13.dp) { Talk.answer(c, q, "yes") }; Btn("Always", Modifier.weight(1f), Kind.VioletLine, radius = 13.dp) { Talk.answer(c, q, "always") }; Btn("Don't", Modifier.weight(1f), Kind.VioletLine, radius = 13.dp) { Talk.answer(c, q, "no") } }

@@ -26,6 +26,8 @@ class Lane(val n: Int) {
 
 /** A question the engine waits for: may it run a command, take a change, or which of two answers. */
 class Quest(val id: String, val kind: String, val title: String, val ref: String, val options: List<String>, val body: String) {
+    /** "Codex wants to run a command": the command itself is the title. */
+    fun wish() = body.lineSequence().first().ifBlank { "A harness" } + if (title.startsWith("Edit ")) " wants to change files" else " wants to run a command"
     var answer by mutableStateOf("")
     fun json() = json("id" to id, "k" to kind, "t" to title, "r" to ref, "o" to jarr(options), "b" to body.take(3000), "a" to answer)
     companion object { fun of(j: JSONObject) = Quest(j.optString("id"), j.optString("k"), j.optString("t"), j.optString("r"), j.optJSONArray("o").strings(), j.optString("b")).apply { answer = j.optString("a") } }
@@ -89,6 +91,16 @@ object Hands {
         withContext(Dispatchers.Main) { rows.forEach { j -> val i = Info(j.optString("id"), j.optBoolean("installed"), j.optString("version"), j.optString("tested"), j.optString("size"), j.optString("good"), j.optString("login"), j.optBoolean("loggedIn")); info[i.id] = i; Prefs.raw("has_" + i.id, if (i.installed) "1" else "") } }
     }
 
+    /** Arin's own Linux, installed by Arin's own code, with Arin's own progress card, which goes away at the end. */
+    suspend fun linux(say: (String) -> Unit = {}) {
+        if (Engine.linuxReady()) return
+        val card = com.arin.selffix.InstallProgress
+        withContext(Dispatchers.Main) { card.begin(Prefs.app, "Installing Arin's Linux") }
+        try { com.arin.terminal.Linux.install(Prefs.app) { l -> card.onLine(l); say(l.trim().lines().last().take(140)) } }
+        finally { withContext(NonCancellable + Dispatchers.Main) { delay(300); card.end() } }
+        if (!Engine.linuxReady()) throw BrainError("Linux could not be installed. Look at Arin's settings, Linux, for the reason.")
+    }
+
     /** Installs one after another; Linux is installed first if it's missing. */
     fun install(h: String, newest: Boolean = false) {
         if (installing.isNotEmpty()) { if (h != installing && h !in waiting) waiting += h; return }
@@ -96,8 +108,8 @@ object Hands {
         bg.launch(Dispatchers.IO) {
             BrainService.hold("install")
             try {
-                if (!Engine.linuxReady()) { say("Installing Arin's Linux first"); com.arin.terminal.Linux.install(Prefs.app) { say(it.trim().lines().last().take(140)) } }
-                if (!Engine.linuxReady()) throw BrainError("Linux could not be installed. Look at Arin's settings, Linux, for the reason.")
+                if (!Engine.linuxReady()) say("Installing Arin's Linux first")
+                linux(::say)
                 var from = Engine.call("install", json("hand" to h, "newest" to newest)).optInt("from")
                 while (true) {
                     val r = Engine.call("events", json("chat" to "_install", "from" to from, "wait" to 20)); from = r.optInt("next", from)

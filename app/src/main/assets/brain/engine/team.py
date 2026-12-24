@@ -75,11 +75,13 @@ class Chat:
             e = {**e, "i": self.seq, "at": round(time.time(), 2)}
             last = self.events[-1] if self.events else None
             # Streamed words are joined, so a long answer is a few events and not thousands.
-            if last and e["t"] in ("say", "think", "text") and last["t"] == e["t"] and last.get("n") == e.get("n") and len(last["d"]) < 400 and e["at"] - last["at"] < 0.4:
+            words = e["t"] in ("say", "think", "text")
+            if last and words and last["t"] == e["t"] and last.get("n") == e.get("n") and len(last["d"]) < 400 and e["at"] - last["at"] < 0.4:
+                last["_"].append((self.seq, len(last["d"])))
                 last["d"] += e["d"]
                 last["i"] = self.seq
             else:
-                self.events.append(e)
+                self.events.append({**e, "_": [(self.seq, 0)]} if words else e)
             self.cv.notify_all()
         if e["t"] not in ("say", "think", "text", "use"):
             with open(self.file, "a") as f:
@@ -90,7 +92,15 @@ class Chat:
         with self.cv:
             while self.seq <= i and time.time() < end:
                 self.cv.wait(max(0.05, end - time.time()))
-            return [e for e in self.events if e["i"] > i], self.seq
+            return [self.fresh(e, i) for e in self.events if e["i"] > i], self.seq
+
+    @staticmethod
+    def fresh(e, i):
+        """A joined event for a reader who has had a part of it already: only the words that are new to it."""
+        if "_" not in e:
+            return e
+        at = next((o for s, o in e["_"] if s > i), 0)
+        return {**{k: v for k, v in e.items() if k != "_"}, "d": e["d"][at:]}
 
     def note(self, line):
         self.state["notes"] = (self.state["notes"] + [re.sub(r"\s+", " ", line).strip()[:400]])[-24:]

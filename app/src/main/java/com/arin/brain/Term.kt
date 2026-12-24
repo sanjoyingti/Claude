@@ -33,11 +33,15 @@ import org.json.JSONTokener
 /** A web page inside Arin that is typed into: keyboards must not change or hold back the letters. */
 @SuppressLint("ViewConstructor")
 class KeysView(c: Context, private val plain: Boolean) : WebView(c) {
+    init { fill() }
     override fun onCreateInputConnection(o: EditorInfo): InputConnection? = super.onCreateInputConnection(o).also {
         if (plain) o.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         o.imeOptions = o.imeOptions or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
     }
 }
+
+/** Without this a web page inside Compose has no height of its own, and everything measured by the screen (100vh) is empty. */
+fun WebView.fill() { layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT) }
 
 /** The colours of the theme, for the editor's and the terminal's own pages. */
 fun webLook(p: Pal, bg: androidx.compose.ui.graphics.Color = p.code) = json("bg" to bg.css(), "text" to p.text.css(), "accent" to p.accent.css(), "pick" to mix(bg, p.accent, .35f).css(), "dim" to p.muted.css(), "row" to mix(bg, p.text, .05f).css(), "panel" to p.panel2.css(), "line" to p.line2.css(), "fill" to p.fill.css(), "on" to p.onAccent.css(), "ok" to p.ok.css(), "warn" to p.warn.css(), "amber" to p.amber.css(),

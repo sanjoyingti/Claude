@@ -144,7 +144,7 @@ fun Rich(text: String, size: Float = 15.5f * Prefs.sizeChat, project: String = "
 @Composable
 private fun Grid(rows: List<List<String>>, p: Pal) {
     val n = rows.maxOf { it.size }
-    val w = remember(rows) { (0 until n).map { c -> (rows.maxOf { it.getOrElse(c) { "" }.length } * 7.6f + 26f).coerceIn(56f, 230f) } }
+    val w = remember(rows) { (0 until n).map { c -> (rows.maxOf { it.getOrElse(c) { "" }.length } * 8.8f + 30f).coerceIn(60f, 240f) } }
     Column(Modifier.clip(RoundedCornerShape(14.dp)).background(p.panel)) {
         rows.forEachIndexed { i, r ->
             if (i > 0) Box(Modifier.width(w.sum().dp).height(1.dp).background(p.line))
@@ -182,15 +182,16 @@ private fun runCode(lang: String, code: String, project: String) = onMain {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebBlock(s: String, kind: String) {
-    val p = pal; val key = kind + p.name + s.hashCode(); var h by remember(key) { mutableIntStateOf(heights[key] ?: if (kind == "text") 28 else 60) }; val size = 15.5f * Prefs.sizeChat * Prefs.sizeApp
+    val p = pal; val id = kind + p.name + s.hashCode(); val h = remember { mutableIntStateOf(heights[id] ?: if (kind == "text") 28 else 60) }; val size = 15.5f * Prefs.sizeChat * Prefs.sizeApp
+    val now = rememberUpdatedState(s); val nowKey = rememberUpdatedState(id)
     Box(Modifier.fillMaxWidth().then(if (kind == "mermaid") Modifier.clip(RoundedCornerShape(14.dp)).background(p.panel).tap("Open the diagram large") { Nav.go("diagram", s) } else Modifier).padding(if (kind == "mermaid") 10.dp else 0.dp)) {
-        AndroidView({ c ->
+        key(p.name, kind, size) { AndroidView({ c ->
             WebView(c).apply {
-                setBackgroundColor(0); isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = kind == "maths"; settings.javaScriptEnabled = true; isLongClickable = false; if (kind == "mermaid") setOnTouchListener { _, _ -> false }
-                addJavascriptInterface(object { @JavascriptInterface fun tall(n: Int) { onMain { if (n > 0 && n != h) { h = n; heights[key] = n } } } }, "Arin")
+                fill(); tag = id; setBackgroundColor(0); isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = kind == "maths"; settings.javaScriptEnabled = true; isLongClickable = false; if (kind == "mermaid") setOnTouchListener { _, _ -> false }
+                addJavascriptInterface(object { @JavascriptInterface fun text() = now.value; @JavascriptInterface fun tall(n: Int) { onMain { if (n > 0 && n != h.intValue) { h.intValue = n; heights[nowKey.value] = n } } } }, "Arin")
                 loadDataWithBaseURL("file:///android_asset/brain/web/", page(s, kind, p, size), "text/html", "utf-8", null)
             }
-        }, Modifier.fillMaxWidth().height(h.dp), onRelease = { it.destroy() })
+        }, Modifier.fillMaxWidth().height(h.intValue.dp), update = { w -> if (w.tag != id) { w.tag = id; w.evaluateJavascript("window.show&&show()", null) } }, onRelease = { it.destroy() }) }
     }
 }
 private val heights = HashMap<String, Int>()
@@ -199,12 +200,13 @@ private val heights = HashMap<String, Int>()
 fun page(s: String, kind: String, p: Pal, size: Float, zoom: Boolean = false): String {
     val js = JSONObject.quote(s).replace("</", "<\\/")
     val head = "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1${if (zoom) "" else ",user-scalable=no"}'><style>body{margin:0;color:${p.text.css()};font:${size}px/1.45 Roboto,sans-serif;overflow-wrap:break-word;${if (zoom) "padding:14px" else ""}}code{background:${p.panel3.css()};border-radius:5px;padding:0 4px}#x{display:flow-root}#x .katex-display{margin:4px 0;padding:3px 0;overflow-x:auto;overflow-y:hidden}a{color:${p.accent.css()}}svg{max-width:100%${if (zoom) ";height:auto" else ""}}pre{white-space:pre-wrap;color:${p.warn.css()}}</style>"
-    val tell = "function tell(){window.Arin&&Arin.tall(Math.ceil(document.getElementById('x').getBoundingClientRect().height)+2)}"
-    if (kind == "mermaid") return "$head<script src=mermaid.min.js></script></head><body><div id=x></div><script>$tell;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'base',themeVariables:{darkMode:${p.dark},background:'${p.panel.css()}',primaryColor:'${p.panel3.css()}',primaryTextColor:'${p.text.css()}',primaryBorderColor:'${p.accent.css()}',lineColor:'${p.soft.css()}',secondaryColor:'${p.card.css()}',tertiaryColor:'${p.fill.css()}',fontFamily:'Roboto',fontSize:'15px'}});mermaid.render('d',$js).then(function(r){document.getElementById('x').innerHTML=r.svg;tell()}).catch(function(e){var q=document.createElement('pre');q.textContent=$js;document.getElementById('x').appendChild(q);tell()})</script></body></html>"
-    return "$head<link rel=stylesheet href=katex.min.css><script src=katex.min.js></script><script src=mhchem.min.js></script></head><body><div id=x></div><script>$tell;var s=$js,x=document.getElementById('x');" +
+    // The page asks for its text itself, so an answer that is still being written is drawn again without loading the page again.
+    val tell = "var x=document.getElementById('x');function tell(){window.Arin&&Arin.tall(Math.ceil(x.getBoundingClientRect().height)+2)}function text(){return window.Arin&&Arin.text?Arin.text():$js}"
+    if (kind == "mermaid") return "$head<script src=mermaid.min.js></script></head><body><div id=x></div><style>#x .nodeLabel,#x .edgeLabel,#x .cluster-label,#x .messageText,#x .actor>tspan,#x .titleText,#x .taskText,#x .legend text{color:${p.text.css()}!important;fill:${p.text.css()}!important}</style><script>$tell;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'base',themeVariables:{darkMode:${p.dark},background:'${p.panel.css()}',primaryColor:'${p.panel3.css()}',primaryTextColor:'${p.text.css()}',primaryBorderColor:'${p.accent.css()}',lineColor:'${p.soft.css()}',secondaryColor:'${p.card.css()}',tertiaryColor:'${p.fill.css()}',fontFamily:'Roboto',fontSize:'15px'}});var n=0;function show(){var s=text(),k=++n;mermaid.render('d'+k,s).then(function(r){if(k==n){x.innerHTML=r.svg;tell()}}).catch(function(e){if(k==n){x.textContent='';var q=document.createElement('pre');q.textContent=s;x.appendChild(q);tell()}})}show();window.ResizeObserver&&new ResizeObserver(tell).observe(x)</script></body></html>"
+    return "$head<link rel=stylesheet href=katex.min.css><script src=katex.min.js></script><script src=mhchem.min.js></script></head><body><div id=x></div><script>$tell;function show(){var s=text();x.textContent='';" +
         (if (kind == "maths") "try{katex.render(s,x,{displayMode:true,throwOnError:false,trust:false})}catch(e){x.textContent=s}" else
             "var rx=/\\\\\\((.+?)\\\\\\)|\\\$((?:[^\$\\n\\\\]|\\\\.)+?)\\\$|\\*\\*(.+?)\\*\\*|`([^`]+)`|\\*([^*\\n]+)\\*/g,at=0,m;while(m=rx.exec(s)){x.appendChild(document.createTextNode(s.slice(at,m.index)));at=rx.lastIndex;var e=document.createElement(m[3]?'b':m[4]?'code':m[5]?'i':'span');if(m[1]||m[2]){try{katex.render(m[1]||m[2],e,{throwOnError:false})}catch(z){e.textContent=m[0]}}else e.textContent=m[3]||m[4]||m[5];x.appendChild(e)}x.appendChild(document.createTextNode(s.slice(at)));") +
-        "tell();document.fonts&&document.fonts.ready.then(tell);window.addEventListener('resize',tell);window.ResizeObserver&&new ResizeObserver(tell).observe(x)</script></body></html>"
+        "tell()}show();document.fonts&&document.fonts.ready.then(tell);window.addEventListener('resize',tell);window.ResizeObserver&&new ResizeObserver(tell).observe(x)</script></body></html>"
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -213,7 +215,7 @@ fun DiagramPage(s: String) {
     val p = pal
     Column(Modifier.fillMaxSize()) {
         TopBar("Diagram") { IconBtn(Ico.copy, "Copy its text") { Out.copy(s) } }
-        AndroidView({ c -> WebView(c).apply { setBackgroundColor(0); settings.javaScriptEnabled = true; settings.builtInZoomControls = true; settings.displayZoomControls = false; settings.useWideViewPort = true; loadDataWithBaseURL("file:///android_asset/brain/web/", page(s, "mermaid", p, 16f, true), "text/html", "utf-8", null) } }, Modifier.weight(1f).fillMaxWidth(), onRelease = { it.destroy() })
+        AndroidView({ c -> WebView(c).apply { fill(); setBackgroundColor(0); settings.javaScriptEnabled = true; settings.builtInZoomControls = true; settings.displayZoomControls = false; settings.useWideViewPort = true; loadDataWithBaseURL("file:///android_asset/brain/web/", page(s, "mermaid", p, 16f, true), "text/html", "utf-8", null) } }, Modifier.weight(1f).fillMaxWidth(), onRelease = { it.destroy() })
         Spacer(Modifier.navigationBarsPadding())
     }
 }
