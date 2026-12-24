@@ -15,6 +15,7 @@ class SpeechMap(pcm: FloatArray, detector: SpeechDetector?) {
     private val threshold: Float
     private val loud: BooleanArray
     private val speech: BooleanArray
+    private val maybe: BooleanArray
 
     /** True when the voice detector was used, false when only loudness is known. */
     val exact: Boolean
@@ -28,15 +29,16 @@ class SpeechMap(pcm: FloatArray, detector: SpeechDetector?) {
         loud = BooleanArray(level.size) { level[it] > threshold }
         val probs = if (level.isEmpty()) null else detector?.probabilities(pcm)
         exact = probs != null
-        speech = if (probs == null) loud.copyOf() else fromProbabilities(probs)
+        speech = if (probs == null) loud.copyOf() else fromProbabilities(probs, 0.45f, 0.25f)
+        maybe = if (probs == null) loud.copyOf() else fromProbabilities(probs, 0.12f, 0.08f)
     }
 
-    private fun fromProbabilities(p: FloatArray): BooleanArray {
-        // on above 0.45, off again below 0.25, so soft word endings still count
+    /** On above [start], off again below [stop], so soft word endings still count. */
+    private fun fromProbabilities(p: FloatArray, start: Float, stop: Float): BooleanArray {
         val on = BooleanArray(p.size)
         var active = false
         for (i in p.indices) {
-            active = if (active) p[i] > 0.25f else p[i] > 0.45f
+            active = p[i] > if (active) stop else start
             on[i] = active
         }
         return BooleanArray(level.size) { i -> on.getOrElse((i * frameMs + frameMs / 2) / 32) { false } }
@@ -58,6 +60,26 @@ class SpeechMap(pcm: FloatArray, detector: SpeechDetector?) {
     /** Stretches of speech in [from, to]; pauses shorter than [joinMs] don't split them. */
     fun spans(from: Long, to: Long, joinMs: Long = 300, minMs: Long = 100): List<LongRange> =
         runs(from, to, joinMs, minMs) { speech[it] }
+
+    /**
+     * The parts worth listening to, with some room around them: everything that has even a small chance of being a
+     * voice. Only pauses longer than about a second are left out, and nothing is longer than [maxMs].
+     */
+    fun windows(maxMs: Long): List<LongRange> {
+        val end = level.size.toLong() * frameMs
+        val out = ArrayList<LongRange>()
+        for (r in runs(0, end, 1000, 40) { maybe[it] }) {
+            var a = maxOf(r.first - ROOM_MS, out.lastOrNull()?.last ?: 0)
+            val b = minOf(r.last + ROOM_MS, end)
+            while (b - a > maxMs) {
+                val cut = quietestCut(a + maxMs - 4000, 3800)
+                out += a..cut
+                a = cut
+            }
+            out += a..b
+        }
+        return out
+    }
 
     /** Speech that no line covers. A word covers only as long as it can take to say, not a stretched-out time stamp. */
     fun uncovered(lines: List<Line>, from: Long, to: Long, minMs: Long): List<LongRange> {
@@ -115,6 +137,8 @@ class SpeechMap(pcm: FloatArray, detector: SpeechDetector?) {
             var t = e
             while (t > l.endMs - 600 && t > s + 300 && !isLoud(t)) t -= frameMs
             if (isLoud(t)) e = t + frameMs
+        } else {
+            while (e < l.endMs + 400 && isLoud(e)) e += frameMs
         }
         return l.copy(startMs = s, endMs = maxOf(e, s + 200))
     }
@@ -143,5 +167,9 @@ class SpeechMap(pcm: FloatArray, detector: SpeechDetector?) {
             }
         }
         return best
+    }
+
+    private companion object {
+        const val ROOM_MS = 450L
     }
 }

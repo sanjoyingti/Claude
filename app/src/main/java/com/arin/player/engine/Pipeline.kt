@@ -55,7 +55,9 @@ class Pipeline(
                 lines = lines + recheck(audio, map, rest.take(MAX_SINGLE), lines, other, lang, attempt + 1, together = false)
             }
         }
-        lines = lines.sortedBy { it.startMs }.map(map::refine)
+        // the same border for both neighbours: every word belongs to exactly one piece
+        lines = lines.sortedBy { it.startMs }.mapNotNull { onlyBetween(it, a, b, lang) }
+        lines = LineBuilder.joinLeftovers(lines, lang).map(map::refine)
         val english = translate(lines, lang, engine, audio, map, times)
         return PieceResult(lang, english.map { it.shifted(offsetMs) }.sortedBy { it.startMs })
     }
@@ -111,9 +113,39 @@ class Pipeline(
     }
 
     private suspend fun hear(t: Transcriber, audio: FloatArray, map: SpeechMap, how: Listen): ChunkResult {
+        if (t.windowMs > 0) return hearWindows(t, audio, map, how)
         val r = t.transcribe(audio.padded(PAD_MS), how.copy(speech = map.spans(0, audio.durationMs(), 500).map { it.first + PAD_MS..it.last + PAD_MS }))
         return r.copy(lines = r.lines.map { it.shifted(-PAD_MS.toLong()) })
     }
+
+    /** For engines with a short window: only the parts with voices, as many as fit into each window. */
+    private suspend fun hearWindows(t: Transcriber, audio: FloatArray, map: SpeechMap, how: Listen): ChunkResult {
+        // a part the user wants again is heard with all its pauses
+        val all = how.attempt > 0 && audio.durationMs() <= t.windowMs
+        val windows = if (all) listOf(0L..audio.durationMs()) else map.windows(t.windowMs - 1000)
+        val batches = Splice.batches(windows, t.windowMs)
+        suspend fun hear(batch: List<LongRange>, how: Listen): ChunkResult {
+            val splice = Splice(audio, batch)
+            val speech = batch.flatMapIndexed { i, w -> map.spans(w.first, w.last, 500).map { splice.toSplice(i, it) } }
+            val r = t.transcribe(splice.pcm, how.copy(speech = speech))
+            return r.copy(lines = splice.back(r.lines, r.lang))
+        }
+        if (batches.isEmpty()) return ChunkResult("", emptyList())
+        val heard = batches.map { hear(it, how) }
+        // one piece is in one language: the one with the most surely recognised text
+        val lang = heard.groupBy { it.lang }.maxByOrNull { (_, r) ->
+            r.sumOf { x -> x.lines.sumOf { it.text.length } * maxOf(0.1, 1.2 + x.confidence) }
+        }!!.key
+        val same = heard.mapIndexed { i, r ->
+            if (r.lang == lang || r.lines.isEmpty()) r else hear(batches[i], how.copy(forceLang = lang))
+        }
+        val weight = same.sumOf { it.lines.size }.coerceAtLeast(1)
+        val confidence = same.sumOf { it.confidence.toDouble() * it.lines.size } / weight
+        return ChunkResult(lang, same.flatMap { it.lines }.sortedBy { it.startMs }, confidence.toFloat())
+    }
+
+    /** More text than anyone can say in that time: the model lost track of the time. */
+    private fun impossible(l: Line) = l.text.length > 12 && l.endMs - l.startMs < l.text.length * 20L
 
     private fun covers(r: ChunkResult, map: SpeechMap): Float =
         clean(r.lines, map).sumOf { ((it.endMs - it.startMs) * map.speechShare(it.startMs, it.endMs)).toDouble() }.toFloat()
@@ -169,6 +201,7 @@ class Pipeline(
             }
             for (l in clean(splice.back(r.lines, lang), map)) {
                 val new = onlyIn(l, gaps, lang) ?: continue
+                if (impossible(new)) continue
                 if (isFiller(new.text) && (new.confidence < -0.7f || new.noSpeech > 0.6f)) continue
                 val alreadyThere = (known + found).any { k ->
                     k.startMs < new.endMs + 1200 && k.endMs > new.startMs - 1200 && similarity(k.text, new.text) > 0.75f
@@ -184,6 +217,19 @@ class Pipeline(
         fun inside(t: Long) = gaps.any { t >= it.first - 200 && t <= it.last + 200 }
         if (l.words.isEmpty()) return l.takeIf { inside(l.midMs) }
         val mine = l.words.filter { inside((it.startMs + it.endMs) / 2) }
+        if (mine.isEmpty()) return null
+        if (mine.size == l.words.size) return l
+        val text = mine.joinToString(if (LineBuilder.isNoSpace(lang)) "" else " ") { it.text }
+        return l.copy(startMs = mine.first().startMs, endMs = mine.last().endMs, text = text, words = mine)
+    }
+
+    /** The words of [l] spoken in [a]..[b]. A line without word times stays whole; the store sorts that out. */
+    private fun onlyBetween(l: Line, a: Long, b: Long, lang: String): Line? {
+        if (l.words.isEmpty()) return l
+        val mine = l.words.filter { w ->
+            val spoken = w.startMs + minOf(w.endMs - w.startMs, 150 + 50L * w.text.length) / 2
+            spoken >= a - 60 && spoken < b + 60
+        }
         if (mine.isEmpty()) return null
         if (mine.size == l.words.size) return l
         val text = mine.joinToString(if (LineBuilder.isNoSpace(lang)) "" else " ") { it.text }
@@ -215,13 +261,13 @@ class Pipeline(
         }
         if (english.all { it.isNullOrBlank() }) {
             val direct = try {
-                engine.audioToEnglish(audio.padded(PAD_MS))
+                directEnglish(engine, audio, map)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
-            val spoken = direct?.lines?.map { it.shifted(-PAD_MS.toLong()).copy(words = emptyList()) }?.let { clean(it, map) }.orEmpty()
+            val spoken = direct?.map { it.copy(words = emptyList()) }?.let { clean(it, map) }.orEmpty()
             if (spoken.isNotEmpty()) {
                 // whatever the direct translation left out stays in the original language
                 return spoken + lines.filter { l -> spoken.none { it.startMs < l.endMs && it.endMs > l.startMs } }
@@ -229,6 +275,14 @@ class Pipeline(
             }
         }
         return lines.mapIndexed { i, l -> l.copy(text = english[i]?.takeIf { it.isNotBlank() } ?: l.text, words = emptyList()) }
+    }
+
+    private suspend fun directEnglish(engine: Transcriber, audio: FloatArray, map: SpeechMap): List<Line>? {
+        if (engine.windowMs == 0L) return engine.audioToEnglish(audio.padded(PAD_MS))?.lines?.map { it.shifted(-PAD_MS.toLong()) }
+        return Splice.batches(map.windows(engine.windowMs - 1000), engine.windowMs).flatMap { batch ->
+            val splice = Splice(audio, batch)
+            splice.back((engine.audioToEnglish(splice.pcm) ?: return null).lines, "EN")
+        }
     }
 
     companion object {
@@ -286,7 +340,7 @@ internal class Splice(audio: FloatArray, private val windows: List<LongRange>) {
 
     companion object {
         private const val LEAD = 300L
-        private const val BREAK = 700L
+        private const val BREAK = 900L
 
         fun batches(windows: List<LongRange>, maxMs: Long): List<List<LongRange>> {
             val out = ArrayList<ArrayList<LongRange>>()

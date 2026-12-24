@@ -27,6 +27,10 @@ data class Listen(val forceLang: String? = null, val attempt: Int = 0, val speec
 interface Transcriber {
     val id: String
     val label: String
+
+    /** Longest audio this engine hears in one go; it then gets only the parts with voices. 0 = takes whole pieces. */
+    val windowMs: Long get() = 0
+
     suspend fun transcribe(pcm: FloatArray, how: Listen = Listen()): ChunkResult
 
     /** Speech straight to English text, or null when this engine can't. */

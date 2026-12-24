@@ -39,6 +39,7 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         private set
     var onEnded: () -> Unit = {}
 
+    private var released = false
     private var pfd: ParcelFileDescriptor? = null
     private var pendingSeek = -1L
     private var seekAt = 0L
@@ -65,6 +66,7 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
     }
 
     fun release() {
+        released = true
         player.setEventListener(null)
         player.stop()
         player.detachViews()
@@ -132,6 +134,12 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         seekRetried = false
         if (player.isSeekable || player.media == null) player.time = t else restartAt(t)
         if (!player.isPlaying) player.play()
+    }
+
+    /** A paused video has no picture after coming back to the app until it is asked for the same moment again. */
+    fun repaint() {
+        if (released || player.isPlaying || player.media == null || pendingSeek >= 0) return
+        if (source.isLocal && player.isSeekable) player.time = posMs
     }
 
     private fun onEvent(e: MediaPlayer.Event) {

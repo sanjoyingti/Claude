@@ -43,6 +43,8 @@ object WhisperLib {
 class LocalTranscriber(context: Context, private val modelFile: File, private val model: LocalModel) : Transcriber {
     override val id = "local"
     override val label = "offline"
+    // Whisper listens in windows of 30 s; long silences inside one make it lose track of the time
+    override val windowMs = 27_000L
     private val libraryDir = context.applicationInfo.nativeLibraryDir
 
     private suspend fun run(pcm: FloatArray, translate: Boolean, lang: String, attempt: Int): String =
@@ -116,18 +118,22 @@ internal fun parseWhisper(raw: String, english: Boolean): ChunkResult {
         var start = -1L
         fun flush(end: Long) {
             val t = cur.toString().trim()
-            if (t.isNotEmpty()) words += Word(start, maxOf(start + 80, end), t)
+            if (t.isNotEmpty()) words += Word(start, end.coerceIn(start + 80, start + 600 + 130L * t.length), t)
             cur.clear()
             start = -1
         }
+        // the word times are exact, the sentence times can be seconds off
+        var at = 0L
         for ((time, text) in s.tokens) {
-            val at = time.coerceIn(s.t0, maxOf(s.t0, s.t1))
+            at = maxOf(at, time)
             if (cur.isNotEmpty() && (noSpace || text.startsWith(" "))) flush(at)
             if (start < 0) start = at
             cur.append(text)
         }
-        flush(s.t1)
-        LineBuilder.fromSegment(s.t0, s.t1, s.text, words, textLang, s.logProb, s.noSpeech)
+        flush(at + 250 + 60L * cur.length)
+        // ... unless they all fall on one moment
+        val usable = words.takeIf { s.text.length < 12 || at - it.firstOrNull().let { w -> w?.startMs ?: at } >= s.text.length * 20L }
+        LineBuilder.fromSegment(s.t0, s.t1, s.text, usable.orEmpty(), textLang, s.logProb, s.noSpeech)
             .map { if (english) it.copy(words = emptyList()) else it }
     }
     val conf = if (segs.isEmpty()) 0f else segs.map { it.logProb }.average().toFloat()

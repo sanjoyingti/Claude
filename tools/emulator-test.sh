@@ -9,13 +9,23 @@ R=report/report.txt
 say() { echo "$*" | tee -a $R; }
 shot() { adb exec-out screencap -p > "report/$1.png"; }
 subs() { adb shell "cat /data/data/$P/files/subs/*.json 2>/dev/null"; }
-tap() { # by content description or text
+where() { # where something with this description or text is on the screen
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+  adb shell cat /sdcard/ui.xml | python3 tools/find-node.py "$1"
+}
+tap() {
   local xy
-  xy=$(adb shell cat /sdcard/ui.xml | python3 tools/find-node.py "$1") || { say "not found on screen: $1"; return 1; }
+  xy=$(where "$1") || { say "not found on screen: $1"; return 1; }
   adb shell input tap $xy
 }
-controls() { adb shell input tap 300 300; sleep 0.5; }
+control() { # a button of the player, whose controls hide by themselves
+  local xy
+  for i in 1 2 3 4 5; do
+    xy=$(where "$1") && { adb shell input tap $xy; return 0; }
+    adb shell input tap 160 430
+  done
+  say "not found on screen: $1"; return 1
+}
 
 adb root > /dev/null; sleep 3; adb wait-for-device
 adb install -r -g "$APK" >> $R 2>&1 || { say "RESULT: FAIL install"; exit 0; }
@@ -36,7 +46,7 @@ adb logcat -c
 
 adb shell am start -W -n $P/com.arin.player.MainActivity -a android.intent.action.VIEW -d "file:///data/data/$P/files/test.mp4" > /dev/null
 sleep 12; shot 3-playing
-controls; tap "Mute" && say "mute: tapped"; sleep 0.5; shot 4-muted
+control "Mute" && say "mute: tapped"; sleep 0.5; shot 4-muted
 
 BEFORE=$(subs | python3 tools/count.py done)
 adb shell input keyevent KEYCODE_HOME
@@ -55,15 +65,16 @@ subs | python3 tools/count.py check | tee -a $R
 
 adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; sleep 1
 adb shell am start -W -n $P/com.arin.player.MainActivity > /dev/null; sleep 3
-controls; tap "Fix subtitles"; sleep 2; shot 6-fix
+shot 6-back-in-app
+control "Fix subtitles"; sleep 2; shot 7-fix
 tap "2 min"; sleep 1
 LINES=$(subs | python3 tools/count.py lines)
 tap "Delete and make again"; sleep 3
 MID=$(subs | python3 tools/count.py lines)
 for i in $(seq 1 40); do NOW=$(subs | python3 tools/count.py lines); [ "$NOW" -gt "$MID" ] && break; sleep 4; done
-shot 7-remade
+shot 8-remade
 say "lines: $LINES at first, $MID after deleting, $NOW after making again"
-controls; tap "More"; sleep 1; shot 8-menu; tap "Undo subtitle change"; sleep 2
+control "More"; sleep 1; shot 9-menu; tap "Undo subtitle change"; sleep 2
 UNDONE=$(subs | python3 tools/count.py lines)
 say "lines after undo: $UNDONE"
 

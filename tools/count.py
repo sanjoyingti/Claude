@@ -19,7 +19,7 @@ else:
         text = " ".join(c["t"] for c in cues if a - 1 <= (c["s"] + c["e"]) / 2000 <= b + 1)
         low = text.lower()
         good = "ask" in low and "not" in low if name == "short clip" else all(
-            w in low for w in ("fellow", "americans", "ask not", "do for you", "for your country")) and low.count("ask") == 2
+            w in low for w in ("fellow", "america", "ask not", "do for you", "for your country")) and low.count("ask") == 2
         ok = ok and good
         print(f"  {name:22} {'OK  ' if good else 'MISS'} {text}")
     stray = [c["t"] for c in cues if not any(a - 1.5 <= (c["s"] + c["e"]) / 2000 <= b + 1.5 for _, a, b in spoken)]

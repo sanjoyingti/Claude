@@ -59,6 +59,25 @@ object LineBuilder {
         return out
     }
 
+    /** One or two words that ended up on a line of their own go to the line they belong to. */
+    fun joinLeftovers(lines: List<Line>, lang: String): List<Line> {
+        if (isNoSpace(lang)) return lines
+        val out = ArrayList<Line>()
+        for (l in lines) {
+            val p = out.lastOrNull()
+            val fits = p != null && p.words.isNotEmpty() && l.words.isNotEmpty() &&
+                (l.words.size <= 2 || p.words.size <= 2) && l.startMs - p.endMs <= PAUSE_MS &&
+                p.text.length + l.text.length < 80 && l.endMs - p.startMs <= 7000 && !SENTENCE_END.containsMatchIn(p.text)
+            if (fits) {
+                val words = (p!!.words + l.words).sortedBy { it.startMs }
+                out[out.size - 1] = p.copy(endMs = maxOf(p.endMs, l.endMs), text = words.joinToString(" ") { it.text }, words = words)
+            } else {
+                out += l
+            }
+        }
+        return out
+    }
+
     /**
      * Lines for one recognised sentence. The words are only used when together they say exactly what the sentence
      * says and run forward in time; otherwise the sentence is kept whole, so no word can get lost.

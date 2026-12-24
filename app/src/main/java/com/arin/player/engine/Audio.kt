@@ -79,15 +79,35 @@ fun resample(x: FloatArray, from: Int, to: Int): FloatArray {
     return out
 }
 
-/** Turns quiet recordings up so whispered or distant speech is heard too. Normal audio is left alone. */
+/**
+ * Turns quiet moments up so whispered or distant speech is heard too, also right after loud scenes. Normal audio and
+ * plain background noise are left alone.
+ */
 fun levelled(pcm: FloatArray): FloatArray {
     val levels = frameLevels(pcm)
     if (levels.isEmpty()) return pcm
-    levels.sort()
-    val loud = levels[(levels.size * 0.95).toInt().coerceAtMost(levels.size - 1)]
-    if (loud <= 0.0002f || loud >= 0.05f) return pcm
-    val gain = minOf(0.08f / loud, 30f)
-    return FloatArray(pcm.size) { (pcm[it] * gain).coerceIn(-1f, 1f) }
+    val noise = levels.sortedArray()[(levels.size * 0.15).toInt()]
+    // one value for every 100 ms: the loudest moment within a second around it decides
+    val step = 5
+    val around = 50
+    val nodes = levels.size / step + 2
+    val raw = FloatArray(nodes) { n ->
+        var top = 0f
+        for (k in maxOf(0, n * step - around)..minOf(levels.size - 1, n * step + around)) top = maxOf(top, levels[k])
+        if (top >= 0.05f || top < 0.0006f || top < 3 * noise) 1f else minOf(0.08f / top, 30f)
+    }
+    if (raw.all { it == 1f }) return pcm
+    val smooth = FloatArray(nodes) { n ->
+        var s = 0f
+        for (k in -3..3) s += raw[(n + k).coerceIn(0, nodes - 1)]
+        s / 7
+    }
+    val span = step * 20 * SAMPLES_PER_MS
+    return FloatArray(pcm.size) {
+        val n = (it / span).coerceAtMost(nodes - 2)
+        val f = (it - n * span).toFloat() / span
+        (pcm[it] * (smooth[n] + (smooth[n + 1] - smooth[n]) * f.coerceAtMost(1f))).coerceIn(-1f, 1f)
+    }
 }
 
 object Wav {

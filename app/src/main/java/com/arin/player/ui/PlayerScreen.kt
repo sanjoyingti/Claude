@@ -257,6 +257,7 @@ private fun PlayerContent(
             } else if (e == Lifecycle.Event.ON_START) {
                 engine.watched = true
                 engine.resume()
+                view.postDelayed({ control.repaint() }, 400)
             }
         }
         lifecycle.addObserver(observer)
