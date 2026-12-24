@@ -77,7 +77,8 @@ class Pipeline(
             lines = lines + recheck(audio, map, gaps, lines, engine, lang, attempt, together = true)
             // what is still open is heard once more, piece by piece and by another engine when there is one
             val rest = map.uncovered(lines, a, b, STUBBORN_GAP_MS).filter { map.sure(it) }.sortedByDescending { it.last - it.first }
-            if (rest.isNotEmpty()) {
+            // (not after the fast engine: what it can't write down twice is a sound, and gets a sound caption)
+            if (rest.isNotEmpty() && !engine.mixed) {
                 val other = others(engine).firstOrNull() ?: engine
                 lines = lines + recheck(audio, map, rest.take(MAX_SINGLE).sortedBy { it.first }, lines, other, lang, attempt + 1, together = other.remote)
             }

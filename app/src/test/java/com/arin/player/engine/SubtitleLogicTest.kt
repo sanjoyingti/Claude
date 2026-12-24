@@ -281,6 +281,15 @@ class SubtitleLogicTest {
         assertEquals("I went to school", English.accept("I went to 学 school"))
     }
 
+    @Test fun fastEngineNeverWaitsForTheSlowOne() {
+        val fast = object : Transcriber by Forgetful(scene, setOf("Four"), 99, "fast") {
+            override val mixed = true
+        }
+        val slow = Forgetful(scene, emptySet(), 0, "local")
+        assertEquals(4, run(Host(listOf(fast, slow))).lines.size)
+        assertEquals(0, slow.calls)
+    }
+
     @Test fun fastEngineWordsKeepTheirSpaces() {
         fun text(lang: String, vararg t: String) =
             LineBuilder.fromWords(FastTranscriber.words(Array(t.size) { t[it] }, FloatArray(t.size) { it * 0.3f }, lang, 9000), lang).joinToString("|") { it.text }
