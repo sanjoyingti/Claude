@@ -92,7 +92,7 @@ class Hands:
             node = self._node(log)
             log("Installing DeepSeek Harness with npm (about 670 small packages, this one takes longest)…")
             os.makedirs(d, exist_ok=True)
-            env = {**os.environ, "NODE_OPTIONS": "--max-old-space-size=3072", "PATH": os.path.dirname(node) + ":" + os.environ.get("PATH", "")}
+            env = {**os.environ, "NODE_OPTIONS": "--max-old-space-size=3072", "MALLOC_TOP_PAD_": "268435456", "PATH": os.path.dirname(node) + ":" + os.environ.get("PATH", "")}
             n, why = 0, []
             for turn in range(6):  # npm keeps what it has fetched, so after a dropped connection or a crash it goes on where it was
                 p = subprocess.Popen(["npm", "install", "--prefix", d, "--no-audit", "--no-fund", "--fetch-retries", "6", "--loglevel", "http", f"@deepseek-ai/dsh@{v}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env, stdin=subprocess.DEVNULL)

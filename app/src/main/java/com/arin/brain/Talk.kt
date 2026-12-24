@@ -217,9 +217,11 @@ object Talk {
         BrainService.hold(c.id)
         c.job = bg.launch(Dispatchers.Main) {
             try {
-                if (!Engine.linuxReady()) plain(c, m, text, files)
+                val words = text + seen(m, files)
+                m.lanes.removeAll { it.n == 0 }
+                if (!Engine.linuxReady()) plain(c, m, words, files)
                 else {
-                    val body = withContext(Dispatchers.IO) { request(c, text, files) }
+                    val body = withContext(Dispatchers.IO) { Engine.find(Engine.apis()); request(c, text, files, words.drop(text.length)) }
                     c.from = Engine.call("run", body).optInt("from"); save(c)
                     follow(c, m).join()
                 }
@@ -230,6 +232,18 @@ object Talk {
     }
 
     private fun title(text: String, files: List<FileIn>) = text.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.trimEnd('.', '?', '!')?.let { if (it.length > 46) it.take(46).substringBeforeLast(' ') + "…" else it } ?: files.firstOrNull()?.name ?: "New chat"
+
+    /**
+     * Pictures for a model that can't see: Arin's own reader ([com.arin.selffix.VisionBridge]) reads them on the phone, and the
+     * words go along. The picture is still sent too, for a model that can see after all. Videos are read for every model.
+     */
+    private suspend fun seen(m: Msg, files: List<FileIn>): String {
+        val (_, model) = Engine.brain(); val kind = com.arin.llm.Provider.Custom
+        val look = files.map { com.arin.data.Attachment(it.name, kind = if (it.image) com.arin.data.Attachment.IMAGE else com.arin.data.Attachment.TEXT, path = it.path, mime = it.mime, size = it.size) }
+            .filter { a -> com.arin.selffix.VisionBridge.isVideo(a) || a.kind == com.arin.data.Attachment.IMAGE && Prefs.brainLogin.isEmpty() && !com.arin.selffix.VisionBridge.canSee(kind, model) }
+        if (look.isEmpty()) return ""
+        return runCatching { com.arin.selffix.VisionBridge.prepareFiles(Prefs.app, kind, model, look) { s -> bg.launch(Dispatchers.Main) { if (m.state == "working") m.lane(0).let { it.hand = "arin"; it.who = "Arin"; it.note = s } } }.second }.getOrDefault("")
+    }
 
     /** Without Linux only the brain can answer: a straight answer from the owner's API. */
     private suspend fun plain(c: Chat, m: Msg, text: String, files: List<FileIn>) {
@@ -249,7 +263,7 @@ object Talk {
     }
 
     /** Everything the engine needs to know for this message. */
-    private fun request(c: Chat, text: String, files: List<FileIn>): JSONObject {
+    private fun request(c: Chat, text: String, files: List<FileIn>, more: String = ""): JSONObject {
         val s = com.arin.data.Settings(Prefs.app)
         val apis = Engine.apis(); val (api, model) = Engine.brain()
         val names = if (files.isEmpty()) "" else "\n(Attached, in the folder attached/: " + files.joinToString { it.name } + ")"
@@ -257,7 +271,7 @@ object Talk {
         val team = Teams.find(c.team).takeIf { c.way == "team" }
         val skills = Skills.text(text)
         val use = if (team != null) team.members.map { it.hand }.distinct() else Hands.on.ifEmpty { listOf("arin") } + if (c.way == "all") emptyList() else listOf("arin")
-        return json("chat" to c.id, "text" to (text + names).trim(), "way" to c.way, "project" to c.project.ifBlank { null }, "use" to jarr(use), "hand" to c.hand, "share" to c.share, "saver" to saver, "look" to Prefs.second, "first" to Prefs.firstWins, "apply" to Prefs.apply, "ask" to Prefs.ask,
+        return json("chat" to c.id, "text" to (text + names + more).trim(), "way" to c.way, "project" to c.project.ifBlank { null }, "use" to jarr(use), "hand" to c.hand, "share" to c.share, "saver" to saver, "look" to Prefs.second, "first" to Prefs.firstWins, "apply" to Prefs.apply, "ask" to Prefs.ask,
             "effort" to Prefs.effort.ifBlank { null }, "timeout" to Prefs.timeout * 60, "context" to (standing().trim() + skills).ifBlank { null }, "phone" to (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL),
             "facts" to if (Prefs.useFacts && s.memoryOn) jarr(MemoryStore(Prefs.app).list().filter { it.visibleIn(c.id) }.takeLast(24).map { it.text }) else null,
             "brain" to json("api" to api?.id, "model" to if (Prefs.brainLogin.isNotEmpty()) Prefs.raw("login_model_" + Prefs.brainLogin) else model, "login" to Prefs.brainLogin.ifBlank { null }),

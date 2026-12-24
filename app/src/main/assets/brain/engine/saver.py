@@ -205,6 +205,9 @@ class Line:
             for p in wire.ask_any(self.api, self.model, system, msgs, tools, {**opts, "effort": self.effort, "timeout": self.timeout}, waiting, self.stopped):
                 k = p[0]
                 if k == "sent":
+                    if waited[0]:  # the line is back
+                        waited[0] = 0
+                        self.say({"t": "lane", "n": self.n, "state": "working", "note": "At work"})
                     self.requests += 1
                     self.bytes += p[1]
                     self.guess = p[1] // 4

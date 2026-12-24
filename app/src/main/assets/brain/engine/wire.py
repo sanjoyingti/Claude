@@ -9,10 +9,12 @@ Standard library only; runs inside Arin's Linux on 127.0.0.1.
 The plain form of a message: {"role": user|assistant|tool, "text": str, "images": [(mime, base64)],
 "calls": [{"id", "name", "args": json text}], "call_id": id of the call a tool result answers}
 """
+import socket
 import http.client
 import json
 import re
 import ssl
+import threading
 import time
 import urllib.parse
 import uuid
@@ -255,14 +257,107 @@ def messages_body(model, system, messages, tools, opts):
 _quirks = {}  # what each API refused once: never sent to it again
 OPTIONAL = ("stream_options", "reasoning_effort", "thinking", "max_tokens")
 _most = {}  # the longest answer a model can give, where its API has said so (the Claude format must name a number)
+_blind = set()  # models whose API refused a picture
 
 
-def _open(api, path, body, timeout):
+class NoWay(OSError):
+    """The API could not be reached at all."""
+
+
+_way = {}  # host: the address that worked last
+
+
+def _dial(api, u, port):
+    """
+    Opens a line to the API. The addresses come from the phone itself (api["ips"]), and from Linux when those don't work, because
+    Linux asks a name server of its own that some networks block. They are tried side by side, so one dead address costs no time.
+    """
+    host, why = u.hostname, []
+
+    def race(addresses):
+        got, over, lock = [], threading.Event(), threading.Lock()
+        left = [len(addresses)]
+
+        def one(a, wait):
+            s = None
+            if not over.wait(wait):
+                try:
+                    s = socket.create_connection((a, port), timeout=15)
+                except OSError as e:
+                    why.append(str(e))
+            with lock:
+                left[0] -= 1
+                if s and not got:
+                    got.append((a, s))
+                    over.set()
+                elif s:
+                    s.close()
+                if not left[0]:
+                    over.set()
+        for i, a in enumerate(addresses):
+            threading.Thread(target=one, args=(a, 0.4 * i), daemon=True).start()
+        over.wait(17)
+        with lock:
+            if not got:
+                got.append(None)
+            return got[0]
+
+    def order(l):
+        l = sorted(dict.fromkeys(l), key=lambda a: (a != _way.get(host), ":" in a))
+        return l[:6]
+    phone = order(api.get("ips") or [])
+    hit = race(phone) if phone else None
+    if not hit:
+        try:
+            own = order(x[4][0] for x in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except OSError as e:
+            own = []
+            why.append(f"the address of {host} was not found: {e}")
+        hit = race(own) if own else None
+    if not hit:
+        _way.pop(host, None)
+        raise NoWay(why[-1] if why else "no answer")
+    _way[host], sock = hit
+    return sock
+
+
+def _line_to(api, u, timeout):
+    port = u.port or (443 if u.scheme == "https" else 80)
+    sock = _dial(api, u, port)
+    try:
+        for level, name, v in ((socket.SOL_SOCKET, "SO_KEEPALIVE", 1), (socket.IPPROTO_TCP, "TCP_KEEPIDLE", 15), (socket.IPPROTO_TCP, "TCP_KEEPINTVL", 10),
+                               (socket.IPPROTO_TCP, "TCP_KEEPCNT", 4), (socket.IPPROTO_TCP, "TCP_USER_TIMEOUT", 60000)):
+            try:  # a phone changes between Wi-Fi and mobile data: a dead line is noticed after a minute, a thinking model is left alone
+                sock.setsockopt(level, getattr(socket, name), v)
+            except (OSError, AttributeError):
+                pass
+        if u.scheme == "https":
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=u.hostname)
+            con = http.client.HTTPSConnection(u.hostname, port, timeout=timeout)
+        else:
+            con = http.client.HTTPConnection(u.hostname, port, timeout=timeout)
+        sock.settimeout(timeout)
+    except OSError as e:
+        sock.close()
+        raise NoWay(str(e))
+    con.sock = con.line = sock
+    con.over = threading.Event()
+    return con
+
+
+def _open(api, path, body, timeout, stopped):
     u = urllib.parse.urlsplit(api["base"].rstrip("/") + path)
-    if u.scheme == "https":
-        con = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ssl.create_default_context())
-    else:
-        con = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    con = _line_to(api, u, timeout)
+
+    def watch():  # Stop also ends a request that is still waiting for its first word
+        while not con.over.wait(0.4):
+            if stopped():
+                try:
+                    con.line.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+    threading.Thread(target=watch, daemon=True).start()
     h = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json", "User-Agent": AGENT}
     if api.get("key"):
         h["Authorization"] = "Bearer " + api["key"]
@@ -270,8 +365,15 @@ def _open(api, path, body, timeout):
             h["x-api-key"] = api["key"]
     if api.get("format") == "Anthropic":
         h["anthropic-version"] = "2023-06-01"
-    con.request("POST", u.path + (("?" + u.query) if u.query else ""), body=body, headers=h)
-    return con, con.getresponse()
+    try:
+        con.request("POST", u.path + (("?" + u.query) if u.query else ""), body=body, headers=h)
+        return con, con.getresponse()
+    except BaseException as e:
+        con.over.set()
+        con.close()
+        if isinstance(e, http.client.HTTPException) and not isinstance(e, OSError):
+            raise ConnectionError(f"it sent something that is no answer ({type(e).__name__})")
+        raise
 
 
 def _why(raw):
@@ -295,6 +397,8 @@ def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=la
     timeout = float(opts.get("timeout") or 900)
     tries = 0
     while True:
+        if (api["base"], model) in _blind:
+            messages = [{**m, "images": []} if m.get("images") else m for m in messages]
         opts["most"] = _most.get((api["base"], model))
         b = (messages_body if anthropic else chat_body)(model, system, messages, tools, opts)
         for k in _quirks.get(api["base"], ()):  # this API doesn't know that setting
@@ -304,18 +408,56 @@ def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=la
                 b.pop(k, None)
         data = json.dumps(b, ensure_ascii=False).encode()
         try:
-            con, r = _open(api, path, data, timeout)
+            con, r = _open(api, path, data, timeout, stopped)
         except OSError as e:
             tries += 1
-            if tries > 4 or stopped():
+            silent = isinstance(e, TimeoutError) and getattr(e, "errno", None) is None and not isinstance(e, NoWay)
+            if tries > (1 if silent else 12) or stopped():
                 raise ApiError(0, f"The API did not answer ({e})")
             if on_wait:
-                on_wait(2 * tries, "no connection")
-            _nap(2 * tries, stopped)
+                on_wait(min(2 * tries, 10), "your API sent nothing, asking it again" if silent else f"no connection to your API ({str(e)[:90]}), trying again")
+            _nap(min(2 * tries, 10), stopped)
             continue
         if r.status == 200:
-            break
-        raw = r.read().decode("utf8", "replace")
+            yield ("sent", len(data))
+            late, held, said, broke = [], [], "", None
+            try:
+                if "event-stream" in (r.headers.get("Content-Type") or ""):
+                    pieces = (_read_messages if anthropic else _read_chat)(_lines(r, stopped, late), lambda: late.append(con.line.settimeout(3)))
+                else:
+                    j = json.loads(r.read().decode("utf8", "replace"))
+                    if j.get("error") and not j.get("choices"):
+                        raise ApiError(200, _why(json.dumps(j)))
+                    pieces = (_whole_messages if anthropic else _whole_chat)(j)
+                for p in pieces:
+                    if p[0] == "call":
+                        held.append(p)  # a tool is used only when its request has come in whole
+                        continue
+                    if p[0] == "stop":
+                        yield from held
+                    elif p[0] == "text":
+                        said += p[1]
+                    yield p
+                return
+            except (OSError, http.client.HTTPException) as e:
+                broke = e
+            finally:
+                con.over.set()
+                con.close()
+            tries += 1
+            if tries > 12 or stopped():
+                raise ApiError(0, f"The line to your API broke ({broke})")
+            if on_wait:
+                on_wait(min(2 * tries, 10), "the line to your API broke, going on")
+            _nap(min(2 * tries, 10), stopped)
+            if said.strip():
+                messages = messages + [{"role": "assistant", "text": said, "calls": []}, {"role": "user", "text": "The connection broke here. Go on exactly where you stopped, without repeating anything."}]
+            continue
+        try:
+            raw = r.read().decode("utf8", "replace")
+        except (OSError, http.client.HTTPException) as e:
+            raw = str(e)
+        con.over.set()
         con.close()
         says = _why(raw)
         if r.status in (400, 422):
@@ -327,6 +469,9 @@ def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=la
             if bad:
                 _quirks.setdefault(api["base"], set()).add(bad)
                 continue
+        if r.status in (400, 404, 415, 422, 500) and any(m.get("images") for m in messages) and re.search(r"image|vision|multimodal|multi-modal", says + raw, re.I):
+            _blind.add((api["base"], model))  # this model takes no pictures: it gets the words without them
+            continue
         if r.status in (429, 500, 502, 503, 504, 529) and tries < 40 and not stopped():
             tries += 1
             try:
@@ -340,17 +485,6 @@ def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=la
             if tries < (40 if r.status in (429, 529) else 5):
                 continue
         raise ApiError(r.status, says)
-    yield ("sent", len(data))
-    try:
-        if "event-stream" in (r.headers.get("Content-Type") or ""):
-            yield from (_read_messages if anthropic else _read_chat)(_lines(r, stopped))
-        else:
-            j = json.loads(r.read().decode("utf8", "replace"))
-            if j.get("error") and not j.get("choices"):
-                raise ApiError(200, _why(json.dumps(j)))
-            yield from (_whole_messages if anthropic else _whole_chat)(j)
-    finally:
-        con.close()
 
 
 def _nap(seconds, stopped):
@@ -359,8 +493,16 @@ def _nap(seconds, stopped):
         time.sleep(0.1)
 
 
-def _lines(r, stopped):
-    for raw in r:
+def _lines(r, stopped, late=()):
+    while True:
+        try:
+            raw = r.readline()
+        except OSError:
+            if late:  # everything had come already
+                return
+            raise
+        if not raw:
+            return
         if stopped():
             return
         line = raw.decode("utf8", "replace").strip()
@@ -379,7 +521,7 @@ def _usage(u):
     return u.get("prompt_tokens") or 0, u.get("completion_tokens") or 0, cached
 
 
-def _read_chat(events):
+def _read_chat(events, over=lambda: None):
     ids, stop = {}, "stop"
     for j in events:
         if j.get("error"):
@@ -401,6 +543,7 @@ def _read_chat(events):
                 yield ("call", i, ids[i], f.get("name") or "", a if isinstance(a, str) else json.dumps(a) if a else "")
             if ch.get("finish_reason"):
                 stop = ch["finish_reason"]
+                over()  # some APIs never close the line after the last word
     yield ("stop", stop)
 
 
@@ -412,7 +555,7 @@ def _whole_chat(j):
                                          "finish_reason": ch.get("finish_reason") or "stop"}]}])
 
 
-def _read_messages(events):
+def _read_messages(events, over=lambda: None):
     blocks, tin, cached, tout, stop = {}, 0, 0, 0, "stop"
     for j in events:
         t = j.get("type")
@@ -439,6 +582,9 @@ def _read_messages(events):
         elif t == "message_delta":
             tout = (j.get("usage") or {}).get("output_tokens") or tout
             stop = {"tool_use": "tool_calls", "max_tokens": "length"}.get((j.get("delta") or {}).get("stop_reason"), "stop")
+            over()
+        elif t == "message_stop":
+            break
     yield ("usage", tin, tout, cached)
     yield ("stop", stop)
 
@@ -514,10 +660,11 @@ def models(api, timeout=30):
     base = api["base"].rstrip("/")
     path = base + ("/models" if api.get("format") != "Anthropic" or base.endswith("/v1") else "/v1/models")
     u = urllib.parse.urlsplit(path)
-    con = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port, timeout=timeout)
+    con = _line_to(api, u, timeout)
     con.request("GET", u.path, headers={"Authorization": "Bearer " + api.get("key", ""), "x-api-key": api.get("key", ""), "anthropic-version": "2023-06-01", "User-Agent": AGENT})
     r = con.getresponse()
     raw = r.read().decode("utf8", "replace")
+    con.over.set()
     con.close()
     if r.status != 200:
         raise ApiError(r.status, _why(raw))

@@ -135,8 +135,19 @@ object Engine {
     // ---------------------------------------------------------------- the owner's APIs, as saved in Arin's settings
 
     class Api(val id: String, val name: String, val base: String, val format: String, val key: String, val model: String) {
-        fun json() = json("id" to id, "name" to name, "base" to base, "format" to format, "key" to key)
+        fun json() = json("id" to id, "name" to name, "base" to base, "format" to format, "key" to key, "ips" to jarr(ways[host].orEmpty()))
+        val host: String get() = runCatching { java.net.URI(base.trim()).host }.getOrNull().orEmpty()
     }
+
+    /** Where each API lives, as the phone itself finds it. Arin's Linux asks its own name servers, which some networks block. */
+    private val ways = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    /** Looks the addresses up again (they change with the network). Never waits longer than a few seconds. */
+    suspend fun find(l: List<Api>) {
+        val look = l.map { it.host }.filter { it.isNotEmpty() }.distinct().map { h -> h to finder.submit<List<String>> { java.net.InetAddress.getAllByName(h.trim('[', ']')).mapNotNull { it.hostAddress } } }
+        withContext(Dispatchers.IO) { look.forEach { (h, f) -> runCatching { f.get(4, java.util.concurrent.TimeUnit.SECONDS) }.onSuccess { if (it.isNotEmpty()) ways[h] = it }.onFailure { ways.remove(h) } } }
+    }
+    private val finder = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "arin-find").apply { isDaemon = true } }
 
     /** Goes up when an API is added, changed or removed here, so every page shows the new list. */
     var saved by androidx.compose.runtime.mutableIntStateOf(0)

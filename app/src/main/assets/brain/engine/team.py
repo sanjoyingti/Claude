@@ -297,7 +297,8 @@ class Run(threading.Thread):
                     if c["login"] and h in ("claude", "codex"):
                         threading.Thread(target=self.e.hands.follow, args=(p, line, self.c.emit), daemon=True).start()
                     self.watch(p, line, c["login"])
-                    if turn == 2 or self.stop or line.stop or line.finished or not H.crashed(p):
+                    silent = not c["login"] and not line.requests and p.poll() is not None  # it closed without a single word to the API
+                    if turn == 2 or self.stop or line.stop or line.finished or not (silent or H.crashed(p)):
                         break
                     self.c.emit({"t": "lane", "n": n, "state": "working", "note": "The program crashed. Starting it again"})
             self.check()
