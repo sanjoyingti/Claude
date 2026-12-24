@@ -204,6 +204,9 @@ object Engine {
 
 /** A direct answer from the owner's API, streamed. Used when no harness is needed or Linux isn't installed yet. */
 object Direct {
+    /** The longest answer a model can give, where its API has said so. */
+    private val most = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     fun ask(http: OkHttpClient, a: Engine.Api, model: String, system: String, turns: List<Pair<Boolean, String>>, max: Int, onText: ((String) -> Unit)?, images: List<Pair<String, String>>): String {
         val claude = a.format == "Anthropic"
         val base = a.base.trimEnd('/')
@@ -220,7 +223,8 @@ object Direct {
             }
             msgs.put(json("role" to if (mine) "user" else "assistant", "content" to content))
         }
-        val body = json("model" to model, "messages" to msgs, "stream" to true, "max_tokens" to max)
+        val body = json("model" to model, "messages" to msgs, "stream" to true)
+        if (claude) body.put("max_tokens", most[a.base + model]?.let { minOf(it, maxOf(max, 32_000)) } ?: maxOf(max, 32_000)) // the Claude format must name a number; elsewhere an answer has no limit
         if (claude && system.isNotBlank()) body.put("system", system)
         val url = if (claude) (if (base.endsWith("/v1")) base else "$base/v1") + "/messages" else "$base/chat/completions"
         val r = Request.Builder().url(url).header("Authorization", "Bearer ${a.key}").header("Accept", "text/event-stream").apply {
@@ -230,6 +234,8 @@ object Direct {
         http.newCall(r).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val t = resp.body?.string().orEmpty()
+                val now = body.optInt("max_tokens")
+                if (claude && resp.code == 400 && "max_tokens" in t && now > 1024) { most[a.base + model] = Regex("\\d{3,6}").findAll(t).map { it.value.toInt() }.filter { it < now }.maxOrNull() ?: (now / 2); return ask(http, a, model, system, turns, max, onText, images) }
                 throw BrainError("${a.name}: " + (runCatching { JSONObject(t).optJSONObject("error")?.optString("message") }.getOrNull()?.ifBlank { null } ?: "HTTP ${resp.code} ${t.take(200)}"))
             }
             fun add(s: String) { if (s.isNotEmpty() && s != "null") { out.append(s); onText?.invoke(s) } }

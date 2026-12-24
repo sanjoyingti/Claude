@@ -243,7 +243,7 @@ def messages_body(model, system, messages, tools, opts):
         else:
             bl = [{"type": "image", "source": {"type": "base64", "media_type": a, "data": b}} for a, b in m.get("images") or []]
             add("user", bl + [{"type": "text", "text": m.get("text") or "."}])
-    b = {"model": model, "messages": ms, "stream": True, "max_tokens": opts.get("max") or 8000}
+    b = {"model": model, "messages": ms, "stream": True, "max_tokens": min(opts.get("max") or 32000, opts.get("most") or 1 << 30)}
     if system:
         # The start of the request is kept by Claude's prompt cache, so sending it again costs about a tenth.
         b["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
@@ -254,6 +254,7 @@ def messages_body(model, system, messages, tools, opts):
 
 _quirks = {}  # what each API refused once: never sent to it again
 OPTIONAL = ("stream_options", "reasoning_effort", "thinking", "max_tokens")
+_most = {}  # the longest answer a model can give, where its API has said so (the Claude format must name a number)
 
 
 def _open(api, path, body, timeout):
@@ -294,6 +295,7 @@ def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=la
     timeout = float(opts.get("timeout") or 900)
     tries = 0
     while True:
+        opts["most"] = _most.get((api["base"], model))
         b = (messages_body if anthropic else chat_body)(model, system, messages, tools, opts)
         for k in _quirks.get(api["base"], ()):  # this API doesn't know that setting
             if k == "max_tokens" and "max_tokens" in b and not anthropic:
@@ -317,7 +319,11 @@ def ask(api, model, system, messages, tools, opts=None, on_wait=None, stopped=la
         con.close()
         says = _why(raw)
         if r.status in (400, 422):
-            bad = next((k for k in OPTIONAL if k in b and (k in says or k in raw)), None)
+            if anthropic and "max_tokens" in says and _most.get((api["base"], model), 1 << 30) > 1024:
+                now = b["max_tokens"]
+                _most[(api["base"], model)] = max([int(x) for x in re.findall(r"\d{3,6}", says) if int(x) < now] or [now // 2])
+                continue
+            bad = next((k for k in OPTIONAL if k in b and (k in says or k in raw) and not (anthropic and k == "max_tokens")), None)
             if bad:
                 _quirks.setdefault(api["base"], set()).add(bad)
                 continue

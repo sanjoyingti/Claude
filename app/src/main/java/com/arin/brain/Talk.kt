@@ -45,14 +45,17 @@ class Msg(val id: String, val mine: Boolean, text: String = "", val at: Long = S
     var pick by mutableStateOf(""); var why by mutableStateOf(""); val tries = mutableStateListOf<String>(); val changed = mutableStateListOf<Pair<String, String>>(); var from by mutableStateOf(""); var to by mutableStateOf(""); var undone by mutableStateOf(false)
     var tests by mutableStateOf(""); var pass by mutableStateOf<Boolean?>(null); var testOut by mutableStateOf(""); var secs by mutableStateOf(0.0); var thought by mutableStateOf(""); var use by mutableStateOf<JSONObject?>(null); var clear by mutableStateOf(false)
     var said by mutableStateOf("") // what the brain said before it gave out work
+    var end by mutableStateOf("") // the summary Arin itself adds when the AI wrote none
+    /** The answer with its summary: what is copied, read aloud, exported and kept. */
+    val full get() = if (end.isBlank()) text else (text.trimEnd() + "\n\n" + end).trim()
     fun lane(n: Int) = lanes.firstOrNull { it.n == n } ?: Lane(n).also { lanes += it }
     fun json() = json("id" to id, "m" to mine, "t" to text, "a" to at, "s" to state, "b" to by, "w" to way, "f" to jarr(files.map { it.json() }), "l" to jarr(lanes.map { it.json() }), "pl" to jarr(plan.map { jarr(listOf(it.first, it.second)) }), "no" to jarr(notes), "q" to jarr(quests.map { it.json() }),
-        "pi" to pick, "wy" to why, "tr" to jarr(tries), "ch" to jarr(changed.map { jarr(listOf(it.first, it.second)) }), "fr" to from, "to" to to, "un" to undone, "te" to tests, "pa" to pass, "x" to secs, "u" to use, "sa" to said)
+        "pi" to pick, "wy" to why, "tr" to jarr(tries), "ch" to jarr(changed.map { jarr(listOf(it.first, it.second)) }), "fr" to from, "to" to to, "un" to undone, "te" to tests, "pa" to pass, "x" to secs, "u" to use, "sa" to said, "en" to end)
     companion object {
         private fun pairs(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONArray(it)?.let { r -> r.optString(0) to r.optString(1) } }
         fun of(j: JSONObject) = Msg(j.optString("id"), j.optBoolean("m"), j.optString("t"), j.optLong("a")).apply {
             state = j.optString("s", "done"); by = j.optString("b"); way = j.optString("w"); files += j.optJSONArray("f").objects().map(FileIn::of); lanes += j.optJSONArray("l").objects().map(Lane::of); plan += pairs(j.optJSONArray("pl")); notes += j.optJSONArray("no").strings(); quests += j.optJSONArray("q").objects().map(Quest::of)
-            pick = j.optString("pi"); why = j.optString("wy"); tries += j.optJSONArray("tr").strings(); changed += pairs(j.optJSONArray("ch")); from = j.optString("fr"); to = j.optString("to"); undone = j.optBoolean("un"); tests = j.optString("te"); pass = if (j.has("pa")) j.optBoolean("pa") else null; secs = j.optDouble("x", 0.0); use = j.optJSONObject("u"); said = j.optString("sa")
+            pick = j.optString("pi"); why = j.optString("wy"); tries += j.optJSONArray("tr").strings(); changed += pairs(j.optJSONArray("ch")); from = j.optString("fr"); to = j.optString("to"); undone = j.optBoolean("un"); tests = j.optString("te"); pass = if (j.has("pa")) j.optBoolean("pa") else null; secs = j.optDouble("x", 0.0); use = j.optJSONObject("u"); end = j.optString("en"); said = j.optString("sa")
         }
     }
 }
@@ -233,7 +236,7 @@ object Talk {
         val turns = c.msgs.dropLast(2).filter { it.text.isNotBlank() }.takeLast(16).map { it.mine to it.text.take(6000) }
         val pics = withContext(Dispatchers.IO) { files.filter { it.image }.mapNotNull { Pics.small(File(it.path)) } }
         val words = files.filter { !it.image }.joinToString("\n\n") { f -> "FILE ${f.name}\n" + runCatching { File(f.path).readText().take(60_000) }.getOrDefault("") }
-        val sys = "You are Arin, the assistant in the owner's Android app. Answer clearly and briefly." + standing()
+        val sys = "You are Arin, the assistant in the owner's Android app. Answer clearly, and as fully as the question needs." + standing()
         val buf = StringBuilder(); var shown = 0L
         Engine.think(listOf(text, words).filter { it.isNotBlank() }.joinToString("\n\n"), sys, 8000, { s -> synchronized(buf) { buf.append(s) }; val t = System.currentTimeMillis(); if (t - shown > 60) { shown = t; val now = synchronized(buf) { buf.toString() }; onMain { if (m.state == "working") m.text = now } } }, turns, pics).also { m.text = it }
         m.state = "done"; done(c, m)
@@ -323,11 +326,12 @@ object Talk {
     }
 
     private fun done(c: Chat, m: Msg) {
+        Ending.close(m)
         m.lanes.forEach { if (it.state == "working") it.state = "stopped" }
         m.quests.forEach { if (it.answer.isEmpty()) it.answer = "stopped" }
         c.busy = false; c.at = System.currentTimeMillis()
         if (now !== c || !com.arin.ArinApp.inForeground) { c.unread = true; if (Prefs.alerts) BrainService.finished(c, m) }
-        if (Prefs.readAloud && now === c && m.state == "done") Reader.speak(m.id, m.text)
+        if (Prefs.readAloud && now === c && m.state == "done") Reader.speak(m.id, m.full)
         write(c); BrainService.release(c.id); sort(); ChatsWidget.refresh()
         if (m.state == "done" || m.state == "failed") c.queue.removeFirstOrNull()?.let { go(c, it.text, it.files) }
     }
@@ -374,7 +378,7 @@ object Talk {
 
     // ---------------------------------------------------------------- taking a chat out of Arin
 
-    fun markdown(c: Chat): String { open(c); return "# ${c.title}\n\n" + c.msgs.joinToString("\n\n") { m -> if (m.mine) "**You**\n\n${m.text}" else "**${m.by.ifBlank { "Arin" }}**\n\n" + (if (m.lanes.isNotEmpty()) m.lanes.joinToString("\n") { "- ${it.who}: ${it.note}" } + "\n\n" else "") + m.text } + "\n" }
+    fun markdown(c: Chat): String { open(c); return "# ${c.title}\n\n" + c.msgs.joinToString("\n\n") { m -> if (m.mine) "**You**\n\n${m.text}" else "**${m.by.ifBlank { "Arin" }}**\n\n" + (if (m.lanes.isNotEmpty()) m.lanes.joinToString("\n") { "- ${it.who}: ${it.note}" } + "\n\n" else "") + m.full } + "\n" }
     fun jsonOf(c: Chat): String { open(c); return json("arin" to 1, "head" to c.head(), "msgs" to jarr(c.msgs.map { it.json() })).toString(1) }
     /** Brings back a chat that was saved as a file. */
     fun bringBack(s: String): Boolean = runCatching {

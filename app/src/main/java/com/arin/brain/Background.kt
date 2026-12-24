@@ -94,7 +94,7 @@ class BrainService : Service() {
 
         fun finished(chat: Chat, m: Msg) {
             if (ArinApp.inForeground || m.state == "stopped") return
-            alert(chat.id.hashCode(), chat.title, m.text.take(600).ifBlank { "Finished" }, "chat", chat.id)
+            alert(chat.id.hashCode(), chat.title, Ending.short(m.full).take(600).ifBlank { "Finished" }, "chat", chat.id)
         }
         fun alert(id: Int, title: String, text: String, what: String = "chat", arg: String = "") {
             channels()

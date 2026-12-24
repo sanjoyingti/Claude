@@ -25,8 +25,8 @@ import wire
 
 NAMES = {**H.NAMES, "arin": "Arin"}
 BRAIN = """You are Arin, the assistant in the owner's Android app, and you lead a team of coding agents.
-Answer questions yourself, clearly and briefly. When files must be read or changed, commands run, or something built or tested, call `delegate`: that is the only way work gets done.
-Give each job to the member that suits it. Write the job in your own words, at most 90 words: the goal, the files if you know them, and when it is finished. Never paste the owner's message into it. Use one job unless there really are separate ones.
+Answer questions yourself, clearly, and as fully as the question needs. When files must be read or changed, commands run, or something built or tested, call `delegate`: that is the only way work gets done.
+Give each job to the member that suits it. Write the job in your own words, short but complete: every single requirement exactly as it was asked, nothing left out, simplified or added; the files if you know them; and when it is finished. Never paste the owner's message into it. Use one job unless there really are separate ones.
 After work is done you get the results. Then answer the owner: what was done, and what to do next. Never claim something the results don't show."""
 DELEGATE = {"name": "delegate", "description": "Give work to the team.", "parameters": {"type": "object", "properties": {
     "jobs": {"type": "array", "items": {"type": "object", "properties": {"to": {"type": "string"}, "job": {"type": "string"}, "big": {"type": "boolean", "description": "true if many files change"}}, "required": ["to", "job"]}}}, "required": ["jobs"]}}
@@ -191,7 +191,7 @@ class Run(threading.Thread):
         except (RuntimeError, OSError, AttributeError):
             pass
         if self.text and ok:
-            c.state["turns"] = (c.state["turns"] + [{"u": self.text[:1500], "a": answer[:1500]}])[-10:]
+            c.state["turns"] = (c.state["turns"] + [{"u": self.text[:1500], "a": saver.recall(answer)[:2400]}])[-10:]
         c.save()
         c.emit({"t": "answer", "text": answer, "ok": ok})
         c.emit({"t": "end", "ok": ok, "secs": round(time.time() - self.t0, 1)})
@@ -262,7 +262,7 @@ class Run(threading.Thread):
 
     # ---------------------------------------------------------------- one harness, one job
 
-    def job(self, h, text, cwd=None, mode=None, gate=None, notes="", who=None, angle="", again=False, pictures=None, effort=None, quiet=False):
+    def job(self, h, text, cwd=None, mode=None, gate=None, notes="", who=None, angle="", again=False, pictures=None, effort=None, quiet=False, final=False):
         """
         Runs one job and waits for it. Returns {"ok", "text", "n", "hand", "line"}.
         The harness program does the work; if its program hangs although its command is done, Arin finishes the job in its place.
@@ -278,7 +278,7 @@ class Run(threading.Thread):
         tag = f"[arin job {self.id}-{n}]"
         body = ("JOB: " + text + (f"\nYOUR WAY: {angle}" if angle else "")).strip()
         name = who or NAMES[h]
-        line = saver.Line(uuid.uuid4().hex, h, n, cwd, os.path.join(self.c.home, "run"), c["api"], c["model"], mode, self.rules(h, mode, notes), body, self.c.emit,
+        line = saver.Line(uuid.uuid4().hex, h, n, cwd, os.path.join(self.c.home, "run"), c["api"], c["model"], mode, self.rules(h, mode, notes, saver.SUMMARY if final else ""), body, self.c.emit,
                           lambda k, t, ref: self.c.ask(k, t, ref, body=name), tag, effort or c["effort"], gate, self.r.get("ask") or "never", self.r.get("timeout") or 900, self.c.always)
         line.chat = self.c.id
         self.lines.append(line)
@@ -289,12 +289,17 @@ class Run(threading.Thread):
             if h == "arin":
                 self.alone(line, pictures)
             else:
-                p = self.e.hands.start(h, tag + "\n" + (body if mode != "shared" or c["login"] else text), line, os.path.join(self.c.home, "homes", h), cwd, c["login"], c["model"], again, mode,
-                                       line.system if mode != "full" else self.standing(), self.r.get("mcp") if mode != "shared" else None, effort or c["effort"])
-                self.procs[n] = p
-                if c["login"] and h in ("claude", "codex"):
-                    threading.Thread(target=self.e.hands.follow, args=(p, line, self.c.emit), daemon=True).start()
-                self.watch(p, line, c["login"])
+                own = "\n\n".join(x for x in (self.standing(), saver.SUMMARY if final else "") if x)
+                for turn in range(3):
+                    p = self.e.hands.start(h, tag + "\n" + (body if mode != "shared" or c["login"] else text), line, os.path.join(self.c.home, "homes", h), cwd, c["login"], c["model"], again, mode,
+                                           line.system if mode != "full" else own, self.r.get("mcp") if mode != "shared" else None, effort or c["effort"])
+                    self.procs[n] = p
+                    if c["login"] and h in ("claude", "codex"):
+                        threading.Thread(target=self.e.hands.follow, args=(p, line, self.c.emit), daemon=True).start()
+                    self.watch(p, line, c["login"])
+                    if turn == 2 or self.stop or line.stop or line.finished or not H.crashed(p):
+                        break
+                    self.c.emit({"t": "lane", "n": n, "state": "working", "note": "The program crashed. Starting it again"})
             self.check()
             if line.stop:
                 self.c.emit({"t": "lane", "n": n, "hand": h, "who": name, "state": "stopped", "note": "Stopped", "secs": round(time.time() - t0, 1)})
@@ -305,7 +310,7 @@ class Run(threading.Thread):
                 tail = open(p.log, errors="replace").read()[-600:].strip() if p else ""
                 line.finished = ("error", f"{name} stopped before it was done. " + re.sub(r"\s+", " ", tail)[-300:])
             ok, said = line.finished[0] == "done", line.finished[1] or line.last_text
-            self.c.emit({"t": "lane", "n": n, "hand": h, "who": name, "state": "done" if ok else "failed", "note": saver.first_sentence(said, 120) or ("Finished" if ok else "It stopped"), "secs": round(time.time() - t0, 1)})
+            self.c.emit({"t": "lane", "n": n, "hand": h, "who": name, "state": "done" if ok else "failed", "note": saver.first_sentence(saver.did(said), 120) or ("Finished" if ok else "It stopped"), "secs": round(time.time() - t0, 1)})
             if not quiet:
                 self.e.score(h, "ok" if ok else "bad")
             return {"ok": ok, "text": said, "n": n, "hand": h, "line": line, "who": name}
@@ -444,7 +449,7 @@ class Run(threading.Thread):
         """What was said before in this chat, short, for the main model only."""
         out = []
         for t in self.c.state["turns"][-6:]:
-            out += [{"role": "user", "text": saver.cap(t["u"], 700)}, {"role": "assistant", "text": saver.cap(t["a"] or "(done)", 700)}]
+            out += [{"role": "user", "text": saver.cap(t["u"], 700)}, {"role": "assistant", "text": saver.cap(t["a"] or "(done)", 2000 if t is self.c.state["turns"][-1] else 600)}]
         return out
 
     def members(self):
@@ -479,22 +484,23 @@ class Run(threading.Thread):
             if text:
                 self.c.emit({"t": "said", "text": text})
             self.c.emit({"t": "plan", "jobs": [{"to": self.find(ms, j.get("to"))["name"], "job": j["job"][:300]} for j in jobs]})
-            results = [self.careful(j, ms) for j in jobs]
-            if len(results) == 1 and results[0]["ok"] and way != "mission" and rounds == 1:
+            alone = len(jobs) == 1 and way != "mission" and rounds == 1  # its own last words are then the answer
+            results = [self.careful(j, ms, alone) for j in jobs]
+            if alone and results[0]["ok"]:
                 return self.closing(results[0])  # its own summary is the answer: no extra request
-            facts = "\n".join(f"{r['who']}: {'finished' if r['ok'] else 'NOT finished'}. {saver.cap(r['text'], 900)}" + (f" Tests: {r['tests']['ok']} of {r['tests']['all']} pass." if r.get("tests") else "") for r in results)
+            facts = "\n".join(f"{r['who']}: {'finished' if r['ok'] else 'NOT finished'}. {saver.cap(saver.did(r['text']), 900)}" + (f" Tests: {r['tests']['ok']} of {r['tests']['all']} pass." if r.get("tests") else "") for r in results)
             msgs += [{"role": "assistant", "text": (text + "\n" if text else "") + "(I gave this work to: " + "; ".join(f"{j.get('to')}: {j['job'][:200]}" for j in jobs) + ")"},
-                     {"role": "user", "text": "RESULTS\n" + facts + ("\nGive more work if the goal is not reached yet, else answer the owner." if way == "mission" or not all(r["ok"] for r in results) else "\nNow answer the owner.")}]
+                     {"role": "user", "text": "RESULTS\n" + facts + ("\nGive more work if the goal is not reached yet, else answer the owner.\n" if way == "mission" or not all(r["ok"] for r in results) else "\nNow answer the owner.\n") + saver.SUMMARY}]
 
     def closing(self, r):
         t = r["text"].strip() or "Done."
         if r.get("tests"):
-            t += f"\n\nTests: {r['tests']['ok']} of {r['tests']['all']} pass."
+            t = saver.add_did(t, f"The project's own tests: {r['tests']['ok']} of {r['tests']['all']} pass.")
         if r.get("look"):
-            t += f"\n\nChecked by {r['look']}."
+            t = saver.add_did(t, f"{r['look']} looked at the work as well.")
         return t
 
-    def careful(self, j, ms):
+    def careful(self, j, ms, final=False):
         """One job with everything around it: the next harness takes over if one gets stuck, and a second one looks at big changes."""
         first = self.find(ms, j.get("to"))
         order = [first] + [m for m in ms if m["hand"] != first["hand"]][:2]
@@ -502,7 +508,7 @@ class Run(threading.Thread):
         for m in order:
             before = self.sp.point("before " + m["name"])
             notes = space.notes(self.project, j["job"] + " " + trouble, 9000) if (self.r.get("saver") or "lean") != "full" else ""
-            r = self.job(m["hand"], j["job"] + (f"\nWhat was tried already and did not work: {trouble}" if trouble else ""), notes=notes, who=m["name"], angle=m["way"], pictures=self.pictures())
+            r = self.job(m["hand"], j["job"] + (f"\nWhat was tried already and did not work: {trouble}" if trouble else ""), notes=notes, who=m["name"], angle=m["way"], pictures=self.pictures(), final=final)
             self.check()
             r["changed"] = self.sp.changed(before)
             if r["ok"]:
@@ -518,13 +524,13 @@ class Run(threading.Thread):
             if r["tests"] and not r["tests"]["pass"]:
                 fix = self.job(r["hand"], "The project's own tests fail after the last change. Find out why and fix it.\n" + saver.cap(r["tests"]["out"], 1500), notes=space.notes(self.project, r["tests"]["out"], 6000), who=r.get("who"))
                 if fix["ok"]:
-                    r["text"] += " " + fix["text"]
+                    r["text"] = saver.add_did(r["text"], "The tests showed a mistake first. It is fixed: " + saver.first_sentence(saver.did(fix["text"]), 220))
                     r["tests"] = self.tests(self.project, fix["n"])
             look = self.r.get("look") or "big"
             lines = len(self.sp.diff(before).splitlines())
             if look == "always" or (look == "big" and (len(r["changed"]) > 3 or lines > 120 or j.get("big"))):
                 self.second(r, before, j, ms)
-        self.c.note(f"{r.get('who')}: {j['job'][:140]} -> {r['text'][:220]}" + (f" [{', '.join(f for _, f in r['changed'][:6])}]" if r.get("changed") else ""))
+        self.c.note(f"{r.get('who')}: {j['job'][:140]} -> {saver.did(r['text'])[:220]}" + (f" [{', '.join(f for _, f in r['changed'][:6])}]" if r.get("changed") else ""))
         return r
 
     def second(self, r, before, j, ms):
@@ -539,7 +545,7 @@ class Run(threading.Thread):
             self.c.emit({"t": "note", "d": f"{other['name']} found something. {r.get('who')} fixes it."})
             fix = self.job(r["hand"], "A reviewer looked at your last change. Fix what is really wrong and leave the rest:\n" + saver.cap(v["text"], 1500), notes=space.notes(self.project, v["text"], 6000), who=r.get("who"))
             if fix["ok"]:
-                r["text"] += " After the check: " + fix["text"]
+                r["text"] = saver.add_did(r["text"], "After the second look: " + saver.first_sentence(saver.did(fix["text"]), 220))
         if v["ok"]:
             r["look"] = other["name"]
 
@@ -563,10 +569,10 @@ class Run(threading.Thread):
         text, c = self.text, self.cfg(h)
         used = self.c.state["used"].get(h)
         if mode == "shared" or h == "arin":  # its program starts fresh each time, so it gets the last words of the chat with it
-            old = "\n".join(f"Owner: {saver.cap(t['u'], 300)}\nYou: {saver.cap(t['a'], 400)}" for t in self.c.state["turns"][-3:])
+            old = "\n".join(f"Owner: {saver.cap(t['u'], 300)}\nYou: {saver.cap(t['a'], 1200)}" for t in self.c.state["turns"][-3:])
             text = (f"(Earlier in this chat)\n{old}\n(Now)\n" if old else "") + text
         notes = space.notes(self.project, self.text, 9000) if mode == "shared" or h == "arin" else ""
-        r = self.job(h, text, mode=mode, notes=notes, again=bool(used), pictures=self.pictures())
+        r = self.job(h, text, mode=mode, notes=notes, again=bool(used), pictures=self.pictures(), final=True)
         self.c.state["used"][h] = True
         if not r["ok"] and not r.get("stopped"):
             raise RuntimeError(r["text"])
@@ -585,10 +591,10 @@ class Run(threading.Thread):
         text = self.text
         b = self.r.get("brain") or {}
         if any(self.cfg(h)["login"] or self.cfg(h)["model"] != b.get("model") for h in team):
-            text, _ = self.think("Rewrite the owner's request as a clear job for coding agents, at most 120 words, in your own words. Keep every requirement. Answer with the job only.\n\nWHAT HAPPENED BEFORE\n" + self.c.notes(),
+            text, _ = self.think("Rewrite the owner's request as a clear job for coding agents, in your own words, as short as it can be without losing a single requirement. Change, simplify or add nothing. Answer with the job only.\n\nWHAT HAPPENED BEFORE\n" + self.c.notes(),
                                  self.talk() + [{"role": "user", "text": self.text}], live=False)
         elif self.c.state["turns"]:
-            text = "(Earlier) " + saver.cap(self.c.state["turns"][-1]["u"], 300) + " -> " + saver.cap(self.c.state["turns"][-1]["a"], 300) + "\n(Now) " + text
+            text = "(Earlier) " + saver.cap(self.c.state["turns"][-1]["u"], 300) + " -> " + saver.cap(self.c.state["turns"][-1]["a"], 900) + "\n(Now) " + text
         gate = saver.Gate() if mode == "shared" and len(team) > 1 else None
         self.c.emit({"t": "all", "hands": team, "share": "same", "saver": mode})
         res, lock, winner = {}, threading.Lock(), []
@@ -646,13 +652,24 @@ class Run(threading.Thread):
             a, _ = self.c.ask("apply", f"Use {NAMES[best['hand']]}'s change?", str(best["n"]), [r["hand"] for r in [best] + others] + ["no"], head)
             if a in ("no", "stopped"):
                 self.clean(team)
-                return head + "\n\nNothing in your project was changed."
+                return self.wrap(head + "\n\nNothing in your project was changed.", best, "The owner looked at the results and chose to use none of them, so the project is as it was.")
             best = next((r for r in made if r["hand"] == a), best)
         done, clash = self.sp.join(self.base, [best["at"]])
         self.c.emit({"t": "applied", "hand": best["hand"], "files": done, "clash": clash})
-        self.c.note(f"All at once: {NAMES[best['hand']]} won ({why}): {best['text'][:240]} [{', '.join(done[:6])}]")
+        self.c.note(f"All at once: {NAMES[best['hand']]} won ({why}): {saver.did(best['text'])[:240]} [{', '.join(done[:6])}]")
         self.clean(team)
-        return head
+        return self.wrap(head, best, f"{len(good)} agents tried it at the same time, each in its own copy. The result of {NAMES[best['hand']]} is in the project now: {why} Changed: {', '.join(done[:20])}.")
+
+    def wrap(self, head, r, facts):
+        """The summary that ends every task, written once by the main model from the facts: one small request instead of one per harness.
+        If it can't be asked, the app writes one from the steps, without any AI."""
+        self.c.emit({"t": "text", "d": head + "\n\n"})
+        try:
+            text, _ = self.think("A job for the owner is finished. From the facts alone, write only the parts below, as the end of the answer, as if you had done the work yourself.\n" + saver.SUMMARY,
+                                 [{"role": "user", "text": "THE JOB\n" + self.text[:1500] + "\n\nTHE FACTS\n" + facts + "\n" + saver.cap(r["text"], 1200) + (f"\nTests: {r['tests']['ok']} of {r['tests']['all']} pass." if r.get("tests") else "")}], effort="low")
+        except (wire.ApiError, RuntimeError, OSError):
+            text = ""
+        return head + ("\n\n" + text if text else "")
 
     def clean(self, team):
         for h in team:
@@ -696,12 +713,12 @@ class Run(threading.Thread):
         """Every harness makes its own part at the same moment, then Arin joins the parts."""
         notes = space.notes(self.project, self.text, 9000)
         plan = "\n".join(f"- {NAMES[h]}: {H.GOOD_AT.get(h, 'small jobs')}" for h in team)
-        _, calls = self.think("Divide the owner's job into separate parts that can be made at the same moment, at most one for each agent, each touching different files where possible. Call split. Each part: a clear job of at most 90 words, in your own words, "
+        _, calls = self.think("Divide the owner's job into separate parts that can be made at the same moment, at most one for each agent, each touching different files where possible. Call split. Each part: a clear and complete job in your own words, so that no requirement gets lost between the parts, "
                               f"with the exact names other parts will rely on. Fewer parts are fine.\n\nAGENTS\n{plan}\n\nPROJECT\n{notes[:5000]}", self.talk() + [{"role": "user", "text": self.text}], [SPLIT], live=False)
         ps = [p for name, a in calls if name == "split" for p in a.get("parts") or [] if isinstance(p, dict) and p.get("job")]
         if len(ps) < 2:
             self.c.emit({"t": "note", "d": "This job has no separate parts, so one harness does it."})
-            return self.closing(self.careful(ps[0] if ps else {"to": NAMES[team[0]], "job": self.text}, self.members()))
+            return self.closing(self.careful(ps[0] if ps else {"to": NAMES[team[0]], "job": self.text}, self.members(), True))
         ms, free = self.members(), list(team)
         given = []
         for p in ps[:len(team)]:
@@ -746,9 +763,9 @@ class Run(threading.Thread):
             self.careful({"to": NAMES[team[0]], "job": "The parts of this project were just joined and its own tests fail. Find out why and fix it.\n" + saver.cap(t["out"], 1500)}, ms)
         self.clean(team)
         for h, j in given:
-            self.c.note(f"{NAMES[h]} made a part: {j[:120]} -> {res[h]['text'][:160]}")
+            self.c.note(f"{NAMES[h]} made a part: {j[:120]} -> {saver.did(res[h]['text'])[:160]}")
         facts = "\n".join(f"{NAMES[h]}: {saver.cap(res[h]['text'], 500)}" for h, _ in given)
-        text, _ = self.think("The team finished a divided job. Tell the owner in at most 120 words what was made, how the parts fit, and what to do next. Use only these results.", [{"role": "user", "text": "THE JOB\n" + self.text[:800] + "\n\nRESULTS\n" + facts + (f"\nClashes settled in: {', '.join(clash)}" if clash else "")}])
+        text, _ = self.think("The team finished a divided job. Tell the owner what was made and how the parts fit. Use only these results.\n" + saver.SUMMARY, [{"role": "user", "text": "THE JOB\n" + self.text[:800] + "\n\nRESULTS\n" + facts + (f"\nClashes settled in: {', '.join(clash)}" if clash else "")}])
         return text
 
     # ---------------------------------------------------------------- design review
@@ -766,6 +783,6 @@ class Run(threading.Thread):
             text, _ = self.think(base, [{"role": "user", "text": "THE PLAN\n" + plan + f"\n\nLook only at: {side}."}], live=False)
             out.append(f"{side}:\n{text}")
             self.c.emit({"t": "lane", "n": self.n, "hand": "arin", "who": n + "'s view", "state": "done", "note": saver.first_sentence(text, 160), "text": text})
-        text, _ = self.think("Make the plan better with these reviews. Take what is right, leave what is not. Answer with: the better plan, short and in steps, then one line on what you changed and why.", [{"role": "user", "text": "THE PLAN\n" + plan + "\n\nREVIEWS\n" + "\n\n".join(out)}])
+        text, _ = self.think("Make the plan better with these reviews. Take what is right, leave what is not. Answer with: the better plan, short and in steps, then one line on what you changed and why. End with **Summary — what I did:** and **What to do next:**, one or two plain sentences each.", [{"role": "user", "text": "THE PLAN\n" + plan + "\n\nREVIEWS\n" + "\n\n".join(out)}])
         self.c.note("The plan was reviewed: " + text[:300])
         return text

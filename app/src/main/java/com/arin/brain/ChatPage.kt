@@ -189,13 +189,14 @@ private fun Answer(c: Chat, m: Msg) = Column(Modifier.fillMaxWidth(), Arrangemen
     if (m.tests.isNotEmpty() && !many) TestCard(m)
     m.quests.forEach { q -> if (q.answer.isEmpty()) AskCard(c, m, q) else if (q.kind != "command") T("${q.title} — ${q.answer}", 13.5f, p.muted, modifier = Modifier.padding(horizontal = 4.dp)) }
     if (m.text.isNotBlank()) { if (m.state == "failed") Panel(color = mix(p.bg, p.warn, .12f), pad = 14.dp) { SelectionContainer { T(m.text, 14.5f) }; FixIt(m.text) } else Rich(m.text, project = c.folder) }
+    if (m.end.isNotBlank()) Rich(m.end, project = c.folder)
     m.files.forEach { FileCard(it) }
     if (m.changed.isNotEmpty()) Changed(c, m)
     if (!work) {
         val last = m === c.last
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconBtn(Ico.copy, "Copy the answer", p.muted, 19.dp, 42.dp) { Out.copy(m.text) }
-            IconBtn(if (Reader.now == m.id) Ico.stop else Ico.wave, if (Reader.now == m.id) "Stop reading" else "Read it aloud", if (Reader.now == m.id) p.accent else p.muted, 19.dp, 42.dp, hold = { Reader.page = m.text; Nav.go("reader") }) { Reader.toggle(m.id, m.text) }
+            IconBtn(Ico.copy, "Copy the answer", p.muted, 19.dp, 42.dp) { Out.copy(m.full) }
+            IconBtn(if (Reader.now == m.id) Ico.stop else Ico.wave, if (Reader.now == m.id) "Stop reading" else "Read it aloud", if (Reader.now == m.id) p.accent else p.muted, 19.dp, 42.dp, hold = { Reader.page = m.full; Nav.go("reader") }) { Reader.toggle(m.id, m.full) }
             if (last) IconBtn(Ico.again, "Try again", p.muted, 19.dp, 42.dp) { Talk.again(c) }
             IconBtn(Ico.dots, "More for this answer", p.muted, 19.dp, 42.dp) { Nav.sheet { AnswerMenu(c, m) } }
             Spacer(Modifier.weight(1f))
@@ -355,12 +356,12 @@ private fun Changed(c: Chat, m: Msg) {
 
 @Composable
 private fun AnswerMenu(c: Chat, m: Msg) = Column(Modifier.padding(8.dp).verticalScroll(rememberScrollState())) {
-    RowItem("Read it in the reader", "Large letters, one sentence after another", icon = Ico.book) { Nav.closeSheet(); Reader.page = m.text; Nav.go("reader") }
-    RowItem("Keep it as a note", icon = Ico.note) { Nav.closeSheet(); Notes.add(m.text); Nav.say("Kept in Notes") }
+    RowItem("Read it in the reader", "Large letters, one sentence after another", icon = Ico.book) { Nav.closeSheet(); Reader.page = m.full; Nav.go("reader") }
+    RowItem("Keep it as a note", icon = Ico.note) { Nav.closeSheet(); Notes.add(m.full); Nav.say("Kept in Notes") }
     RowItem("Go on from here in a new chat", "This chat stays as it is", icon = Ico.git) { Nav.closeSheet(); Talk.branch(c, m); Nav.say("This is the new chat") }
-    RowItem("Share", icon = Ico.share) { Nav.closeSheet(); Out.share(emptyList(), m.text) }
+    RowItem("Share", icon = Ico.share) { Nav.closeSheet(); Out.share(emptyList(), m.full) }
     RowItem("Translate", icon = Ico.globe) { Nav.closeSheet(); Talk.send(c, "Translate your last answer into " + java.util.Locale.getDefault().displayLanguage + ".") }
-    RowItem("Copy as plain text", icon = Ico.copy) { Nav.closeSheet(); Out.copy(Reader.plain(m.text)) }
+    RowItem("Copy as plain text", icon = Ico.copy) { Nav.closeSheet(); Out.copy(Reader.plain(m.full)) }
     if (c.team.isNotBlank()) Row { RowItem("Good work", icon = Ico.thumb) { Nav.closeSheet(); Teams.thumb(c, m, true) } }
     if (c.team.isNotBlank()) RowItem("Not good", "The team remembers what to do better", icon = Ico.thumbDown) { Nav.closeSheet(); Nav.prompt("What should be better?", lines = 2) { Teams.thumb(c, m, false, it) } }
 }
@@ -392,7 +393,7 @@ private fun ExportSheet(c: Chat) = Column(Modifier.padding(8.dp)) {
     RowItem("Copy everything", icon = Ico.copy) { Nav.closeSheet(); Out.copy(Talk.markdown(c)) }
 }
 private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-private fun html(c: Chat) = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>${esc(c.title)}</title><style>body{font:16px/1.55 system-ui;max-width:46em;margin:2em auto;padding:0 1em;color:#111827}.q{background:#d7f3ef;border-radius:16px;padding:.8em 1em;white-space:pre-wrap}.a{white-space:pre-wrap;margin:1em 0 2em}small{color:#5b6574}</style><h1>${esc(c.title)}</h1>" + c.msgs.joinToString("") { if (it.mine) "<div class=q>${esc(it.text)}</div>" else "<div class=a><small>${esc(it.by)}</small><br>${esc(it.text)}</div>" }
+private fun html(c: Chat) = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>${esc(c.title)}</title><style>body{font:16px/1.55 system-ui;max-width:46em;margin:2em auto;padding:0 1em;color:#111827}.q{background:#d7f3ef;border-radius:16px;padding:.8em 1em;white-space:pre-wrap}.a{white-space:pre-wrap;margin:1em 0 2em}small{color:#5b6574}</style><h1>${esc(c.title)}</h1>" + c.msgs.joinToString("") { if (it.mine) "<div class=q>${esc(it.text)}</div>" else "<div class=a><small>${esc(it.by)}</small><br>${esc(it.full)}</div>" }
 private fun print(c: Chat) = onMain {
     val a = Nav.activity.get() ?: return@onMain; val w = android.webkit.WebView(a)
     w.webViewClient = object : android.webkit.WebViewClient() { override fun onPageFinished(v: android.webkit.WebView, u: String) { runCatching { (a.getSystemService(android.content.Context.PRINT_SERVICE) as android.print.PrintManager).print(c.title, v.createPrintDocumentAdapter(c.title), null) } } }

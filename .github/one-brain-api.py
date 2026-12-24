@@ -19,6 +19,10 @@ WAYS = {"cause to the change": "claude", "smallest change": "codex", "obvious th
 MINI = '''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Water</title><meta name="mark" content="W"><meta name="color" content="#1B66B0"><meta name="description" content="Counts the glasses of water you drink."><style>body{font:20px system-ui;text-align:center;padding:40px;color-scheme:light dark}button{font:inherit;min-height:56px;padding:0 28px;border:0;border-radius:28px;background:#1b66b0;color:#fff}</style></head><body><h1 id="n">0</h1><p>glasses today</p><button id="b">Drink one</button><script>let n=Number(Arin.load("n")||0);const s=()=>document.querySelector("#n").textContent=n;s();document.querySelector("#b").onclick=()=>{n++;Arin.save("n",String(n));s()}</script></body></html>'''
 
 
+END = ("\n\n**What I made — in plain English:** A page that shows the weather of the next seven days, one card for each day, large enough to read on a phone.\n\n**Suggestions:**\n1. Show the rain too.\n2. Use the town you are in.\n3. Add a dark look for the night.\nTell me a number and I make it.\n\n"
+       "**Summary — what I did:** I made the page and tried it. Everything I tried works.\n\n**What to do next:** Open the page and tell me what you want different.")
+
+
 def words(c):
     return c if isinstance(c, str) else "\n".join(p.get("text", "") for p in (c or []) if isinstance(p, dict))
 
@@ -47,13 +51,16 @@ def think(q):
     m, names = q["messages"], {t["function"]["name"]: t["function"] for t in q.get("tools") or []}
     system, users = "\n".join(words(x.get("content")) for x in m if x["role"] == "system"), [words(x.get("content")) for x in m if x["role"] == "user"]
     last = users[-1] if users else ""
+    asked = "Summary — what I did" in system or "Summary — what I did" in last
+    if "From the facts alone" in system:
+        return "text", END.strip()
     if "one complete small app" in system:
         return "text", MINI
     if "colour theme" in last:
         return "text", '{"name":"Dusk Forest","dark":true,"bg":"#0D1712","accent":"#8FD694","second":"#F2B880"}'
     if "delegate" in names:
         if last.startswith("RESULTS"):
-            return "text", "The weather page is ready.\n\n- `index.html` shows seven days, each on its own card.\n- Codex wrote two tests, and both pass.\n\nNext: open the page, or tell me your town and I will add real numbers."
+            return "text", "The weather page is ready.\n\n- `index.html` shows seven days, each on its own card.\n- Codex wrote two tests, and both pass.\n\nNext: open the page, or tell me your town and I will add real numbers." + (END if asked else "")
         low = last.lower()
         if "weather site" in low:
             jobs = [{"to": "Claude Code", "job": "Build a one-page weather site with a seven day forecast in index.html, style.css and app.js. It must work on a phone."}, {"to": "Codex", "job": "Check the weather page: write test_page.py with tests for seven days and for phones, and run them."}]
@@ -83,8 +90,8 @@ def think(q):
     if "careful reviewer" in job:
         return "text", "OK"
     s = todo[min(done, len(todo) - 1)]
-    if "text" in s:
-        return "text", s["text"]
+    if "text" in s:  # one job forgets the summary on purpose: then Arin has to add its own
+        return "text", s["text"] + (END if asked and "ready.txt" not in job.lower() else "")
     if "edit" in names and "sh" in names:
         return ("tool", "edit", json.dumps(s)) if "edits" in s else ("tool", "sh", json.dumps(s))
     sh = next((names[n] for n in names if n.lower() in SHELLS), None)

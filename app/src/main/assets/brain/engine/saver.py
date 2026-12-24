@@ -22,7 +22,13 @@ import time
 
 import wire
 
-DONE = "Only on your last call: what you did, at most 60 words, then 'Next:' and one suggestion."
+DONE = "Only on your last call: your final answer. What you did, at most 60 words, then 'Next:' and one suggestion, unless you were told to write more."
+# The owner's rule for every tab of Arin: a task never ends without a summary, written for someone who is not a programmer.
+SUMMARY = """If you ran commands or changed files, end your final answer with these parts, for someone who is not a programmer: everyday words, no code, no commands, no file names, no technical terms.
+**What I made — in plain English:** what it does for the person who uses it, each part, and how it works. (only if you wrote or changed code)
+**Suggestions:** 3 to 6 numbered ideas to improve it, and the offer to make them. (only if you wrote or changed code)
+**Summary — what I did:** the main things done and their result, also what failed or how far it got.
+**What to do next:** the owner's next step."""
 TOOLS = [
     {"name": "sh", "description": "Run a bash command in the project folder.",
      "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}, "done": {"type": "string", "description": DONE}}, "required": ["cmd"]}},
@@ -39,7 +45,7 @@ Extras: `arin help` lists commands for the phone, the browser, notes and web sea
 
 LEAN = """You are a coding agent in a Linux terminal (Ubuntu, you are root) inside the Android app Arin.
 Do exactly what is asked and nothing else. Read only what you need, make the change, check it, and stop. No text between steps.
-End with at most 80 words: what you did, then 'Next:' and one suggestion. `arin help` lists extra commands for the phone, the browser, notes and web search."""
+End with at most 80 words, unless you are told to write more: what you did, then 'Next:' and one suggestion. `arin help` lists extra commands for the phone, the browser, notes and web search."""
 
 PATCH_HELP = """
 The apply_patch input looks like this:
@@ -80,6 +86,25 @@ def cap(text, limit=OUT_CAP, where=None):
         return text
     a, b = int(limit * 0.4), int(limit * 0.6)
     return text[:a].rstrip() + f"\n…({len(text) - a - b} characters left out" + (f", all of it is in {where}" if where else "") + ")…\n" + text[-b:].lstrip()
+
+
+def did(text):
+    """What was done, without the longer parts around it: for the notes of a chat, for a lane and for the brain."""
+    m = re.search(r"\bSummary\b[^:\n]{0,40}:\**:?\s*(.+?)(?=\n\s*[#*]*\s*What to do next|\Z)", text or "", re.S | re.I)
+    return m[1].strip() if m else text or ""
+
+
+def recall(text):
+    """An answer as the next message needs it: the ideas (the owner may say "make number 2"), what was done and the next step, without the long explanation."""
+    return re.sub(r"[#*]*\s*What I made\b[^:\n]{0,40}:.*?(?=\n\s*[#*]*\s*(?:Suggestions?|Summary|What to do next)\b)", "", text or "", count=1, flags=re.S | re.I).strip()
+
+
+def add_did(text, line):
+    """One more line for the summary, at the end of what was done."""
+    m = re.search(r"\n\s*[#*]*\s*What to do next\b", text, re.I)
+    if not m or not re.search(r"\bSummary\b", text[:m.start()], re.I):
+        return text.rstrip() + "\n\n" + line
+    return text[:m.start()].rstrip() + ("\n- " if re.search(r"\n\s*[-•*] [^\n]*$", text[:m.start()].rstrip()) else "\n\n") + line + "\n\n" + text[m.start():].lstrip()
 
 
 def first_sentence(s, n=140):

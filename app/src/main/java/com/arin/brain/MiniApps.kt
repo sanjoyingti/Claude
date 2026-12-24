@@ -40,7 +40,7 @@ object MiniApps {
     fun drop(a: App) { a.dir.deleteRecursively(); tick++ }
     fun undo(a: App) { val b = File(a.dir, "before.html"); if (b.exists()) { val s = b.readText(); a.page.copyTo(b, true); a.page.writeText(s); tick++ } }
 
-    private const val RULES = """Write one complete small app as a single HTML file for a phone: 360 px wide, touch, light and dark (prefers-color-scheme). All CSS and JavaScript inside the file, no libraries, no network addresses, no external fonts or pictures (draw with CSS, SVG or canvas). Clear words, buttons at least 44 px high, text contrast at least 4.5 to 1. It must work fully: no placeholders.
+    private const val RULES = """Write one complete small app as a single HTML file for a phone: 360 px wide, touch, light and dark (prefers-color-scheme). All CSS and JavaScript inside the file, so that it opens offline; draw pictures with CSS, SVG or canvas. Use the internet only where the wish needs something from there. Clear words, buttons at least 44 px high, text contrast at least 4.5 to 1. It must work fully: no placeholders.
 The object Arin is there: Arin.save(key, text) and Arin.load(key) keep things on the phone (load gives "" if there is nothing); Arin.ask(question) returns a Promise with an answer of the AI; Arin.notify(title, text); Arin.remind(minutes, title, text); Arin.share(text); Arin.copy(text); Arin.vibrate(ms). Use Arin.save for everything the user enters.
 Answer with the HTML only, beginning with <!doctype html>. Put into the head: <title>short name</title> <meta name="mark" content="one emoji or letter"> <meta name="color" content="#RRGGBB for the icon"> <meta name="description" content="one sentence">."""
 

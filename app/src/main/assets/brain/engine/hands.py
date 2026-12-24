@@ -94,11 +94,14 @@ class Hands:
             os.makedirs(d, exist_ok=True)
             env = {**os.environ, "NODE_OPTIONS": "--max-old-space-size=3072", "PATH": os.path.dirname(node) + ":" + os.environ.get("PATH", "")}
             n, why = 0, []
-            for turn in range(4):  # npm keeps what it has fetched, so after a dropped connection it goes on where it was
+            for turn in range(6):  # npm keeps what it has fetched, so after a dropped connection or a crash it goes on where it was
                 p = subprocess.Popen(["npm", "install", "--prefix", d, "--no-audit", "--no-fund", "--fetch-retries", "6", "--loglevel", "http", f"@deepseek-ai/dsh@{v}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env, stdin=subprocess.DEVNULL)
                 why = []
                 for line in p.stdout:
                     n += "fetch" in line
+                    if re.search(r"double free|corruption|malloc\(\)|Segmentation fault|Aborted", line):
+                        why.append("npm crashed, which happens now and then in Linux on a phone")
+                        continue
                     if re.match(r"npm (error|ERR!)", line):
                         why.append(re.sub(r"^npm (error|ERR!)\s*", "", line.strip())[:160])
                     elif n and n % 60 == 0 or not re.search("fetch|npm http", line):
@@ -106,7 +109,7 @@ class Hands:
                 if not p.wait():
                     break
                 log("npm stopped (" + (why[0] if why else "no reason given") + "). Going on where it was…")
-                time.sleep(3 + 5 * turn)
+                time.sleep(1 if why and "crashed" in why[0] else 3 + 5 * turn)
             else:
                 raise RuntimeError("npm could not install it: " + ("; ".join(w for w in why if w)[:300] or "no reason given") + ". Look at the free storage, or try again on Wi-Fi.")
         elif h == "agy":
@@ -527,6 +530,18 @@ def end(p):
             p.wait(1.5)
         except subprocess.TimeoutExpired:
             continue
+
+
+def crashed(p):
+    """True if the program itself broke (a crash inside it, not an answer it gave). In Linux on a phone, Node programs do that now and then."""
+    if p.poll() in (0, None):
+        return False
+    try:
+        with open(p.log, errors="replace") as f:
+            tail = f.read()[-1500:]
+    except (OSError, AttributeError):
+        tail = ""
+    return p.returncode < 0 or p.returncode in (132, 134, 135, 136, 139) or bool(re.search(r"double free|corrupt(ed|ion)|malloc\(\)|free\(\): invalid|Segmentation fault|core dumped", tail))
 
 
 def wait_for(p, stopped, tick=None):
