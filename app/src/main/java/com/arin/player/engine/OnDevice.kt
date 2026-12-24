@@ -225,9 +225,9 @@ class WorldTranscriber(private val ctx: Context, private val languageCode: Strin
 
 /**
  * The fast offline engine for Japanese, Chinese, Korean, Cantonese and English. It takes everything for one of its five
- * languages, so [whisper] is asked which language it is, until [likely] is known for the video.
+ * languages, so [whisper] is asked once per video whether the language is right; [confirmed] keeps the answer.
  */
-class FastTranscriber(private val ctx: Context, private val whisper: LocalTranscriber?, private val likely: () -> String?) : Transcriber {
+class FastTranscriber(private val ctx: Context, private val whisper: LocalTranscriber?, private val confirmed: MutableSet<String>) : Transcriber {
     override val id = "fast"
     override val label = "fast offline"
     override val windowMs = 27_000L
@@ -241,10 +241,11 @@ class FastTranscriber(private val ctx: Context, private val whisper: LocalTransc
         val heard = parts.map { it to hear(pcm.slice(it.first, it.last), how.forceLang) }.toMutableList()
         fun main() = heard.groupBy { it.second.lang }.maxByOrNull { (_, l) -> l.sumOf { (p, r) -> if (r.lines.isEmpty()) 0 else p.last - p.first } }?.key.orEmpty()
         var lang = how.forceLang ?: main()
-        if (how.forceLang == null && whisper != null && lang != likely() && heard.any { it.second.lines.isNotEmpty() }) {
+        if (how.forceLang == null && whisper != null && lang !in confirmed && heard.any { it.second.lines.isNotEmpty() }) {
             val (real, sure) = whisper.language(pcm) ?: (lang to 0f)
             if (real !in FastModel.LANGUAGES && sure > 0.5f) notMine(real)
             if (real in FastModel.LANGUAGES && sure > 0.6f) lang = real
+            if (sure > 0.5f) confirmed += lang
         }
         // the language of a word or two is easily mistaken
         for ((k, h) in heard.withIndex()) {

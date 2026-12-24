@@ -47,6 +47,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
     private val sounds = SoundCaptions(
         SoundCaptions.readKinds(ctx.assets.open("sounds.txt").bufferedReader().use { it.readText() }), soundModel, detector,
     )
+    private val fastLanguages: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val soundWake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var soundsBroken = false
 
@@ -506,7 +507,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
             }
             if (mode != EngineMode.CLOUD) {
                 val known = language.whisper?.uppercase()
-                if (FastModel.isReady(ctx) && (known == null || known in FastModel.LANGUAGES)) add(FastTranscriber(ctx, local, ::mainLanguage))
+                if (FastModel.isReady(ctx) && (known == null || known in FastModel.LANGUAGES)) add(FastTranscriber(ctx, local, fastLanguages))
                 if (local != null) add(local)
             }
         }
