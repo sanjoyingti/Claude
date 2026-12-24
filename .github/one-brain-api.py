@@ -74,9 +74,12 @@ def think(q):
         return "text", "Hello from your API. Linux is not needed for this answer."
     if "Several agents" in system:
         return "text", "All of them agree."
-    at = max([i for i, x in enumerate(m) if x["role"] == "user" and "TOOL RESULT" not in words(x.get("content"))][:1] or [0])
+    # the newest job this script knows (harnesses put their own notes around it), and the tool results that came after it
+    mine = [i for i, x in enumerate(m) if x["role"] == "user" and "TOOL RESULT" not in words(x.get("content"))]
+    known = [i for i in mine if len(steps_for(words(m[i].get("content")))) > 1]
+    at = known[-1] if known else mine[0] if mine else 0
     job = words(m[at].get("content"))
-    todo, done = steps_for(job), len([x for x in m if x["role"] == "tool"])
+    todo, done = steps_for(job), len([x for x in m[at:] if x["role"] == "tool"])
     if "careful reviewer" in job:
         return "text", "OK"
     s = todo[min(done, len(todo) - 1)]

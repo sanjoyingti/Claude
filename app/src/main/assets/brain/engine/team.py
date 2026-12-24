@@ -330,7 +330,7 @@ class Run(threading.Thread):
             if line.finished and not login:
                 return
             if line.mode == "shared" and line.open and not line.lock.locked():
-                late = [s for s in line.open.values() if os.path.exists(s["base"] + ".rc") and time.time() - os.path.getmtime(s["base"] + ".rc") > 12]
+                late = [s for s in list(line.open.values()) if os.path.exists(s["base"] + ".rc") and time.time() - os.path.getmtime(s["base"] + ".rc") > 12]
                 if late and len(late) == len(line.open):
                     self.c.emit({"t": "lane", "n": line.n, "state": "working", "note": "The program hangs, Arin finishes the job"})
                     H.end(p)
@@ -632,7 +632,7 @@ class Run(threading.Thread):
                 t.join(6)
         good = [res[h] for h in team if h in res and res[h].get("ok")]
         if not good:
-            raise RuntimeError("None of them managed it. " + " ".join(f"{r.get('who')}: {r['text'][:160]}" for r in res.values()))
+            raise RuntimeError("None of them managed it. " + " ".join(f"{r.get('who')}: {r['text'][:160]}" for r in list(res.values())))
         self.c.state["tries"] = {r["hand"]: r["at"] for r in good if r.get("files")}
         made = [r for r in good if r.get("files")]
         if not made:

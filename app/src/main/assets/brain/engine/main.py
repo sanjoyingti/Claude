@@ -335,7 +335,7 @@ class Door(BaseHTTPRequestHandler):
         return {"id": t.id}
 
     def do_term_list(self, q):
-        return {"terms": [{"id": t.id, "name": t.name, "cwd": t.cwd, "open": t.code is None} for t in self.e.host.terms.values()]}
+        return {"terms": [{"id": t.id, "name": t.name, "cwd": t.cwd, "open": t.code is None} for t in list(self.e.host.terms.values())]}
 
     def do_term_read(self, q):
         t = self.e.host.terms.get(q["id"])
@@ -396,7 +396,7 @@ class Door(BaseHTTPRequestHandler):
         a, key = q["args"], q.get("key", "")
         if a[0] == "ask" and len(a) > 1:
             line = self.e.lines.get(key)
-            c = next((c for c in self.e.chats.values() if c.run and line in c.run.lines), None)
+            c = next((c for c in list(self.e.chats.values()) if c.run and line in c.run.lines), None)
             if c:
                 ans, note = c.ask("question", a[1], options=a[2:], body=H.NAMES.get(line.hand, "Arin"))
                 return {"text": note or ans}

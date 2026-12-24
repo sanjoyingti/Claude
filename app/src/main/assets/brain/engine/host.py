@@ -131,7 +131,7 @@ class Host:
     def run(self, cmd, cwd, name):
         j = Job(cmd, cwd, self.env(cwd), name)
         self.jobs[j.id] = j
-        old = [k for k, v in self.jobs.items() if v.code is not None][:-30]
+        old = [k for k, v in list(self.jobs.items()) if v.code is not None][:-30]
         for k in old:
             del self.jobs[k]
         return j
