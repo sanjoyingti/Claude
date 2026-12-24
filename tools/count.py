@@ -1,5 +1,7 @@
 """Looks into the saved subtitles of the test video (see make-test-video.sh)."""
+import difflib
 import json
+import re
 import sys
 
 raw = sys.stdin.read().strip()
@@ -14,14 +16,17 @@ else:
     # where JFK speaks: (name, start, end) in seconds
     spoken = [("normal", 2, 13), ("very quiet", 25, 36), ("over the piece border", 54, 65), ("short clip", 85, 86.8),
               ("over a hum", 100, 111), ("half volume", 130, 141)]
+    said = "and so my fellow americans ask not what your country can do for you ask what you can do for your country".split()
     ok = True
     for name, a, b in spoken:
         text = " ".join(c["t"] for c in cues if a - 1 <= (c["s"] + c["e"]) / 2000 <= b + 1)
-        low = text.lower()
-        good = "ask" in low and "not" in low if name == "short clip" else all(
-            w in low for w in ("fellow", "america", "ask not", "do for you", "for your country")) and low.count("ask") == 2
+        heard = re.sub(r"[^a-z ]", "", text.lower()).split()
+        expected = ["ask", "not"] if name == "short clip" else said
+        same = sum(m.size for m in difflib.SequenceMatcher(None, expected, heard, autojunk=False).get_matching_blocks())
+        # one word misheard by the smallest model is not a missing subtitle
+        good = same >= len(expected) - (1 if len(expected) > 2 else 0) and len(heard) <= len(expected) + 1
         ok = ok and good
-        print(f"  {name:22} {'OK  ' if good else 'MISS'} {text}")
+        print(f"  {name:22} {'OK  ' if good else 'MISS'} {same}/{len(expected)} words right: {text}")
     stray = [c["t"] for c in cues if not any(a - 1.5 <= (c["s"] + c["e"]) / 2000 <= b + 1.5 for _, a, b in spoken)]
     print("  made-up lines in silence:", stray or "none")
     print("speech covered:", "OK" if ok else "NOT COMPLETE")

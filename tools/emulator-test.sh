@@ -65,7 +65,7 @@ subs | python3 tools/count.py check | tee -a $R
 
 adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; sleep 1
 adb shell am start -W -n $P/com.arin.player.MainActivity > /dev/null; sleep 3
-shot 6-back-in-app
+sleep 2; shot 6-back-in-app
 control "Fix subtitles"; sleep 2; shot 7-fix
 tap "2 min"; sleep 1
 LINES=$(subs | python3 tools/count.py lines)
@@ -77,6 +77,8 @@ say "lines: $LINES at first, $MID after deleting, $NOW after making again"
 control "More"; sleep 1; shot 9-menu; tap "Undo subtitle change"; sleep 2
 UNDONE=$(subs | python3 tools/count.py lines)
 say "lines after undo: $UNDONE"
+
+control "Play/Pause"; sleep 3; shot 10-playing-again
 
 adb logcat -d > report/logcat.txt
 grep -E "FATAL EXCEPTION|signal 11|Fatal signal|ANR in $P" -A15 report/logcat.txt | head -60 >> $R

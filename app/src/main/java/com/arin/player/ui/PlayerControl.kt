@@ -41,6 +41,7 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
 
     private var released = false
     private var repainting = false
+    @Volatile private var pictures = 0
     private var pfd: ParcelFileDescriptor? = null
     private var pendingSeek = -1L
     private var seekAt = 0L
@@ -76,11 +77,15 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         runCatching { pfd?.close() }
     }
 
-    fun togglePlay() = if (repainting) {
-        // Play was pressed during the short silent start: simply go on
+    fun stopRepaint() {
+        if (!repainting) return
         repainting = false
         if (!muted) player.setVolume(100)
-        Unit
+    }
+
+    fun togglePlay() = if (repainting) {
+        // Play was pressed during the short silent start: simply go on
+        stopRepaint()
     } else if (player.isPlaying) player.pause() else player.play()
 
     fun setMute(on: Boolean) {
@@ -131,10 +136,7 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
     }
 
     fun seekTo(ms: Long) {
-        if (repainting) {
-            repainting = false
-            if (!muted) player.setVolume(100)
-        }
+        stopRepaint()
         val length = if (lenMs > 0) lenMs else player.length
         val t = ms.coerceIn(0, if (length > 2000) length - 1500 else Long.MAX_VALUE)
         posMs = t
@@ -146,25 +148,36 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         if (!player.isPlaying) player.play()
     }
 
-    /** A paused video has no picture after coming back to the app until it plays for a moment, here without sound. */
+    /**
+     * A paused video has no picture after coming back to the app: VLC draws again only from the next key frame. So it
+     * is started without sound at the same moment and paused as soon as the picture is there.
+     */
     fun repaint() {
-        if (released || !source.isLocal || player.isPlaying || pendingSeek >= 0 || lenMs <= 0 || posMs >= lenMs - 1500) return
+        if (released || repainting || !source.isLocal || player.isPlaying || pendingSeek >= 0) return
+        if (lenMs <= 0 || posMs >= lenMs - 3000 || !player.isSeekable) return
         val at = posMs
+        val began = System.currentTimeMillis()
         repainting = true
         player.setVolume(0)
         player.play()
-        layout.postDelayed({
-            if (!released && repainting) {
+        layout.postDelayed({ if (!released && repainting) player.time = at }, 200)
+        fun check() {
+            if (released || !repainting) return
+            val waited = System.currentTimeMillis() - began
+            if ((pictures > 0 && waited > 700) || waited > 2500) {
                 player.pause()
-                player.time = at
-                layout.postDelayed({ if (!released && !muted) player.setVolume(100) }, 150)
+                repainting = false
+                layout.postDelayed({ if (!released && !muted) player.setVolume(100) }, 200)
+            } else {
+                layout.postDelayed(::check, 50)
             }
-            repainting = false
-        }, 350)
+        }
+        layout.postDelayed(::check, 400)
     }
 
     private fun onEvent(e: MediaPlayer.Event) {
         when (e.type) {
+            MediaPlayer.Event.Vout -> pictures = e.voutCount
             MediaPlayer.Event.LengthChanged -> if (e.lengthChanged > 0) lenMs = e.lengthChanged
             MediaPlayer.Event.Playing -> {
                 playing = true

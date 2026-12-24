@@ -252,6 +252,7 @@ private fun PlayerContent(
     DisposableEffect(lifecycle, engine) {
         val observer = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_STOP) {
+                control.stopRepaint()
                 player.pause()
                 engine.watched = false
             } else if (e == Lifecycle.Event.ON_START) {
