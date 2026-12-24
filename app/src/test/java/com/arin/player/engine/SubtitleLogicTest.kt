@@ -51,7 +51,7 @@ private class Host(val list: List<Transcriber>, val tr: List<LineTranslator> = e
     override fun candidates() = list
     override fun world(): Transcriber? = null
     override fun translators(lang: String) = tr
-    override fun limitReached(engineId: String) {}
+    override fun limitReached(engineId: String, waitMs: Long) {}
     override fun mainLanguage(): String? = null
     override fun status(text: String) {}
 }
@@ -185,6 +185,87 @@ class SubtitleLogicTest {
         val s = LineBuilder.spread(w)
         assertEquals(w.map { it.text }, s.map { it.text })
         assertTrue(!LineBuilder.bunched(s) && s[4].endMs in 2000..5000 && s[5].startMs == 5000L)
+    }
+
+    @Test fun usedUpLimitIsReportedAtOnce() = runBlocking {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(429).setHeader("retry-after", "37"))
+        server.start()
+        val t = System.nanoTime()
+        val e = runCatching { postWithRetry(server.url("/x").toString(), "k", okhttp3.FormBody.Builder().build()) }.exceptionOrNull() as CloudException
+        assertEquals(37_000L, e.waitMs)
+        assertTrue(System.nanoTime() - t < 3_000_000_000L)
+        server.shutdown()
+    }
+
+    @Test fun otherEngineGoesOnWhenALimitIsUsedUp() {
+        val full = object : Transcriber by Forgetful(scene, emptySet(), 0) {
+            override suspend fun transcribe(pcm: FloatArray, how: Listen): ChunkResult = throw CloudException(429, "Free limit reached", 600_000)
+        }
+        assertEquals(5, run(Host(listOf(full, Forgetful(scene, emptySet(), 0, "b")))).lines.size)
+    }
+
+    /** A pretend Groq whose main models are used up. */
+    @Test fun groqGoesOnWithItsSecondModels() {
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        val before = http
+        http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val body = okio.Buffer().also { chain.request().body!!.writeTo(it) }.readString(Charsets.ISO_8859_1)
+            val model = listOf("whisper-large-v3-turbo", "whisper-large-v3", "gpt-oss-120b", "gpt-oss-20b").first { it in body }
+            asked += model
+            val used = model == "whisper-large-v3" || model == "gpt-oss-120b"
+            val text = if ("oss" in model) {
+                val en = JSONArray(listOf("Good morning.", "Thanks a lot."))
+                JSONObject().put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", JSONObject().put("en", en).toString())))).toString()
+            } else {
+                fun seg(s: Double, e: Double, t: String) = JSONObject().put("start", s).put("end", e).put("text", t).put("avg_logprob", -0.2)
+                fun word(s: Double, e: Double, t: String) = JSONObject().put("start", s).put("end", e).put("word", t)
+                JSONObject().put("language", "Hindi")
+                    .put("segments", JSONArray().put(seg(0.7, 2.7, "namaste sab")).put(seg(4.5, 6.5, "bahut dhanyavaad")))
+                    .put("words", JSONArray().put(word(0.8, 1.5, "namaste")).put(word(1.6, 2.7, "sab")).put(word(4.6, 5.3, "bahut")).put(word(5.4, 6.5, "dhanyavaad"))).toString()
+            }
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(if (used) 429 else 200).message("x").header("retry-after", "900")
+                .body(okhttp3.ResponseBody.create(null, if (used) "{}" else text)).build()
+        }.build()
+        try {
+            val two = Scene(100_000, listOf(Triple(20_000L, 22_000L, "a"), Triple(80_000L, 82_000L, "b")))
+            val host = Host(listOf(CloudTranscriber(CloudProvider.GROQ, "k")), listOf(ChatTranslator(CloudProvider.GROQ, "k")))
+            val t = System.nanoTime()
+            val r = runBlocking { Pipeline(host, two.detector, Languages.AUTO).run(two.pcm, 0, 0, 100_000) }
+            assertTrue("no waiting", System.nanoTime() - t < 5_000_000_000L)
+            assertEquals(listOf("Good morning.", "Thanks a lot."), r.lines.map { it.text })
+            // the minute of silence was cut out, the times are still those of the video
+            assertTrue("${r.lines.map { it.startMs }}", abs(r.lines[0].startMs - 20_000) < 700 && abs(r.lines[1].startMs - 80_000) < 700)
+            assertEquals(1, asked.count { it == "whisper-large-v3" })
+            assertTrue("few requests: $asked", asked.size <= 5)
+        } finally {
+            http = before
+        }
+    }
+
+    @Test fun busyTranslatorDoesNotMeanListeningAgain() = runBlocking {
+        val ear = Forgetful(scene, emptySet(), 0)
+        val t = object : Transcriber by ear {
+            override suspend fun transcribe(pcm: FloatArray, how: Listen) = ear.transcribe(pcm, how).copy(lang = "HI")
+        }
+        var busy = true
+        val tr = object : LineTranslator {
+            override suspend fun toEnglish(lines: List<String>, language: String) = if (busy) throw CloudException(429, "x") else lines.map { "en-$it" }
+        }
+        val p = Pipeline(Host(listOf(t), listOf(tr)), scene.detector, Languages.AUTO)
+        assertTrue(runCatching { p.run(scene.pcm, 0, 0, 30_000) }.isFailure)
+        val calls = ear.calls
+        busy = false
+        assertEquals("en-One", p.run(scene.pcm, 0, 0, 30_000).lines.first().text)
+        assertEquals(calls, ear.calls)
+    }
+
+    @Test fun flacHasTheRightFrame() {
+        val f = Flac.encode(scene.pcm)
+        assertEquals("fLaC", String(f, 0, 4))
+        assertTrue(f.size < scene.pcm.size * 2)
+        System.getenv("FLAC_OUT")?.let { java.io.File(it).writeBytes(f); java.io.File("$it.wav").writeBytes(Wav.encode(scene.pcm)) }
     }
 
     @Test fun typedTimesAreRead() {

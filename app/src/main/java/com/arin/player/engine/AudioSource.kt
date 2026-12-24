@@ -232,11 +232,19 @@ class VlcAudioSource(
 
     override suspend fun read(startMs: Long, endMs: Long): FloatArray? = withContext(Dispatchers.IO) {
         val bytesPerMs = SAMPLES_PER_MS * 2L
+        var size = -1L
+        var grew = System.nanoTime()
         while (true) {
             ensureActive()
             val at = findDataOffset()
             if (finished.isCompleted || (at > 0 && wav.length() >= at + endMs * bytesPerMs)) break
-            delay(500)
+            if (wav.length() != size) {
+                size = wav.length()
+                grew = System.nanoTime()
+            } else if (System.nanoTime() - grew > 90_000_000_000L) {
+                throw IOException("Reading the sound took too long — trying again")
+            }
+            delay(300)
         }
         val at = findDataOffset()
         if (at <= 0) return@withContext null

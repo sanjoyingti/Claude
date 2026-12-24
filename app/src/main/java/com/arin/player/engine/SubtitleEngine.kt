@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -223,52 +224,65 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
                 withTimeoutOrNull(5000) { wake.receive() }
                 continue
             }
-            val (i, generation) = next
+            val (unit, generation) = next
             try {
-                val again = synchronized(this) { i in redo }
-                makePiece(i, generation, again)
+                makePieces(unit, generation)
                 lastSuccess = System.currentTimeMillis()
-                synchronized(this) { failedAt.remove(i) }
+                synchronized(this) { failedAt -= unit.toSet() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                synchronized(this) { failedAt[i] = System.currentTimeMillis() }
+                synchronized(this) { unit.forEach { failedAt[it] = System.currentTimeMillis() } }
                 status.value = "⚠ ${e.message ?: e.javaClass.simpleName}"
                 if (!watched && System.currentTimeMillis() - lastSuccess > GIVE_UP_MS) pause()
                 delay(3000)
             } finally {
-                synchronized(this) { inFlight.remove(i) }
+                synchronized(this) { inFlight -= unit.toSet() }
                 updateBusy()
             }
         }
     }
 
-    /** The first unfinished piece from the playback position on, then those before it. */
-    private fun nextPiece(): Pair<Int, Int>? = synchronized(this) {
+    /**
+     * The first unfinished piece from the playback position on, then those before it. Over the internet a few
+     * neighbours go together, because the free limits count requests; the one being watched goes alone, to be quick.
+     */
+    private fun nextPiece(): Pair<IntRange, Int>? = synchronized(this) {
         val s = store ?: return null
         if (paused) return null
         val now = System.currentTimeMillis()
         val here = (positionMs / PIECE_MS).toInt().coerceIn(0, pieces - 1)
-        val i = ((here until pieces) + (0 until here)).firstOrNull {
-            !s.done[it] && it !in inFlight && now - (failedAt[it] ?: 0) > RETRY_MS
-        } ?: return null
-        inFlight += i
-        i to s.generation
+        fun open(k: Int) = !s.done[k] && k !in inFlight && now - (failedAt[k] ?: 0) > RETRY_MS
+        val i = ((here until pieces) + (0 until here)).firstOrNull(::open) ?: return null
+        var j = i
+        if (i != here && remoteFirst()) while (j + 1 < pieces && j - i + 1 < TOGETHER && j + 1 != here && open(j + 1) && (j + 1 in redo) == (i in redo)) j++
+        inFlight += i..j
+        (i..j) to s.generation
     }
 
-    private suspend fun makePiece(i: Int, generation: Int, again: Boolean) {
-        val start = edge(i)
-        val end = edge(i + 1)
-        val last = i == pieces - 1
+    private suspend fun makePieces(unit: IntRange, generation: Int) {
+        val again = synchronized(this) { unit.first in redo }
+        val start = edge(unit.first)
+        val end = edge(unit.last + 1)
+        val last = unit.last == pieces - 1
         val from = maxOf(0, start - OVERLAP_MS)
         val pcm = readAudio(from, if (last) durationMs + 10_000 else end + OVERLAP_MS)
         if (pcm == null) {
             status.value = "No audio track found"
-            commit(i, start, end, emptyList(), "", generation, again)
+            for (i in unit) commit(i, edge(i), edge(i + 1), emptyList(), "", generation, again)
             return
         }
         val r = pipeline.run(pcm, from, start, if (last) durationMs + 10_000 else end)
-        commit(i, start, if (last) Long.MAX_VALUE else end, toCues(r.lines, r.lang), r.lang, generation, again)
+        val made = toCues(r.lines, r.lang)
+        if (unit.first == unit.last) {
+            commit(unit.first, start, if (last) Long.MAX_VALUE else end, made, r.lang, generation, again)
+            return
+        }
+        for (i in unit) {
+            val a = if (i == unit.first) Long.MIN_VALUE else edge(i)
+            val b = if (i == unit.last) Long.MAX_VALUE else edge(i + 1)
+            commit(i, edge(i), if (i == pieces - 1) Long.MAX_VALUE else edge(i + 1), made.filter { it.midMs in a until b }, r.lang, generation, again)
+        }
     }
 
     private fun commit(i: Int, start: Long, end: Long, made: List<Cue>, lang: String, generation: Int, again: Boolean) {
@@ -348,7 +362,20 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         return edges.putIfAbsent(k, at) ?: at
     }
 
+    /** Decoders and network streams can hang; then the part is tried again instead of blocking everything. */
     private suspend fun readAudio(from: Long, to: Long): FloatArray? {
+        val work = scope.async(Dispatchers.IO) { runCatching { readNow(from, to) } }
+        if (useVlc) return work.await().getOrThrow() // has its own limit
+        val r = withTimeoutOrNull(if (source.isLocal) 45_000L else 90_000L) { work.await() }
+        if (r == null) {
+            work.cancel()
+            if (useVlc) return readNow(from, to)
+            throw java.io.IOException("Reading the sound took too long — trying again")
+        }
+        return r.getOrThrow()
+    }
+
+    private suspend fun readNow(from: Long, to: Long): FloatArray? {
         if (!useVlc) {
             primary.read(from, to)?.let { return it }
             useVlc = true
@@ -394,8 +421,20 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
                 else -> "No internet — download an offline model in Settings"
             }
         }
-        return all.filter { usable(it.id) }.ifEmpty { all }
+        return all.filter { usable(it.id) }.ifEmpty {
+            val wait = all.minOf { pausedUntil[it.id] ?: 0 } - System.currentTimeMillis()
+            val time = if (wait > 90_000) "${wait / 60_000 + 1} min" else "${wait / 1000 + 1} s"
+            val tip = if (local == null) " Download an offline model in Settings to go on without waiting." else ""
+            error("Free limit used up — goes on in $time.$tip")
+        }
     }
+
+    private fun remoteFirst() = runCatching { candidates().first().remote }.getOrDefault(false)
+
+    private val phoneTurn = Mutex()
+
+    override suspend fun <T> listening(work: suspend () -> T): T =
+        if (language.usesWorldModel || !remoteFirst()) phoneTurn.withLock { work() } else work()
 
     override fun world(): Transcriber? =
         if (WorldModel.isReady(ctx)) WorldTranscriber(ctx, language.code.takeIf { language.usesWorldModel }) else null
@@ -406,8 +445,8 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         if (lang.isNotEmpty()) add(MlKitTranslator(lang))
     }
 
-    override fun limitReached(engineId: String) {
-        pausedUntil[engineId] = System.currentTimeMillis() + 15 * 60_000
+    override fun limitReached(engineId: String, waitMs: Long) {
+        pausedUntil[engineId] = System.currentTimeMillis() + waitMs.coerceIn(1000, 15 * 60_000)
     }
 
     override fun status(text: String) {
@@ -495,8 +534,9 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         private const val PIECE_MS = 60_000L
         private const val EDGE_SEARCH_MS = 4_000L
         private const val OVERLAP_MS = 2_000L
-        private const val RETRY_MS = 60_000L
+        private const val RETRY_MS = 10_000L
         private const val GIVE_UP_MS = 15 * 60_000L
         private const val WORKERS = 3
+        private const val TOGETHER = 3
     }
 }

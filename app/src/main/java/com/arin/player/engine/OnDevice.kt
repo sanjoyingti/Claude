@@ -20,11 +20,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.util.Locale
-
-private val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+import java.util.concurrent.ConcurrentHashMap
 
 /** whisper.cpp, see app/src/main/cpp. */
 object WhisperLib {
@@ -36,7 +36,7 @@ object WhisperLib {
     external fun loadBackends(libraryDir: String)
     external fun initContext(path: String, aheadsPreset: Int): Long
     external fun freeContext(ptr: Long)
-    external fun transcribe(ptr: Long, samples: FloatArray, threads: Int, translate: Boolean, lang: String, attempt: Int): ByteArray?
+    external fun transcribe(ptr: Long, samples: FloatArray, translate: Boolean, lang: String, attempt: Int): ByteArray?
 }
 
 /** Whisper on the phone. */
@@ -57,7 +57,7 @@ class LocalTranscriber(context: Context, private val modelFile: File, private va
                     loadedPath = modelFile.path
                     if (ctx == 0L) throw IOException("Couldn't load the offline model — try downloading it again")
                 }
-                val out = WhisperLib.transcribe(ctx, pcm, threads, translate, lang, attempt)
+                val out = WhisperLib.transcribe(ctx, pcm, translate, lang, attempt)
                     ?: throw IOException("The offline model failed on this part")
                 String(out, Charsets.UTF_8)
             }
@@ -151,7 +151,7 @@ class WorldTranscriber(private val ctx: Context, private val languageCode: Strin
                         modelConfig = OfflineModelConfig(
                             omnilingual = OfflineOmnilingualAsrCtcModelConfig(File(d, "model.int8.onnx").absolutePath),
                             tokens = File(d, "tokens.txt").absolutePath,
-                            numThreads = threads,
+                            numThreads = 4,
                             provider = "cpu",
                         ),
                         decodingMethod = "greedy_search",
@@ -229,13 +229,25 @@ class MlKitTranslator(private val langCode: String) : LineTranslator {
                 )
             }
         }
-        client.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+        // Without a connection this would wait for ever
+        if ((notNow[source] ?: 0) > System.currentTimeMillis()) throw IOException("The language pack isn't there yet")
+        val ready = withTimeoutOrNull(if (source in ready) 10_000L else 40_000L) {
+            client.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+            true
+        }
+        if (ready == null) {
+            notNow[source] = System.currentTimeMillis() + 60_000
+            throw IOException("The language pack isn't there yet")
+        }
+        Companion.ready += source
         return lines.map { client.translate(it).await().trim() }
     }
 
     private companion object {
         val lock = Mutex()
         val clients = HashMap<String, Translator>()
+        val ready: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val notNow = ConcurrentHashMap<String, Long>()
     }
 }
 

@@ -14,8 +14,11 @@ enum class CloudProvider(
     val chatModels: List<String>,
     val keyHint: String,
 ) {
-    GROQ("Groq (fast, cheap)", "https://api.groq.com/openai/v1", "whisper-large-v3", listOf("openai/gpt-oss-120b"), "console.groq.com/keys"),
+    GROQ("Groq (fast, cheap)", "https://api.groq.com/openai/v1", "whisper-large-v3", listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b"), "console.groq.com/keys"),
     OPENAI("OpenAI", "https://api.openai.com/v1", "whisper-1", listOf("gpt-4.1-mini", "gpt-6-luna"), "platform.openai.com/api-keys");
+
+    /** [model] first; the others go on when its free limit is used up. */
+    val models get() = if (this == GROQ) listOf(model, "whisper-large-v3-turbo") else listOf(model)
 
     val transcribeUrl get() = "$base/audio/transcriptions"
     val translateUrl get() = "$base/audio/translations"

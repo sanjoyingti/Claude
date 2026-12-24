@@ -19,8 +19,8 @@ android {
         applicationId = "com.arin.player2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.16"
+        versionCode = 17
+        versionName = "1.17"
         buildConfigField("String", "UPDATE_REPO", "\"sanjoyingti/Claude\"")
         buildConfigField("String", "UPDATE_TAG", "\"latest-arin-player\"")
         ndk { abiFilters += abis }

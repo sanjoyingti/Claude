@@ -56,12 +56,14 @@ sleep 3
 adb shell dumpsys activity services $P | grep -E "isForeground|foregroundId" | head -2 | tee -a $R
 adb shell cmd statusbar expand-notifications; sleep 2; shot 5-background; adb shell cmd statusbar collapse
 adb shell input keyevent KEYCODE_SLEEP
+T0=$SECONDS
 for i in $(seq 1 80); do
   AFTER=$(subs | python3 tools/count.py done)
   [ "$AFTER" = 3 ] && break
   sleep 5
 done
 say "pieces finished: $BEFORE before minimising, $AFTER with the app in the background and the screen off (of 3)"
+say "time in the background: $((SECONDS - T0)) s"
 subs > report/subtitles.json
 subs | python3 tools/count.py check | tee -a $R
 

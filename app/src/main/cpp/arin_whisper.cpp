@@ -1,7 +1,10 @@
 #include <android/log.h>
 #include <jni.h>
 
+#include <sched.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -13,6 +16,14 @@
 
 static void quiet(ggml_log_level level, const char *text, void *) {
     if (level == GGML_LOG_LEVEL_ERROR) LOGE("%s", text);
+}
+
+// In the background Android allows fewer processor cores; more threads than that would only wait for each other.
+static int usable_threads() {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int n = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : 4;
+    return std::max(1, std::min(6, n > 4 ? n - 2 : n));
 }
 
 // Number of bytes at the end of s that are the start of an unfinished UTF-8 character.
@@ -67,17 +78,20 @@ Java_com_arin_player_engine_WhisperLib_freeContext(JNIEnv *, jobject, jlong ptr)
 
 // Returns null when recognition failed, so a failure is never mistaken for silence.
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_arin_player_engine_WhisperLib_transcribe(JNIEnv *env, jobject, jlong ptr, jfloatArray samples, jint threads,
+Java_com_arin_player_engine_WhisperLib_transcribe(JNIEnv *env, jobject, jlong ptr, jfloatArray samples,
                                                   jboolean translate, jstring lang, jint attempt) {
     auto *ctx = (whisper_context *) ptr;
     const char *l = env->GetStringUTFChars(lang, nullptr);
     std::string language = l;
     env->ReleaseStringUTFChars(lang, l);
 
+    // The normal way is the quick one. A part that is made again is searched more widely.
+    const bool careful = attempt > 0;
     whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
-    p.beam_search.beam_size = 5;
-    p.greedy.best_of = 3;
-    p.n_threads = threads;
+    p.beam_search.beam_size = careful ? 5 : 2;
+    p.greedy.best_of = careful ? 3 : 2;
+    p.n_threads = usable_threads();
+    p.temperature_inc = 0.4f;
     p.translate = translate;
     p.language = language.c_str();
     p.detect_language = false;
@@ -91,6 +105,10 @@ Java_com_arin_player_engine_WhisperLib_transcribe(JNIEnv *env, jobject, jlong pt
 
     std::vector<float> pcm(env->GetArrayLength(samples));
     env->GetFloatArrayRegion(samples, 0, (jsize) pcm.size(), pcm.data());
+    // nothing may hang for ever
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(180);
+    p.abort_callback = [](void *d) { return std::chrono::steady_clock::now() > *(std::chrono::steady_clock::time_point *) d; };
+    p.abort_callback_user_data = &deadline;
     int rc = whisper_full(ctx, p, pcm.data(), (int) pcm.size());
     if (rc != 0) {
         LOGE("whisper_full failed: %d", rc);

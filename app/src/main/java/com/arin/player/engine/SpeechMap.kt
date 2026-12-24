@@ -81,6 +81,9 @@ class SpeechMap(pcm: FloatArray, detector: SpeechDetector?) {
         return out
     }
 
+    /** Really a voice, not something that only sounds a little like one. */
+    fun sure(r: LongRange) = !exact || speechShare(r.first, r.last) > 0.7f && speechShare(r.first, r.last) * (r.last - r.first) >= 800
+
     /** Speech that no line covers. A word covers only as long as it can take to say, not a stretched-out time stamp. */
     fun uncovered(lines: List<Line>, from: Long, to: Long, minMs: Long): List<LongRange> {
         val covered = BooleanArray(speech.size)

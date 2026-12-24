@@ -3,6 +3,7 @@ package com.arin.player.engine
 import com.arin.player.data.Languages
 import com.arin.player.data.SpokenLanguage
 import kotlinx.coroutines.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 
 /** What the pipeline needs from the app: which engines may be used right now, and where to show what it does. */
 interface PipelineHost {
@@ -11,7 +12,9 @@ interface PipelineHost {
     fun world(): Transcriber?
     fun translators(lang: String): List<LineTranslator>
     /** The free limit of this engine is used up for now. */
-    fun limitReached(engineId: String)
+    fun limitReached(engineId: String, waitMs: Long)
+    /** Runs the listening of one part. An engine on the phone does one part at a time, in order. */
+    suspend fun <T> listening(work: suspend () -> T): T = work()
     /** The language most of this video is in, once that is clear. */
     fun mainLanguage(): String?
     fun status(text: String)
@@ -30,6 +33,9 @@ class Pipeline(
     private val language: SpokenLanguage,
     private val auto: Boolean = language.code == Languages.AUTO.code,
 ) {
+    private val known = ConcurrentHashMap<String, Triple<Transcriber, String, List<Line>>>()
+    private val tries = ConcurrentHashMap<String, Int>()
+
     /** [offsetMs] is the video time at which [pcm] starts; [from]..[to] is the part that must be complete. */
     suspend fun run(pcm: FloatArray, offsetMs: Long, from: Long, to: Long, attempt: Int = 0): PieceResult {
         if (pcm.size < SAMPLE_RATE / 10) return PieceResult("", emptyList())
@@ -40,26 +46,45 @@ class Pipeline(
         val b = minOf(to - offsetMs, audio.durationMs())
         val times = "${clock(from)}–${clock(to)}"
 
+        val key = "$from-$to-$attempt"
+        val (engine, lang, heard) = known[key] ?: host.listening { hearAll(audio, map, a, b, times, attempt) }
+        // the same border for both neighbours: every word belongs to exactly one piece
+        var lines = heard.sortedBy { it.startMs }.mapNotNull { onlyBetween(it, a, b, lang) }
+        lines = LineBuilder.joinLeftovers(lines, lang).map(map::refine)
+        val english = translate(lines, lang, engine, audio, map, times)
+        if (english == null) {
+            // no translator can work right now: try again soon, without listening again
+            val n = (tries[key] ?: 0) + 1
+            if (n <= MAX_TRANSLATE_TRIES) {
+                tries[key] = n
+                known[key] = Triple(engine, lang, heard)
+                throw java.io.IOException("The translator is busy — trying again shortly")
+            }
+        }
+        known.remove(key)
+        tries.remove(key)
+        return PieceResult(lang, (english ?: lines.map { it.copy(words = emptyList()) }).map { it.shifted(offsetMs) }.sortedBy { it.startMs })
+    }
+
+    private suspend fun hearAll(
+        audio: FloatArray, map: SpeechMap, a: Long, b: Long, times: String, attempt: Int,
+    ): Triple<Transcriber, String, List<Line>> {
         val (engine, heard) = listen(audio, map, times, attempt)
         var lines = clean(heard.lines, map)
         val lang = heard.lang.ifEmpty { host.mainLanguage().orEmpty() }
 
         val gaps = map.uncovered(lines, a, b, MIN_GAP_MS)
-        if (gaps.isNotEmpty()) {
+        if (gaps.sumOf { it.last - it.first } >= if (engine.remote) 700 else 300) {
             host.status("Re-checking $times")
             lines = lines + recheck(audio, map, gaps, lines, engine, lang, attempt, together = true)
             // what is still open is heard once more, piece by piece and by another engine when there is one
-            val rest = map.uncovered(lines, a, b, STUBBORN_GAP_MS)
+            val rest = map.uncovered(lines, a, b, STUBBORN_GAP_MS).filter { map.sure(it) }.sortedByDescending { it.last - it.first }
             if (rest.isNotEmpty()) {
                 val other = others(engine).firstOrNull() ?: engine
-                lines = lines + recheck(audio, map, rest.take(MAX_SINGLE), lines, other, lang, attempt + 1, together = false)
+                lines = lines + recheck(audio, map, rest.take(MAX_SINGLE).sortedBy { it.first }, lines, other, lang, attempt + 1, together = other.remote)
             }
         }
-        // the same border for both neighbours: every word belongs to exactly one piece
-        lines = lines.sortedBy { it.startMs }.mapNotNull { onlyBetween(it, a, b, lang) }
-        lines = LineBuilder.joinLeftovers(lines, lang).map(map::refine)
-        val english = translate(lines, lang, engine, audio, map, times)
-        return PieceResult(lang, english.map { it.shifted(offsetMs) }.sortedBy { it.startMs })
+        return Triple(engine, lang, lines)
     }
 
     private fun others(engine: Transcriber): List<Transcriber> =
@@ -105,7 +130,7 @@ class Pipeline(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e is CloudException && e.code == 429) host.limitReached(t.id)
+                if (e is CloudException && e.code == 429) host.limitReached(t.id, e.waitMs)
                 last = e
             }
         }
@@ -132,13 +157,18 @@ class Pipeline(
         }
         suspend fun hear(batch: List<LongRange>, how: Listen): ChunkResult {
             val r = hearOnce(batch, how)
-            if (batch.size == 1 || !LineBuilder.bunched(r.lines.flatMap { it.words })) return r
+            if (batch.size == 1 || t.remote || !LineBuilder.bunched(r.lines.flatMap { it.words })) return r
             // it mixed the parts up: one at a time then
             val each = batch.map { hearOnce(listOf(it), how.copy(forceLang = how.forceLang ?: r.lang)) }
             return r.copy(lines = each.flatMap { it.lines })
         }
         if (batches.isEmpty()) return ChunkResult("", emptyList())
-        val heard = batches.map { hear(it, how) }
+        // finding out the language is slow, so it is done once per part
+        val heard = ArrayList<ChunkResult>()
+        for (batch in batches) {
+            val known = heard.firstOrNull { it.lines.isNotEmpty() && it.confidence > -0.7f }?.lang?.takeIf { it.isNotEmpty() }
+            heard += hear(batch, how.copy(forceLang = how.forceLang ?: known))
+        }
         // one piece is in one language: the one with the most surely recognised text
         val lang = heard.groupBy { it.lang }.maxByOrNull { (_, r) ->
             r.sumOf { x -> x.lines.sumOf { it.text.length } * maxOf(0.1, 1.2 + x.confidence) }
@@ -205,7 +235,7 @@ class Pipeline(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e is CloudException && e.code == 429) host.limitReached(engine.id)
+                if (e is CloudException && e.code == 429) host.limitReached(engine.id, e.waitMs)
                 // the first listening counts; a failed second look must not throw it away
                 continue
             }
@@ -250,7 +280,7 @@ class Pipeline(
 
     private suspend fun translate(
         lines: List<Line>, lang: String, engine: Transcriber, audio: FloatArray, map: SpeechMap, times: String,
-    ): List<Line> {
+    ): List<Line>? {
         if (lang == "EN" || lines.isEmpty()) return lines
         host.status("Translating $times")
         val name = if (lang.isEmpty()) "the original language" else Languages.nameOf(lang)
@@ -266,7 +296,7 @@ class Pipeline(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e is CloudException && e.code == 429) host.limitReached("chat")
+                if (e is CloudException && e.code == 429) host.limitReached("chat", e.waitMs)
             }
         }
         if (english.all { it.isNullOrBlank() }) {
@@ -283,6 +313,7 @@ class Pipeline(
                 return spoken + lines.filter { l -> spoken.none { it.startMs < l.endMs && it.endMs > l.startMs } }
                     .map { it.copy(words = emptyList()) }
             }
+            return null
         }
         return lines.mapIndexed { i, l -> l.copy(text = english[i]?.takeIf { it.isNotBlank() } ?: l.text, words = emptyList()) }
     }
@@ -299,11 +330,12 @@ class Pipeline(
         const val PAD_MS = 700
         const val LOW_CONFIDENCE = -1.05f
         const val FEW_LINES = 6
+        private const val MAX_TRANSLATE_TRIES = 6
         private const val MIN_GAP_MS = 300L
-        private const val STUBBORN_GAP_MS = 500L
+        private const val STUBBORN_GAP_MS = 900L
         private const val CONTEXT_MS = 1000L
         private const val MAX_SPLICE_MS = 27_000L
-        private const val MAX_SINGLE = 6
+        private const val MAX_SINGLE = 2
 
         fun clock(ms: Long): String {
             val s = maxOf(ms / 1000, 0)
