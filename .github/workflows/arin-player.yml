@@ -1,0 +1,121 @@
+name: Build Arin player
+
+on:
+  push:
+    branches: [arin-player]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: arin-player
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        abi: [arm64-v8a, x86_64] # phones, and the test emulator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install the exact NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" > /dev/null
+      - name: Test the subtitle logic and build
+        run: |
+          chmod +x gradlew
+          TESTS=$([ "${{ matrix.abi }}" = arm64-v8a ] && echo testReleaseUnitTest || true)
+          ./gradlew $TESTS assembleRelease -ParinAbis=${{ matrix.abi }}
+          cp app/build/outputs/apk/release/app-release.apk ArinPlayer-${{ matrix.abi }}.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.abi }}
+          path: ArinPlayer-*.apk
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-x86_64
+      - name: Make a test video with real speech
+        run: |
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+          bash tools/make-test-video.sh test.mp4
+          curl -sSL -o model.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Use the app on an Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          cores: 4
+          ram-size: 4096M
+          disk-size: 8G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot
+          script: bash tools/emulator-test.sh ArinPlayer-x86_64.apk test.mp4 model.bin
+      - name: Keep the report
+        if: always()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: arin-player-test
+          name: Arin player test report
+          files: report/*
+          prerelease: true
+          make_latest: false
+      - name: Passed?
+        run: grep -q "RESULT: PASS" report/report.txt
+
+  publish:
+    needs: [build, emulator]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-arm64-v8a
+      - id: v
+        run: |
+          echo "name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+          echo "code=$(grep -oP 'versionCode = \K\d+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+          mv ArinPlayer-arm64-v8a.apk ArinPlayer.apk
+          git archive --format=zip --prefix=ArinPlayer-source/ -o ArinPlayer-source.zip HEAD
+      - name: This version
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: arin-player-v${{ steps.v.outputs.code }}
+          name: Arin player ${{ steps.v.outputs.name }} · ${{ steps.v.outputs.code }}
+          body_path: CHANGES.md
+          files: |
+            ArinPlayer.apk
+            ArinPlayer-source.zip
+          prerelease: true
+          make_latest: false
+      # The app looks here for updates, and these links always give the newest version.
+      - name: Newest version
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-arin-player
+          name: Arin player ${{ steps.v.outputs.name }} · ${{ steps.v.outputs.code }}
+          body_path: CHANGES.md
+          files: |
+            ArinPlayer.apk
+            ArinPlayer-source.zip
+          prerelease: true
+          make_latest: false

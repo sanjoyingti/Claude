@@ -1,0 +1,307 @@
+package com.arin.player.engine
+
+import com.arin.player.data.Languages
+import com.arin.player.data.SpokenLanguage
+import kotlinx.coroutines.CancellationException
+
+/** What the pipeline needs from the app: which engines may be used right now, and where to show what it does. */
+interface PipelineHost {
+    /** Engines in the order they should be tried; throws with a message for the user when there is none. */
+    fun candidates(): List<Transcriber>
+    fun world(): Transcriber?
+    fun translators(lang: String): List<LineTranslator>
+    /** The free limit of this engine is used up for now. */
+    fun limitReached(engineId: String)
+    /** The language most of this video is in, once that is clear. */
+    fun mainLanguage(): String?
+    fun status(text: String)
+}
+
+data class PieceResult(val lang: String, val lines: List<Line>)
+
+/**
+ * Makes the subtitles for one piece of audio:
+ * listen → throw out made-up lines → compare with where people really speak → listen again to every stretch of
+ * speech that got no line → translate, never dropping a line.
+ */
+class Pipeline(
+    private val host: PipelineHost,
+    private val detector: SpeechDetector?,
+    private val language: SpokenLanguage,
+    private val auto: Boolean = language.code == Languages.AUTO.code,
+) {
+    /** [offsetMs] is the video time at which [pcm] starts; [from]..[to] is the part that must be complete. */
+    suspend fun run(pcm: FloatArray, offsetMs: Long, from: Long, to: Long, attempt: Int = 0): PieceResult {
+        if (pcm.size < SAMPLE_RATE / 10) return PieceResult("", emptyList())
+        val audio = levelled(pcm)
+        if (SpeechMap(pcm, null).isSilent) return PieceResult("", emptyList())
+        val map = SpeechMap(audio, detector)
+        val a = from - offsetMs
+        val b = minOf(to - offsetMs, audio.durationMs())
+        val times = "${clock(from)}–${clock(to)}"
+
+        val (engine, heard) = listen(audio, map, times, attempt)
+        var lines = clean(heard.lines, map)
+        val lang = heard.lang.ifEmpty { host.mainLanguage().orEmpty() }
+
+        val gaps = map.uncovered(lines, a, b, MIN_GAP_MS)
+        if (gaps.isNotEmpty()) {
+            host.status("Re-checking $times")
+            lines = lines + recheck(audio, map, gaps, lines, engine, lang, attempt, together = true)
+            // what is still open is heard once more, piece by piece and by another engine when there is one
+            val rest = map.uncovered(lines, a, b, STUBBORN_GAP_MS)
+            if (rest.isNotEmpty()) {
+                val other = others(engine).firstOrNull() ?: engine
+                lines = lines + recheck(audio, map, rest.take(MAX_SINGLE), lines, other, lang, attempt + 1, together = false)
+            }
+        }
+        lines = lines.sortedBy { it.startMs }.map(map::refine)
+        val english = translate(lines, lang, engine, audio, map, times)
+        return PieceResult(lang, english.map { it.shifted(offsetMs) }.sortedBy { it.startMs })
+    }
+
+    private fun others(engine: Transcriber): List<Transcriber> =
+        if (language.usesWorldModel) emptyList()
+        else runCatching { host.candidates() }.getOrDefault(emptyList()).filter { it.id != engine.id }
+
+    // ---- listening ----
+
+    private suspend fun listen(audio: FloatArray, map: SpeechMap, times: String, attempt: Int): Pair<Transcriber, ChunkResult> {
+        val how = Listen(language.whisper?.uppercase()?.takeIf { !auto }, attempt)
+        if (language.usesWorldModel) {
+            val world = host.world() ?: error("${language.name} needs the World languages model — download it in Settings")
+            host.status("Listening $times (${world.label})")
+            return world to hear(world, audio, map, Listen(language.code, attempt))
+        }
+        val candidates = host.candidates().let { c ->
+            // when a part is made again, every try starts with a different engine
+            val shift = if (attempt == 0) 0 else (attempt - 1) % c.size
+            c.drop(shift) + c.take(shift)
+        }
+        var last: Exception? = null
+        for (t in candidates) {
+            try {
+                host.status("Listening $times (${t.label})")
+                val heard = hear(t, audio, map, how)
+                if (!auto) return t to heard
+                val main = host.mainLanguage()
+                if (main != null && heard.lang != main && heard.lines.size < FEW_LINES) {
+                    // a few lines "in another language" are usually misheard
+                    val again = hear(t, audio, map, how.copy(forceLang = main))
+                    if (covers(again, map) >= covers(heard, map) * 0.8f && again.lines.isNotEmpty()) return t to again
+                } else if (heard.confidence < LOW_CONFIDENCE && heard.lines.isNotEmpty()) {
+                    val world = host.world()
+                    if (world != null) {
+                        host.status("Listening $times (${world.label})")
+                        val w = hear(world, audio, map, Listen())
+                        if (covers(w, map) >= covers(heard, map) * 0.8f && w.lines.isNotEmpty()) {
+                            return world to w.copy(lang = heard.lang)
+                        }
+                    }
+                }
+                return t to heard
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is CloudException && e.code == 429) host.limitReached(t.id)
+                last = e
+            }
+        }
+        throw last ?: IllegalStateException("No subtitle engine available")
+    }
+
+    private suspend fun hear(t: Transcriber, audio: FloatArray, map: SpeechMap, how: Listen): ChunkResult {
+        val r = t.transcribe(audio.padded(PAD_MS), how.copy(speech = map.spans(0, audio.durationMs(), 500).map { it.first + PAD_MS..it.last + PAD_MS }))
+        return r.copy(lines = r.lines.map { it.shifted(-PAD_MS.toLong()) })
+    }
+
+    private fun covers(r: ChunkResult, map: SpeechMap): Float =
+        clean(r.lines, map).sumOf { ((it.endMs - it.startMs) * map.speechShare(it.startMs, it.endMs)).toDouble() }.toFloat()
+
+    /** Takes out sounds in brackets and the sentences models make up during silence or music. */
+    private fun clean(lines: List<Line>, map: SpeechMap): List<Line> {
+        val real = lines.filter { l ->
+            if (l.text.isBlank() || isNonSpeech(l.text)) return@filter false
+            val doubtful = l.noSpeech > 0.6f || l.confidence < -1f
+            if (map.exact) {
+                val share = map.speechShare(l.startMs, l.endMs)
+                share >= 0.1f || !(doubtful || isFiller(l.text))
+            } else {
+                val veryDoubtful = l.noSpeech > 0.6f && l.confidence < -1f
+                !(doubtful && isFiller(l.text)) && !(veryDoubtful && l.text.split(Regex("\\s+")).size <= 3)
+            }
+        }
+        // a sentence repeated over and over is the model stuck in a loop, unless a voice is really there
+        return real.filterIndexed { i, l ->
+            val sameBefore = (1..3).all { k -> real.getOrNull(i - k)?.text == l.text }
+            !sameBefore || (map.exact && map.speechShare(l.startMs, l.endMs) > 0.5f)
+        }
+    }
+
+    // ---- speech without a line ----
+
+    private suspend fun recheck(
+        audio: FloatArray, map: SpeechMap, gaps: List<LongRange>, known: List<Line>,
+        engine: Transcriber, lang: String, attempt: Int, together: Boolean,
+    ): List<Line> {
+        val end = audio.durationMs()
+        val windows = ArrayList<LongRange>()
+        for (g in gaps) {
+            val w = maxOf(0, g.first - CONTEXT_MS)..minOf(end, g.last + CONTEXT_MS)
+            val last = windows.lastOrNull()
+            if (last != null && w.first <= last.last && w.last - last.first <= MAX_SPLICE_MS) windows[windows.size - 1] = last.first..w.last
+            else windows += w
+        }
+        val batches = if (together) Splice.batches(windows, MAX_SPLICE_MS) else windows.map { listOf(it) }
+        val found = ArrayList<Line>()
+        val how = Listen(if (engine.id == "world") null else lang.takeIf { it.isNotEmpty() }, attempt)
+        for (batch in batches) {
+            val splice = Splice(audio, batch)
+            val speech = batch.flatMapIndexed { i, w -> map.spans(w.first, w.last, 500).map { splice.toSplice(i, it) } }
+            val r = try {
+                engine.transcribe(splice.pcm, how.copy(speech = speech))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is CloudException && e.code == 429) host.limitReached(engine.id)
+                // the first listening counts; a failed second look must not throw it away
+                continue
+            }
+            for (l in clean(splice.back(r.lines, lang), map)) {
+                val new = onlyIn(l, gaps, lang) ?: continue
+                if (isFiller(new.text) && (new.confidence < -0.7f || new.noSpeech > 0.6f)) continue
+                val alreadyThere = (known + found).any { k ->
+                    k.startMs < new.endMs + 1200 && k.endMs > new.startMs - 1200 && similarity(k.text, new.text) > 0.75f
+                }
+                if (!alreadyThere) found += new
+            }
+        }
+        return found
+    }
+
+    /** The part of [l] that was spoken inside one of the gaps, or null. */
+    private fun onlyIn(l: Line, gaps: List<LongRange>, lang: String): Line? {
+        fun inside(t: Long) = gaps.any { t >= it.first - 200 && t <= it.last + 200 }
+        if (l.words.isEmpty()) return l.takeIf { inside(l.midMs) }
+        val mine = l.words.filter { inside((it.startMs + it.endMs) / 2) }
+        if (mine.isEmpty()) return null
+        if (mine.size == l.words.size) return l
+        val text = mine.joinToString(if (LineBuilder.isNoSpace(lang)) "" else " ") { it.text }
+        return l.copy(startMs = mine.first().startMs, endMs = mine.last().endMs, text = text, words = mine)
+    }
+
+    // ---- English ----
+
+    private suspend fun translate(
+        lines: List<Line>, lang: String, engine: Transcriber, audio: FloatArray, map: SpeechMap, times: String,
+    ): List<Line> {
+        if (lang == "EN" || lines.isEmpty()) return lines
+        host.status("Translating $times")
+        val name = if (lang.isEmpty()) "the original language" else Languages.nameOf(lang)
+        val english = arrayOfNulls<String>(lines.size)
+        for (t in host.translators(lang)) {
+            val open = lines.indices.filter { english[it].isNullOrBlank() }
+            if (open.isEmpty()) break
+            try {
+                val out = t.toEnglish(open.map { lines[it].text }, name)
+                open.forEachIndexed { k, i -> english[i] = out.getOrNull(k) }
+                // a line the translator left empty is asked for on its own
+                for (i in open) if (english[i].isNullOrBlank()) english[i] = t.toEnglish(listOf(lines[i].text), name).firstOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is CloudException && e.code == 429) host.limitReached("chat")
+            }
+        }
+        if (english.all { it.isNullOrBlank() }) {
+            val direct = try {
+                engine.audioToEnglish(audio.padded(PAD_MS))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            val spoken = direct?.lines?.map { it.shifted(-PAD_MS.toLong()).copy(words = emptyList()) }?.let { clean(it, map) }.orEmpty()
+            if (spoken.isNotEmpty()) {
+                // whatever the direct translation left out stays in the original language
+                return spoken + lines.filter { l -> spoken.none { it.startMs < l.endMs && it.endMs > l.startMs } }
+                    .map { it.copy(words = emptyList()) }
+            }
+        }
+        return lines.mapIndexed { i, l -> l.copy(text = english[i]?.takeIf { it.isNotBlank() } ?: l.text, words = emptyList()) }
+    }
+
+    companion object {
+        const val PAD_MS = 700
+        const val LOW_CONFIDENCE = -1.05f
+        const val FEW_LINES = 6
+        private const val MIN_GAP_MS = 300L
+        private const val STUBBORN_GAP_MS = 500L
+        private const val CONTEXT_MS = 1000L
+        private const val MAX_SPLICE_MS = 27_000L
+        private const val MAX_SINGLE = 6
+
+        fun clock(ms: Long): String {
+            val s = maxOf(ms / 1000, 0)
+            return if (s >= 3600) "%d:%02d:%02d".format(java.util.Locale.US, s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(java.util.Locale.US, s / 60, s % 60)
+        }
+    }
+}
+
+/** Several short stretches put behind each other with a little silence between, so one request can check them all. */
+internal class Splice(audio: FloatArray, private val windows: List<LongRange>) {
+    private val starts = LongArray(windows.size)
+    val pcm: FloatArray
+
+    init {
+        var t = LEAD
+        windows.forEachIndexed { i, w ->
+            starts[i] = t
+            t += w.last - w.first + BREAK
+        }
+        pcm = FloatArray((t * SAMPLES_PER_MS).toInt())
+        windows.forEachIndexed { i, w -> audio.slice(w.first, w.last).copyInto(pcm, (starts[i] * SAMPLES_PER_MS).toInt()) }
+    }
+
+    fun toSplice(i: Int, r: LongRange) = r.first - windows[i].first + starts[i]..r.last - windows[i].first + starts[i]
+
+    private fun windowAt(t: Long): Int {
+        for (i in windows.indices) if (t < starts[i] + windows[i].last - windows[i].first + BREAK / 2) return i
+        return windows.size - 1
+    }
+
+    private fun original(i: Int, t: Long) = (t - starts[i] + windows[i].first).coerceIn(windows[i].first, windows[i].last)
+
+    fun back(lines: List<Line>, lang: String): List<Line> = lines.flatMap { l ->
+        if (l.words.isEmpty()) {
+            val i = windowAt(l.midMs)
+            listOf(l.copy(startMs = original(i, l.startMs), endMs = original(i, l.endMs)))
+        } else {
+            l.words.groupBy { windowAt((it.startMs + it.endMs) / 2) }.flatMap { (i, words) ->
+                val moved = words.map { it.copy(startMs = original(i, it.startMs), endMs = original(i, it.endMs)) }
+                LineBuilder.fromWords(moved, lang, l.confidence, l.noSpeech)
+            }
+        }
+    }.filter { it.endMs > it.startMs }
+
+    companion object {
+        private const val LEAD = 300L
+        private const val BREAK = 700L
+
+        fun batches(windows: List<LongRange>, maxMs: Long): List<List<LongRange>> {
+            val out = ArrayList<ArrayList<LongRange>>()
+            var length = 0L
+            for (w in windows) {
+                val d = w.last - w.first + BREAK
+                if (out.isEmpty() || length + d > maxMs) {
+                    out += arrayListOf(w)
+                    length = d
+                } else {
+                    out.last() += w
+                    length += d
+                }
+            }
+            return out
+        }
+    }
+}

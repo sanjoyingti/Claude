@@ -1,0 +1,195 @@
+package com.arin.player.engine
+
+import com.arin.player.data.CloudProvider
+import com.arin.player.data.Cue
+import com.arin.player.data.Languages
+import com.arin.player.data.SavedSubtitles
+import com.arin.player.data.SubtitleCache
+import com.arin.player.data.UndoStep
+import com.arin.player.data.Word
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+/** Audio in which "speech" is a loud tone and a script says what is spoken when. */
+private class Scene(val durationMs: Long, val lines: List<Triple<Long, Long, String>>) {
+    val pcm = FloatArray((durationMs * SAMPLES_PER_MS).toInt()).also { a ->
+        for ((s, e, _) in lines) for (i in (s * 16).toInt() until (e * 16).toInt()) a[i] = 0.2f * sin(2 * PI * 300 * i / 16000).toFloat()
+        for (i in a.indices) a[i] += 0.001f * sin(i * 0.7).toFloat()
+    }
+    val detector = SpeechDetector { p -> FloatArray(p.size / 512) { if (rms(p, it * 512, (it + 1) * 512) > 0.02f) 0.95f else 0.02f } }
+}
+
+/** Hears the script, but leaves out some lines the first [misses] times. */
+private class Forgetful(val scene: Scene, val skip: Set<String>, val misses: Int, override val id: String = "a") : Transcriber {
+    override val label = id
+    var calls = 0
+    override suspend fun transcribe(pcm: FloatArray, how: Listen): ChunkResult {
+        calls++
+        val map = SpeechMap(pcm, scene.detector)
+        // recognises each line by its length, which is unique in the scene
+        val lines = map.spans(0, pcm.durationMs(), 100).mapNotNull { r ->
+            val text = scene.lines.minByOrNull { (s, e, _) -> abs((e - s) - (r.last - r.first)) }!!.third
+            if (text in skip && calls <= misses) null else Line(r.first, r.last, text, listOf(Word(r.first, r.last, text)))
+        }
+        return ChunkResult("EN", lines)
+    }
+
+    override suspend fun audioToEnglish(pcm: FloatArray): ChunkResult? = null
+}
+
+private class Host(val list: List<Transcriber>, val tr: List<LineTranslator> = emptyList()) : PipelineHost {
+    override fun candidates() = list
+    override fun world(): Transcriber? = null
+    override fun translators(lang: String) = tr
+    override fun limitReached(engineId: String) {}
+    override fun mainLanguage(): String? = null
+    override fun status(text: String) {}
+}
+
+class SubtitleLogicTest {
+    private val scene = Scene(
+        30_000,
+        listOf(
+            Triple(1000L, 3000L, "One"), Triple(4000L, 4500L, "Yes"), Triple(9000L, 12000L, "Three"),
+            Triple(15000L, 16000L, "Four"), Triple(28000L, 29300L, "Last"),
+        ),
+    )
+
+    private fun run(host: Host) = runBlocking { Pipeline(host, scene.detector, Languages.AUTO).run(scene.pcm, 60_000, 60_000, 90_000) }
+
+    @Test fun skippedSpeechIsFoundAgain() {
+        val r = run(Host(listOf(Forgetful(scene, setOf("Yes", "Four"), 1))))
+        assertEquals(listOf("One", "Yes", "Three", "Four", "Last"), r.lines.map { it.text })
+        r.lines.zip(scene.lines).forEach { (l, s) -> assertTrue("${l.startMs}", abs(l.startMs - 60_000 - s.first) < 150) }
+    }
+
+    @Test fun secondEngineHelpsWhenTheFirstNeverHearsIt() {
+        val r = run(Host(listOf(Forgetful(scene, setOf("Four"), 99), Forgetful(scene, emptySet(), 0, "b"))))
+        assertEquals(5, r.lines.size)
+    }
+
+    @Test fun madeUpLinesInSilenceAreDropped() {
+        val t = object : Transcriber {
+            override val id = "x"
+            override val label = "x"
+            override suspend fun transcribe(pcm: FloatArray, how: Listen) =
+                ChunkResult("EN", listOf(Line(20_700, 22_700, "Thank you."), Line(1_700, 3_700, "One"), Line(5_000, 6_000, "[Music]")))
+            override suspend fun audioToEnglish(pcm: FloatArray): ChunkResult? = null
+        }
+        val texts = run(Host(listOf(t))).lines.map { it.text }
+        assertTrue("One" in texts && "Thank you." !in texts && "[Music]" !in texts)
+    }
+
+    @Test fun missingTranslationKeepsTheOriginalLine() {
+        val t = object : Transcriber by Forgetful(scene, emptySet(), 0) {
+            override suspend fun transcribe(pcm: FloatArray, how: Listen) = Forgetful(scene, emptySet(), 0).transcribe(pcm, how).copy(lang = "HI")
+        }
+        val tr = object : LineTranslator {
+            override suspend fun toEnglish(lines: List<String>, language: String) = lines.map { if (it == "Four") "" else "en-$it" }
+        }
+        assertEquals(listOf("en-One", "en-Yes", "en-Three", "Four", "en-Last"), run(Host(listOf(t), listOf(tr))).lines.map { it.text })
+    }
+
+    @Test fun wordsMissingFromTheWordListDontLoseTheSentence() {
+        fun seg(s: Double, e: Double, t: String) = JSONObject().put("start", s).put("end", e).put("text", t)
+        val segs = listOf(seg(0.0, 1.0, " Hello there."), seg(1.0, 2.0, " Lost line."), seg(2.0, 3.0, " Bye now."))
+        val words = listOf(Word(0, 400, "Hello"), Word(400, 900, "there."), Word(2000, 2300, "Bye"), Word(2300, 2900, "now."))
+        val lines = whisperLines(segs, words, "EN")
+        assertEquals(listOf("Hello there.", "Lost line.", "Bye now."), lines.map { it.text })
+        assertEquals(2, lines[2].words.size)
+    }
+
+    @Test fun shortNeighboursAllStay() {
+        val cues = toCues(listOf(Line(0, 200, "A"), Line(100, 300, "B"), Line(5000, 6000, "C")), "EN")
+        assertEquals(3, cues.size)
+        assertTrue(cues.all { it.endMs - it.startMs >= 600 })
+    }
+
+    private fun cue(s: Long, t: String) = Cue(s, s + 1000, t, "EN")
+
+    @Test fun sentenceOnTheBorderAppearsOnce() {
+        val s = SubtitleStore(2, null)
+        s.commitPiece(0, 0, 60_000, listOf(cue(1000, "a first line"), cue(59_700, "on the border here")), 0)
+        s.commitPiece(1, 60_000, 120_000, listOf(cue(59_300, "On the border here."), cue(70_000, "later on")), 0)
+        assertEquals(3, s.cues.size)
+        // and when only the neighbour heard it, it is still used
+        val u = SubtitleStore(2, null)
+        u.commitPiece(0, 0, 60_000, listOf(cue(60_100, "only heard by one")), 0)
+        u.commitPiece(1, 60_000, 120_000, listOf(cue(70_000, "later on")), 0)
+        assertEquals(1, u.cues.count { it.text == "later on" })
+    }
+
+    @Test fun deleteRemakeAndUndo() {
+        val s = SubtitleStore(1, null)
+        s.commitPiece(0, 0, 60_000, listOf(cue(1000, "good"), cue(10_000, "wrong"), cue(20_000, "fine")), 0)
+        s.clear(9_000L..12_000L, "again")
+        assertEquals(2, s.cues.size)
+        s.commitRange(9_000L..12_000L, listOf(cue(10_000, "right")))
+        assertEquals(listOf("good", "right", "fine"), s.cues.map { it.text })
+        s.commitPiece(0, 0, 60_000, listOf(cue(1000, "good"), cue(10_000, "wrong"), cue(20_000, "fine")), 0, redo = true)
+        assertEquals("the automatic pass leaves the user's part alone", listOf("good", "right", "fine"), s.cues.map { it.text })
+        assertEquals("again", s.undo()?.label)
+        assertEquals(listOf("good", "wrong", "fine"), s.cues.map { it.text })
+        assertNull(s.undo())
+    }
+
+    @Test fun startOverCanBeUndoneAndLateResultsAreIgnored() {
+        val s = SubtitleStore(2, null)
+        s.commitPiece(0, 0, 60_000, listOf(cue(1000, "old")), 0)
+        s.startOver("all")
+        s.commitPiece(1, 60_000, 120_000, listOf(cue(70_000, "too late")), 0)
+        assertTrue(s.cues.isEmpty() && s.done.none { it })
+        s.undo()
+        assertEquals(listOf("old"), s.cues.map { it.text })
+        assertEquals(listOf(true, false), s.done.toList())
+    }
+
+    @Test fun everythingSurvivesClosingTheApp() {
+        val c = SubtitleCache(Files.createTempDirectory("subs").toFile())
+        val k = c.key("v", 5)
+        val saved = SavedSubtitles(
+            setOf(0, 2), listOf(Cue(1, 2, "x", "HI", listOf(Word(1, 2, "x")))), listOf(3L..4L),
+            listOf(UndoStep("u", 1, 2, listOf(cue(1, "y")), setOf(1), listOf(5L..6L))),
+        )
+        c.save(k, saved)
+        assertEquals(saved, c.load(k))
+    }
+
+    @Test fun resamplingKeepsSpeechAndRemovesHiss() {
+        fun tone(hz: Int) = FloatArray(48000) { sin(2 * PI * hz * it / 48000).toFloat() }
+        assertEquals(0.707f, rms(resample(tone(1000), 48000, 16000), 1000, 15000), 0.02f)
+        assertTrue(rms(resample(tone(12000), 48000, 16000), 1000, 15000) < 0.01f)
+        assertEquals(16000, resample(FloatArray(44100), 44100, 16000).size)
+    }
+
+    @Test fun nativeOutputIsRead() {
+        val r = parseWhisper("en\nS\t0\t2000\t0.01\t-0.2\t Hello big world.\nT\t100\t Hello\nT\t700\t big\nT\t1200\t wor\nT\t1300\tld.\n", false)
+        assertEquals("EN", r.lang)
+        assertEquals("Hello big world.", r.lines.single().text)
+        assertEquals(listOf(100L, 700L, 1200L), r.lines.single().words.map { it.startMs })
+    }
+
+    @Test fun cloudSpeaksWhisperAndChat() = runBlocking {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        val body = JSONObject().put("ok", true).toString()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(500))
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody(body))
+        server.start()
+        val sent = okhttp3.FormBody.Builder().add("a", "b").build()
+        assertEquals(body, postWithRetry(server.url("/x").toString(), "key", sent))
+        assertEquals("Bearer key", server.takeRequest().getHeader("Authorization"))
+        assertNotNull(CloudProvider.GROQ.transcribeUrl)
+        assertEquals(1, JSONArray(listOf("a")).length())
+        server.shutdown()
+    }
+}

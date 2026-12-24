@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- White silhouette for the "making subtitles" notification: play triangle over a subtitle line. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#ffffff"
+        android:pathData="M8,3L18,9.5L8,16Z" />
+    <path
+        android:fillColor="#ffffff"
+        android:pathData="M4,18.5h16v2h-16z" />
+</vector>

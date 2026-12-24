@@ -1,0 +1,131 @@
+package com.arin.player.engine
+
+import com.arin.player.data.Cue
+import com.arin.player.data.SavedSubtitles
+import com.arin.player.data.UndoStep
+
+/**
+ * All subtitles of one video, which pieces are finished, and what the user changed. Stretches the user deleted or
+ * made again belong to the user: the automatic pass never writes there.
+ */
+class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
+    val done = BooleanArray(pieces)
+    var cues: List<Cue> = saved?.cues.orEmpty()
+        private set
+    private var userOwned: List<LongRange> = saved?.deleted.orEmpty()
+    private val undo = ArrayDeque(saved?.undo.orEmpty())
+
+    /** Goes up when everything is thrown away, so pieces that were still being made then are ignored. */
+    var generation = 0
+        private set
+
+    init {
+        saved?.done?.forEach { if (it in done.indices) done[it] = true }
+    }
+
+    @get:Synchronized
+    val undoLabel: String? get() = undo.lastOrNull()?.label
+
+    @Synchronized
+    fun snapshot() = SavedSubtitles(done.indices.filter { done[it] }.toSet(), cues, userOwned, undo.toList())
+
+    @Synchronized
+    fun doneCopy(): BooleanArray = done.copyOf()
+
+    private fun LongRange.has(c: Cue) = c.midMs in this
+    private fun owned(c: Cue) = userOwned.any { it.has(c) }
+
+    /** A finished piece. [lines] may reach over its borders; those are used only where the neighbour has nothing. */
+    @Synchronized
+    fun commitPiece(i: Int, start: Long, end: Long, made: List<Cue>, generation: Int, redo: Boolean = false) {
+        if (generation != this.generation) return
+        val window = start until end
+        val old = cues.filter { window.has(it) && !owned(it) && !(it.startMs < start) }
+        done[i] = true
+        // a second look must never leave less than there was
+        if (redo && spoken(made.filter { window.has(it) }) < spoken(old) * 0.8) return
+        val keep = cues.filter { c -> c !in old }
+        val fresh = made.filter { !owned(it) && !isThere(it, keep, window.has(it)) }
+        put(keep + fresh)
+    }
+
+    private fun spoken(l: List<Cue>) = l.sumOf { it.text.count(Char::isLetterOrDigit) }.toDouble()
+
+    /** Lines from two neighbouring pieces can be the same sentence heard twice. */
+    private fun isThere(c: Cue, keep: List<Cue>, inOwnWindow: Boolean): Boolean = keep.any { k ->
+        val overlap = minOf(k.endMs, c.endMs) - maxOf(k.startMs, c.startMs)
+        val shorter = minOf(k.endMs - k.startMs, c.endMs - c.startMs).coerceAtLeast(1)
+        val near = overlap > -700
+        when {
+            near && similarity(k.text, c.text) > 0.6f -> true
+            inOwnWindow -> overlap > shorter * 0.7
+            else -> overlap > shorter * 0.25
+        }
+    }
+
+    private fun put(list: List<Cue>) {
+        cues = list.sortedBy { it.startMs }
+    }
+
+    private fun remember(step: UndoStep) {
+        undo.addLast(step)
+        while (undo.size > MAX_UNDO) undo.removeFirst()
+    }
+
+    /** Removes the lines in [range]; Undo brings them back. */
+    @Synchronized
+    fun clear(range: LongRange, label: String) {
+        remember(UndoStep(label, range.first, range.last, cues.filter { range.has(it) }, deleted = userOwned))
+        userOwned = userOwned + listOf(range)
+        put(cues.filterNot { range.has(it) })
+    }
+
+    @Synchronized
+    fun commitRange(range: LongRange, made: List<Cue>) {
+        put(cues.filterNot { range.has(it) } + made.filter { range.has(it) })
+    }
+
+    @Synchronized
+    fun startOver(label: String) {
+        remember(UndoStep(label, Long.MIN_VALUE, Long.MAX_VALUE, cues, done.indices.filter { done[it] }.toSet(), userOwned))
+        generation++
+        cues = emptyList()
+        userOwned = emptyList()
+        done.fill(false)
+    }
+
+    @Synchronized
+    fun undo(): UndoStep? {
+        val s = undo.removeLastOrNull() ?: return null
+        val range = s.startMs..s.endMs
+        if (s.done != null) {
+            generation++
+            for (i in done.indices) done[i] = i in s.done
+            cues = s.cues
+        } else {
+            put(cues.filterNot { range.has(it) } + s.cues)
+        }
+        userOwned = s.deleted
+        return s
+    }
+
+    private companion object {
+        const val MAX_UNDO = 20
+    }
+}
+
+/** Gives every line a comfortable time on the screen. A line is never left out: if need be two show together. */
+fun toCues(lines: List<Line>, lang: String): List<Cue> {
+    val sorted = lines.filter { it.text.isNotBlank() }.sortedBy { it.startMs }
+    return sorted.mapIndexed { i, l ->
+        val wanted = maxOf(l.endMs + HOLD_MS, l.startMs + MIN_SHOW_MS)
+        val next = sorted.getOrNull(i + 1)?.startMs ?: Long.MAX_VALUE
+        // stop before the next line, but only if this one was then on the screen long enough to be read
+        val end = if (next - 40 - l.startMs >= MIN_READ_MS) minOf(wanted, next - 40) else wanted
+        Cue(l.startMs, end, l.text, lang, l.words)
+    }
+}
+
+private const val HOLD_MS = 350L
+private const val MIN_SHOW_MS = 900L
+private const val MIN_READ_MS = 600L

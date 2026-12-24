@@ -1,0 +1,225 @@
+package com.arin.player.ui
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.arin.player.online.PlaybackSource
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+
+/** VLC playback of one video: opening, exact seeking, starting again when a stream breaks off, and mute. */
+class PlayerControl(private val ctx: Context, private val source: PlaybackSource) {
+    private val libVlc = LibVLC(ctx, arrayListOf("--audio-time-stretch", "--avcodec-skiploopfilter=0"))
+    val player = MediaPlayer(libVlc)
+    val layout = VLCVideoLayout(ctx)
+
+    var playing by mutableStateOf(false)
+        private set
+    var posMs by mutableLongStateOf(0L)
+        private set
+    var lenMs by mutableLongStateOf(0L)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    var hint by mutableStateOf<String?>(null)
+    var muted by mutableStateOf(sessionMuted)
+        private set
+    var onEnded: () -> Unit = {}
+
+    private var pfd: ParcelFileDescriptor? = null
+    private var pendingSeek = -1L
+    private var seekAt = 0L
+    private var seekRetried = false
+    private var lastGood = 0L
+    private var recoveries = 0
+
+    // VLC tells the time only a few times a second; in between it is counted on, so short lines are not missed
+    private var vlcTime = -1L
+    private var vlcTimeAt = 0L
+
+    fun open() {
+        player.attachViews(layout, null, false, false)
+        player.setEventListener(::onEvent)
+        val media = newMedia()
+        if (media == null) error = "Can't open this file" else play(media)
+    }
+
+    private fun play(media: Media) {
+        media.setHWDecoderEnabled(true, false)
+        player.media = media
+        media.release()
+        player.play()
+    }
+
+    fun release() {
+        player.setEventListener(null)
+        player.stop()
+        player.detachViews()
+        player.release()
+        libVlc.release()
+        runCatching { pfd?.close() }
+    }
+
+    fun togglePlay() = if (player.isPlaying) player.pause() else player.play()
+
+    fun setMute(on: Boolean) {
+        muted = on
+        sessionMuted = on
+        player.setVolume(if (on) 0 else 100)
+    }
+
+    /** The sound output is created anew after seeking and at the start; it must not come back loud. */
+    private fun keepMuted() {
+        if (muted && player.volume != 0) player.setVolume(0)
+    }
+
+    private fun newMedia(): Media? {
+        if (!source.isLocal) {
+            val media = Media(libVlc, source.uri)
+            media.addOption(if (source.uri.host == "127.0.0.1") ":network-caching=1200" else ":network-caching=2500")
+            media.addOption(":http-reconnect")
+            source.audioUri?.let { media.addOption(":input-slave=$it") }
+            source.headers.forEach { (k, v) ->
+                when (k.lowercase(Locale.ROOT)) {
+                    "user-agent" -> media.addOption(":http-user-agent=$v")
+                    "referer" -> media.addOption(":http-referrer=$v")
+                }
+            }
+            return media
+        }
+        localPath(ctx, source.uri)?.let { return Media(libVlc, it) }
+        runCatching { pfd?.close() }
+        val fd = runCatching { ctx.contentResolver.openFileDescriptor(source.uri, "r") }.getOrNull() ?: return null
+        pfd = fd
+        if (runCatching { Os.lseek(fd.fileDescriptor, 0, OsConstants.SEEK_CUR) }.isFailure) {
+            hint = "The app this video was opened from doesn't allow jumping ahead. Open it from your Files / Gallery app instead for full seeking."
+        }
+        return Media(libVlc, fd.fileDescriptor)
+    }
+
+    private fun restartAt(ms: Long) {
+        if (recoveries >= 4) {
+            error = "This video stopped responding. Try again or open it from another app."
+            return
+        }
+        recoveries++
+        pendingSeek = ms
+        seekAt = System.currentTimeMillis()
+        seekRetried = true
+        newMedia()?.let(::play)
+    }
+
+    fun seekTo(ms: Long) {
+        val length = if (lenMs > 0) lenMs else player.length
+        val t = ms.coerceIn(0, if (length > 2000) length - 1500 else Long.MAX_VALUE)
+        posMs = t
+        vlcTime = -1
+        pendingSeek = t
+        seekAt = System.currentTimeMillis()
+        seekRetried = false
+        if (player.isSeekable || player.media == null) player.time = t else restartAt(t)
+        if (!player.isPlaying) player.play()
+    }
+
+    private fun onEvent(e: MediaPlayer.Event) {
+        when (e.type) {
+            MediaPlayer.Event.LengthChanged -> if (e.lengthChanged > 0) lenMs = e.lengthChanged
+            MediaPlayer.Event.Playing -> {
+                playing = true
+                keepMuted()
+                if (pendingSeek >= 0 && abs(player.time - pendingSeek) > 3000) player.time = pendingSeek
+            }
+            MediaPlayer.Event.Paused, MediaPlayer.Event.Stopped -> playing = false
+            MediaPlayer.Event.EndReached -> {
+                playing = false
+                val at = if (pendingSeek >= 0) pendingSeek else lastGood
+                // the end long before the end: the stream broke off
+                if (lenMs > 0 && at < lenMs - 8000) restartAt(at) else onEnded()
+            }
+            MediaPlayer.Event.EncounteredError -> {
+                val at = if (pendingSeek >= 0) pendingSeek else lastGood
+                if (recoveries < 3 && (lenMs > 0 || at > 0)) restartAt(at) else error = "This video couldn't be played"
+            }
+            MediaPlayer.Event.TimeChanged -> {
+                val t = e.timeChanged
+                if (pendingSeek >= 0 && abs(t - pendingSeek) < 4000) {
+                    pendingSeek = -1
+                    recoveries = 0
+                }
+                if (pendingSeek < 0 && t > 0) lastGood = t
+            }
+        }
+    }
+
+    /** Called many times a second while the player is open. */
+    fun tick() {
+        val t = player.time
+        val now = System.nanoTime() / 1_000_000
+        if (t != vlcTime) {
+            vlcTime = t
+            vlcTimeAt = now
+        }
+        val jumping = pendingSeek >= 0 && abs(t - pendingSeek) > 3000 && System.currentTimeMillis() - seekAt < 8000
+        if (t >= 0 && !jumping) {
+            val counted = if (playing) t + ((now - vlcTimeAt) * player.rate).toLong().coerceIn(0, 400) else t
+            // never step back a little when VLC's own time arrives
+            posMs = if (playing && counted < posMs && posMs - counted < 400) posMs else counted
+        }
+        if (lenMs <= 0 && player.length > 0) lenMs = player.length
+        keepMuted()
+    }
+
+    /** Watches whether a jump really happened; tries again, then reopens the video there. */
+    fun checkSeek() {
+        val target = pendingSeek
+        if (target < 0) return
+        val waited = System.currentTimeMillis() - seekAt
+        if (abs(player.time - target) < 4000) {
+            pendingSeek = -1
+            recoveries = 0
+        } else if (waited > 3000 && !seekRetried) {
+            seekRetried = true
+            player.time = target
+        } else if (waited > 7000) {
+            restartAt(target)
+        }
+    }
+
+    private companion object {
+        /** Mute stays on for the next video, until the app is closed. */
+        var sessionMuted = false
+    }
+}
+
+private fun localPath(ctx: Context, uri: Uri): String? = runCatching {
+    if (uri.scheme == "file") return uri.path?.takeIf { File(it).canRead() }
+    @Suppress("DEPRECATION")
+    ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }?.takeIf { File(it).canRead() }
+}.getOrNull()
+
+fun displayName(ctx: Context, uri: Uri): String = runCatching {
+    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }
+}.getOrNull() ?: uri.lastPathSegment ?: "Video"
+
+fun fmt(ms: Long): String {
+    val s = maxOf(ms / 1000, 0)
+    return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+    else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
+}
