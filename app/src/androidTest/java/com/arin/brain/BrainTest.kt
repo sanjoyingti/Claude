@@ -46,6 +46,12 @@ class BrainTest {
             if (on("linux")) part("Linux") { Hands.linux { l -> if (l.length < 200) android.util.Log.i("BrainTest", l) }; check("installed", Linux.installed(c)); check("the progress card is gone", !com.arin.selffix.InstallProgress.active); val t = System.currentTimeMillis(); Engine.up(); check("engine starts", Engine.alive(), "${System.currentTimeMillis() - t} ms") }
             if (Engine.linuxReady()) { if (on("work")) work(); if (on("tools")) tools(); if (on("harnesses")) harnesses(); if (on("together")) together() }
             if (on("outside")) outside()
+            if (on("npm")) part("npm") {
+                Engine.sh("apt-get install -y libjemalloc2 > /dev/null 2>&1", timeout = 300); val jem = Engine.sh("ls /usr/lib/*/libjemalloc.so.2").second.trim(); say("     jemalloc $jem")
+                val env = when (args.getString("way")) { "jemalloc" -> "LD_PRELOAD=$jem MALLOC_CONF=dss:disabled"; "toppad" -> "MALLOC_TOP_PAD_=268435456"; "threads" -> "UV_THREADPOOL_SIZE=1"; else -> "" }
+                var crash = 0; var fine = 0; for (i in 1..9) { val t = System.currentTimeMillis(); val (c0, o) = Engine.sh("rm -rf /root/x$i /root/xc; mkdir -p /root/x$i; $env npm install --prefix /root/x$i --cache /root/xc --package-lock-only --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.4 2>&1 | tail -3; exit \${PIPESTATUS[0]}", timeout = 400); if (c0 == 0) fine++ else crash++; say("     $i exit $c0, ${(System.currentTimeMillis() - t) / 1000} s, ${o.trim().takeLast(120).replace("\n", " / ")}") }
+                say("ok   ${args.getString("way")}: $fine fine, $crash crashed")
+            }
             if (on("backup")) part("backup") { ui { Talk.saveAll() }; delay(1500); val f = Backup.make(true); check("backup made", f.length() > 2000, bytes(f.length())); val names = java.util.zip.ZipFile(f).use { z -> z.entries().asSequence().map { it.name }.toList() }; check("chats, notes and projects are in it", names.any { it.startsWith("brain/chats/") } && names.contains("brain/notes.json"), names.take(12).joinToString()); val s = java.util.zip.ZipFile(f).use { z -> z.getInputStream(z.getEntry("arin.json")).readBytes().decodeToString() }; check("no key in it", !s.contains("sk-test")) }
             if (on("classic")) part("classic") { ui { Prefs.look = "classic"; Nav.activity.get()?.let(Overlay::sync) }; shot("classic", 1500); ui { Prefs.look = "new"; Nav.activity.get()?.let(Overlay::sync) }; shot("back-in-new") }
         }

@@ -17,7 +17,7 @@ adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null
 adb shell cmd deviceidle whitelist +$PKG > /dev/null
 adb shell settings put global settings_enable_monitor_phantom_procs false
 adb logcat -c
-timeout ${LIMIT:-5400} adb shell am instrument -w -e class com.arin.brain.BrainTest -e part "$3" $PKG.test/androidx.test.runner.AndroidJUnitRunner > result/instrument.txt 2>&1
+timeout ${LIMIT:-5400} adb shell am instrument -w -e class com.arin.brain.BrainTest -e part "$3" -e way "${4:-}" $PKG.test/androidx.test.runner.AndroidJUnitRunner > result/instrument.txt 2>&1
 adb exec-out run-as $PKG cat files/brain-check.txt > result/check.txt 2>/dev/null
 adb exec-out run-as $PKG tar cf - -C files shots > result/shots.tar 2>/dev/null && tar xf result/shots.tar -C result; rm -f result/shots.tar
 adb exec-out run-as $PKG cat files/linux/rootfs/root/.arin/brain/engine.log > result/engine.log 2>/dev/null
