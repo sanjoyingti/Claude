@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Arin's new look, its harnesses and its tools. Everything here is added to the app's own manifest, which stays as it is. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- File manager and Arin's own backups: read and write the phone's shared storage (asked for when you open Files). -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:remove="android:maxSdkVersion" />
+    <!-- arin vibrate, torch and pinned icons. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FLASHLIGHT" />
+    <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
+    <!-- Private Space: open with your fingerprint, if you want. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <application>
+        <!-- Puts the new look over Arin's own screen when Arin opens. -->
+        <provider
+            android:name="com.arin.brain.BrainInit"
+            android:authorities="${applicationId}.brain-init"
+            android:exported="false" />
+
+        <!-- Keeps the harnesses going with the screen off, and shows what they do. -->
+        <service
+            android:name="com.arin.brain.BrainService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <receiver android:name="com.arin.brain.BrainButtons" android:exported="false" />
+
+        <!-- Links and pages opened from outside: a chat's own icon, a mini app, a script, the widget. -->
+        <activity
+            android:name="com.arin.brain.DoorActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name="com.arin.brain.MiniAppActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:documentLaunchMode="intoExisting"
+            android:exported="false"
+            android:theme="@style/Theme.Arin"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Floating chat and pets, over other apps, only while you switched them on. -->
+        <service android:name="com.arin.brain.FloatService" android:exported="false" />
+
+        <!-- Quick Settings tile: a new chat from anywhere. -->
+        <service
+            android:name="com.arin.brain.ChatTile"
+            android:exported="true"
+            android:icon="@drawable/ic_notify"
+            android:label="Ask Arin"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Home-screen widget: your newest chats and scripts. -->
+        <receiver android:name="com.arin.brain.ChatsWidget" android:exported="true" android:label="Arin chats and scripts">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/brain_widget_info" />
+        </receiver>
+
+        <!-- Work at set times: a team's routine, a mini app's reminder. -->
+        <receiver android:name="com.arin.brain.Timers" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Arin's files in Android's own file picker, for every app. -->
+        <provider
+            android:name="com.arin.brain.ArinDocuments"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+        <!-- Uninstall protection. Does nothing until you switch it on yourself, and you can switch it off at any time. -->
+        <receiver
+            android:name="com.arin.brain.KeepArin"
+            android:exported="true"
+            android:label="Keep Arin installed"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/brain_keep" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

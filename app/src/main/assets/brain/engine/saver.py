@@ -1,0 +1,413 @@
+"""
+Arin Brain, part 2: the token saver, and the line every harness talks on.
+
+A harness sends 25 to 50 KB of its own instructions with every single step. Five at once would send that five times over.
+So all their traffic passes here, where Arin decides what really goes to the owner's API:
+
+  shared  One short prompt, two tools and one set of project notes, the same for every harness, letter for letter. The API
+          can then keep it in its prompt cache, so harness two to five pay for it again only in part. The first harness goes
+          first and the others wait until its answer starts, because only then is the cache filled.
+          A last step can carry its own summary, so the closing request is answered here and never sent.
+          Titles and other side questions of the harness are answered here too.
+  lean    The harness keeps its own tools and its own way of working, with Arin's short rules instead of its long ones.
+  full    Nothing is changed.
+
+Nothing here limits what a harness may do. Commands are only asked about if the owner switched that on.
+"""
+import json
+import os
+import re
+import threading
+import time
+
+import wire
+
+DONE = "Only on your last call: what you did, at most 60 words, then 'Next:' and one suggestion."
+TOOLS = [
+    {"name": "sh", "description": "Run a bash command in the project folder.",
+     "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}, "done": {"type": "string", "description": DONE}}, "required": ["cmd"]}},
+    {"name": "edit", "description": "Change files. `old` is exact text that occurs once; leave it empty to write the whole file. `then` is a bash command to run after it, such as the test.",
+     "parameters": {"type": "object", "properties": {
+         "edits": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}, "required": ["path", "new"]}},
+         "then": {"type": "string"}, "done": {"type": "string"}}, "required": ["edits"]}},
+]
+
+RULES = """You are a coding agent in a Linux terminal (Ubuntu, you are root) inside the Android app Arin. Every command starts in the project folder; use relative paths.
+Do exactly what the job says and nothing else. The project notes below are current, so read a file only when it is not shown there. Make the change and check it in one call: edit with then. Say nothing between steps.
+When the work is finished, put your summary in `done` of the last call, or answer with it. If it cannot be done, say why in plain words.
+Extras: `arin help` lists commands for the phone, the browser, notes and web search."""
+
+LEAN = """You are a coding agent in a Linux terminal (Ubuntu, you are root) inside the Android app Arin.
+Do exactly what is asked and nothing else. Read only what you need, make the change, check it, and stop. No text between steps.
+End with at most 80 words: what you did, then 'Next:' and one suggestion. `arin help` lists extra commands for the phone, the browser, notes and web search."""
+
+PATCH_HELP = """
+The apply_patch input looks like this:
+*** Begin Patch
+*** Update File: path
+@@
+ unchanged line
+-old line
++new line
+*** End Patch
+(*** Add File: path with + lines, or *** Delete File: path)"""
+
+# Each harness looks at the job from its own side, so five tries are really five different ones.
+ANGLES = {
+    "claude": "Work it through from the cause to the change, and look at every place it touches.",
+    "codex": "Find the smallest change that fully solves it, and prove it with a test.",
+    "opencode": "Do the obvious thing quickly and cleanly, then check it once.",
+    "dsh": "Think about odd inputs and edge cases that others would forget.",
+    "agy": "Think about the person who uses it, and choose what feels right on a phone.",
+}
+
+KEEP = {  # the tools each harness really needs in lean mode
+    "claude": {"Bash", "Read", "Edit", "Write", "MultiEdit", "Glob", "Grep"},
+    "codex": {"exec_command", "write_stdin", "shell", "shell_command", "apply_patch", "view_image"},
+    "opencode": {"bash", "read", "edit", "write", "glob", "grep", "apply_patch"},
+    "dsh": {"bash", "read", "read_file", "write", "write_file", "edit", "edit_file", "glob", "grep", "job_output", "job_kill"},
+    "agy": {"run_command", "command_status", "view_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "grep_search", "list_dir"},
+}
+SHELLS = ("bash", "exec_command", "shell_command", "run_command", "run_shell_command", "shell", "terminal", "execute_command", "exec")
+OUT_CAP = 6000
+
+RISKY = re.compile(r"""\brm\s+-\w*[rf]|\bmkfs|\bdd\s+if=|\bgit\s+(push|reset\s+--hard|clean)|\b(apt|apt-get|pip3?|npm)\s+(install|remove|uninstall|purge)|\bcurl[^|;]*\|\s*(ba)?sh|\badb\b|\barin\s+phone|\bchmod\s+-R|\bkill(all)?\b|\bssh\b|\bscp\b""", re.I)
+
+
+def cap(text, limit=OUT_CAP, where=None):
+    """A long output keeps its start and its end; the whole of it stays in a file the harness can search."""
+    if len(text) <= limit:
+        return text
+    a, b = int(limit * 0.4), int(limit * 0.6)
+    return text[:a].rstrip() + f"\n…({len(text) - a - b} characters left out" + (f", all of it is in {where}" if where else "") + ")…\n" + text[-b:].lstrip()
+
+
+def first_sentence(s, n=140):
+    s = re.sub(r"\s+", " ", s or "").strip()
+    m = re.match(r"(.{20,}?[.!?])(\s|$)", s)
+    return (m[1] if m else s)[:n]
+
+
+def slim_schema(s):
+    """A tool's inputs without their long explanations."""
+    if isinstance(s, dict):
+        return {k: slim_schema(v) for k, v in s.items() if k not in ("description", "$schema", "title", "examples", "default", "additionalProperties")
+                or (k in ("title", "description", "default") and isinstance(v, dict))}
+    return [slim_schema(x) for x in s] if isinstance(s, list) else s
+
+
+def without_reminders(t):
+    return re.sub(r"<(system-reminder|EXTREMELY_IMPORTANT|ADDITIONAL_METADATA)>.*?</\1>", "", t or "", flags=re.S).strip()
+
+
+class Gate:
+    """The first harness fills the API's prompt cache; the others start as soon as its answer begins."""
+    def __init__(self, wait=15):
+        self.ready, self.leader, self.lock, self.wait = threading.Event(), None, threading.Lock(), wait
+
+    def pass_(self, who, ping, stopped):
+        with self.lock:
+            if self.leader is None:
+                self.leader = who
+                return
+        end = time.time() + self.wait
+        while who is not self.leader and not self.ready.wait(1) and time.time() < end and not stopped():
+            ping()
+
+    def open(self, who):
+        if who is self.leader:
+            self.ready.set()
+
+
+class Line:
+    """
+    One harness doing one job. `say(event)` tells the app what happens; `ask(kind, title, body)` asks the owner and waits.
+    """
+    def __init__(self, key, hand, n, cwd, folder, api, model, mode, system, job, say, ask, tag, effort=None, gate=None, asks="never", timeout=900, always=None):
+        self.key, self.hand, self.n, self.cwd, self.dir = key, hand, n, cwd, folder
+        self.api, self.model, self.mode, self.system, self.job = api, model, mode, system, job
+        self.say, self.ask, self.tag, self.effort, self.gate, self.asks, self.timeout = say, ask, tag, effort, gate, asks, timeout
+        self.always = always if always is not None else set()  # commands the owner allowed for good in this chat
+        self.hist, self.open, self.seen, self.count, self.stop = [], {}, set(), 0, False
+        self.requests, self.bytes, self.tin, self.tout, self.cached, self.would = 0, 0, 0, 0, 0, 0
+        self.last_text, self.finished, self.same = "", None, {}
+        self.added, self.taken = [], 0  # words of the owner while it works
+        self.lock = threading.Lock()
+        os.makedirs(folder, exist_ok=True)
+
+    def stopped(self):
+        return self.stop
+
+    # ---- one request of the harness
+
+    def answer(self, h, fmt, q):
+        parse, writer = wire.FORMATS[fmt]
+        system, msgs, tools, opts = parse(q)
+        raw = int(h.headers.get("Content-Length") or 0)
+        self.would += raw  # what the harness alone would have sent
+        w = writer(h, q.get("model") or self.model, opts["stream"], [t["name"] for t in tools if t.get("custom")])
+        mine = any(self.tag in (m.get("text") or "") for m in msgs)
+        try:
+            if not mine or not tools:  # a title, a summary for its own history: not worth a request
+                w.text("Arin job")
+                return w.end()
+            shell = next((t for s in SHELLS for t in tools if t["name"].lower() == s), None)
+            with self.lock:
+                if self.mode == "shared" and shell:
+                    self.shared(w, msgs, shell)
+                else:
+                    self.own(w, system, msgs, tools, opts)
+        except wire.ApiError as e:
+            self.say({"t": "lane", "n": self.n, "state": "working", "note": f"Your API said: {e.says[:200]}"})
+            self.finished = self.finished or ("error", str(e)[:400])
+            w.fail(400 if e.code in (0, 200) else e.code, e.says[:400])
+
+    # ---- asking the API
+
+    def call(self, w, system, msgs, tools, opts, live=True):
+        """Asks the API once. Returns (text, calls); live text goes straight to the harness and the app."""
+        if self.gate:
+            self.gate.pass_(self, w.ping, self.stopped)
+        text, calls, order = "", {}, []
+        waited = [0]
+
+        def waiting(pause, why):
+            waited[0] += 1
+            self.say({"t": "lane", "n": self.n, "state": "working", "note": f"Waiting: {why}"})
+            w.ping()
+
+        try:
+            for p in wire.ask_any(self.api, self.model, system, msgs, tools, {**opts, "effort": self.effort, "timeout": self.timeout}, waiting, self.stopped):
+                k = p[0]
+                if k == "sent":
+                    self.requests += 1
+                    self.bytes += p[1]
+                    self.guess = p[1] // 4
+                    self.used = False
+                    continue
+                if self.gate:
+                    self.gate.open(self)
+                if k == "text":
+                    text += p[1]
+                    self.say({"t": "say", "n": self.n, "d": p[1]})
+                    if live:
+                        w.text(p[1])
+                elif k == "think":
+                    self.say({"t": "think", "n": self.n, "d": p[1]})
+                elif k == "call":
+                    _, i, cid, name, piece = p
+                    if i not in calls:
+                        calls[i] = {"id": cid or wire.new_id("call_"), "name": "", "args": ""}
+                        order.append(i)
+                    calls[i]["name"] = calls[i]["name"] or name
+                    calls[i]["args"] += piece
+                elif k == "usage":
+                    self.used = True
+                    self.tin += p[1]
+                    self.tout += p[2]
+                    self.cached += p[3]
+        finally:
+            if self.gate:
+                self.gate.open(self)
+        if not getattr(self, "used", True):  # this API gives no numbers: four letters are about one token
+            self.tin += self.guess
+            self.tout += (len(text) + sum(len(c["args"]) for c in calls.values())) // 4
+        self.say({"t": "use", "n": self.n, **self.use()})
+        if self.stop:
+            raise wire.ApiError(0, "Stopped")
+        self.last_text = text or self.last_text
+        return text, [calls[i] for i in order if calls[i]["name"]]
+
+    def use(self):
+        return {"requests": self.requests, "kb": round(self.bytes / 1024, 1), "in": self.tin, "out": self.tout, "cached": self.cached, "alone": round(self.would / 1024, 1)}
+
+    # ---- shared: one prompt and two tools for every harness
+
+    def shared(self, w, msgs, shell):
+        if not self.hist:
+            pictures = [i for m in msgs if m["role"] == "user" and self.tag in (m.get("text") or "") for i in m.get("images") or []]
+            self.hist.append({"role": "user", "text": self.job, "images": pictures})
+        closing = None
+        for m in msgs:
+            c = self.open.pop(m.get("call_id"), None) if m["role"] == "tool" else None
+            if c:
+                closing = self.result(w, c, m)
+        if closing:
+            self.finished = ("done", closing)
+            w.text(closing)
+            return w.end()
+        while True:
+            self.shorten()
+            for t in self.added[self.taken:]:
+                self.hist.append({"role": "user", "text": "The owner adds: " + t})
+            self.taken = len(self.added)
+            text, calls = self.call(w, self.system, self.hist, TOOLS, {}, live=False)
+            self.hist.append({"role": "assistant", "text": text, "calls": calls})
+            if not calls:
+                self.finished = ("done", text.strip())
+                w.text(text.strip() or "Done.")
+                return w.end()
+            sent = 0
+            for c in calls:
+                step = self.step(c)
+                no = self.refused(step)
+                if no:
+                    self.hist.append({"role": "tool", "text": no, "call_id": c["id"]})
+                    continue
+                name, args = self.to_harness(shell, step)
+                self.open[c["id"]] = step
+                w.call(c["id"], name, args)
+                sent += 1
+            if sent:
+                return w.end((self.tin, self.tout, self.cached))
+
+    def step(self, c):
+        """Turns a call of the model into a small script the harness can run with its own terminal."""
+        try:
+            a = json.loads(c["args"] or "{}")
+        except ValueError:
+            a = {"cmd": "echo 'The call was not valid JSON. Send it again.' >&2; false"}
+        self.count += 1
+        base = os.path.join(self.dir, f"{self.n}-{self.count}")
+        edits = a.get("edits") or ([{"path": a["path"], "old": a.get("old", ""), "new": a.get("new", "")}] if a.get("path") else [])
+        if edits:
+            with open(base + ".json", "w") as f:
+                json.dump(edits, f)
+            cmd = f"arin-edit '{base}.json'" + (f" && (\n{a['then']}\n)" if a.get("then") else "")
+            names = ", ".join(dict.fromkeys(str(e.get("path")) for e in edits))
+            title, kind = f"Edit {names}" + (f", then {a['then']}" if a.get("then") else ""), "edit"
+        else:
+            cmd = str(a.get("cmd") or a.get("command") or "true")
+            title, kind = cmd, "cmd"
+        with open(base + ".sh", "w") as f:
+            f.write(f"cd '{self.cwd}' || exit 97\nexport ARIN_STEP='{base}' ARIN_KEY='{self.key}'\n(\n{cmd}\n) > '{base}.out' 2>&1 < /dev/null\necho $? > '{base}.rc'\ntail -c 1200 '{base}.out'\nexit 0\n")
+        return {"base": base, "cmd": cmd, "title": title, "kind": kind, "done": (a.get("done") or "").strip(), "id": f"{self.n}-{self.count}", "t0": time.time()}
+
+    def refused(self, s):
+        """Asks the owner first, only when that is switched on. Returns what the model is told after a no."""
+        if self.asks == "never" or s["title"] in self.always or (self.asks == "risky" and not RISKY.search(s["cmd"])):
+            return None
+        a, note = self.ask("command", s["title"], s["id"])
+        if a == "always":
+            self.always.add(s["title"])
+        if a in ("yes", "always"):
+            s["t0"] = time.time()
+            return None
+        return "The owner said no" + (f": {note}" if note else "") + ". Do not do it another way. Go on without it, or finish and say what is missing."
+
+    def to_harness(self, shell, s):
+        self.say({"t": "step", "n": self.n, "id": s["id"], "kind": s["kind"], "title": s["title"][:400], "state": "run"})
+        props = (shell["parameters"] or {}).get("properties") or {}
+        need = set((shell["parameters"] or {}).get("required") or [])
+        run, args, put = f"bash {s['base']}.sh", {}, False
+        for k, v in props.items():
+            t = v.get("type")
+            t = t[0] if isinstance(t, list) else t
+            low = k.lower()
+            if not put and low in ("command", "cmd", "commandline", "script", "command_line"):
+                args[k] = ["bash", f"{s['base']}.sh"] if t == "array" else run
+                put = True
+            elif low in ("timeout", "timeoutms"):
+                args[k] = 3_600_000
+            elif low == "yield_time_ms":
+                args[k] = 30_000
+            elif low == "waitmsbeforeasync":
+                args[k] = 10_000
+            elif k in need:
+                args[k] = v["enum"][0] if v.get("enum") else 10_000 if t in ("integer", "number") else False if t == "boolean" else [] if t == "array" else {} if t == "object" else \
+                    self.cwd if any(x in low for x in ("cwd", "dir", "path")) else "Arin step"
+        return shell["name"], json.dumps(args)
+
+    def result(self, w, s, m):
+        """A step came back. Its output is read from Arin's own file, so no harness can cut or garble it."""
+        rc_file, t = s["base"] + ".rc", 0
+        while not os.path.exists(rc_file) and not self.stop:
+            # The harness's terminal gave up waiting but the command still runs: Arin waits, without asking the model.
+            if t == 0 and re.search(r"not found|denied|error|invalid", m.get("text") or "", re.I) and not os.path.exists(s["base"] + ".out"):
+                break
+            time.sleep(0.2)
+            t += 1
+            if t % 50 == 0:
+                w.ping()
+        out, code = m.get("text") or "", 1
+        if os.path.exists(s["base"] + ".out"):
+            out = open(s["base"] + ".out", errors="replace").read()
+        if os.path.exists(rc_file):
+            code = int((open(rc_file).read().strip() or "1"))
+        out = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", out).replace("\r\n", "\n").strip()
+        diff = open(s["base"] + ".diff", errors="replace").read() if os.path.exists(s["base"] + ".diff") else ""
+        self.say({"t": "step", "n": self.n, "id": s["id"], "kind": s["kind"], "title": s["title"][:400], "state": "ok" if code == 0 else "fail", "code": code,
+                  "out": cap(out, 4000), "diff": diff[:6000], "secs": round(time.time() - s["t0"], 1)})
+        said = (cap(out, where=s["base"] + ".out") or "(no output)") + (f"\n(exit {code})" if code else "")
+        key = (s["cmd"], out[-300:], code)
+        self.same[key] = self.same.get(key, 0) + 1
+        if self.same[key] >= 3:
+            said += "\n(You did exactly this before with the same result. Try something else, or finish.)"
+        self.hist.append({"role": "tool", "text": said, "call_id": next(c["id"] for x in reversed(self.hist) for c in x.get("calls") or [] if c["id"] == m["call_id"])})
+        return s["done"] if s["done"] and code == 0 and not self.open else None
+
+    def shorten(self):
+        """A long job: old outputs shrink to a line, the newest stay whole."""
+        size = sum(len(m.get("text") or "") for m in self.hist)
+        if size < 60_000:
+            return
+        old = [m for m in self.hist if m["role"] == "tool" and len(m["text"]) > 260][:-4]
+        for m in old:
+            m["text"] = m["text"][:200] + "…(old output, cut)"
+
+    # ---- lean and full: the harness keeps its own tools
+
+    def own(self, w, system, msgs, tools, opts):
+        if self.mode != "full":
+            keep = KEEP.get(self.hand, set())
+            system = LEAN + (PATCH_HELP if any(t["name"] == "apply_patch" for t in tools) else "") + "\n" + self.system
+            tools = [{**t, "description": first_sentence(t["description"]), "parameters": slim_schema(t["parameters"])}
+                     for t in tools if t["name"] in keep or t["name"].startswith("mcp")]
+            msgs = [{**m, "text": cap(without_reminders(m.get("text")) if m["role"] == "user" else m.get("text") or "") if m["role"] != "assistant" else m.get("text")} for m in msgs]
+            msgs = [m for m in msgs if m["role"] != "user" or m["text"] or m.get("images")]
+        msgs = [{**m, "text": (m.get("text") or "").replace(self.tag, "").strip()} if m["role"] == "user" else m for m in msgs]
+        for m in msgs:
+            s = self.open.pop(m.get("call_id"), None) if m["role"] == "tool" else None
+            if s:
+                bad = m.get("bad") or bool(re.search(r"exit(ed with)? code:? [1-9]", (m.get("text") or "")[:400], re.I))
+                self.say({"t": "step", "n": self.n, "id": s["id"], "kind": s["kind"], "title": s["title"][:400], "state": "fail" if bad else "ok", "out": cap(m.get("text") or "", 4000), "secs": round(time.time() - s["t0"], 1)})
+        extra = [{"role": "user", "text": "The owner adds: " + t} for t in self.added]
+        while True:
+            text, calls = self.call(w, system, msgs + extra, tools, {"max": opts.get("max")})
+            if not calls:
+                self.finished = ("done", text.strip())
+                return w.end((self.tin, self.tout, self.cached))
+            told, sent = [], 0
+            for c in calls:
+                s = self.name_step(c)
+                no = self.refused(s)
+                if no:
+                    told.append({"role": "tool", "text": no, "call_id": c["id"]})
+                    continue
+                self.open[c["id"]] = s
+                self.say({"t": "step", "n": self.n, "id": s["id"], "kind": s["kind"], "title": s["title"][:400], "state": "run"})
+                w.call(c["id"], c["name"], c["args"] or "{}")
+                sent += 1
+            if sent:
+                return w.end((self.tin, self.tout, self.cached))
+            extra += [{"role": "assistant", "text": text, "calls": calls}] + told
+
+    def name_step(self, c):
+        self.count += 1
+        try:
+            a = json.loads(c["args"] or "{}")
+        except ValueError:
+            a = {}
+        low = {k.lower(): v for k, v in a.items()} if isinstance(a, dict) else {}
+        cmd = low.get("command") or low.get("cmd") or low.get("commandline")
+        path = low.get("file_path") or low.get("filepath") or low.get("path") or low.get("targetfile") or low.get("absolutepath")
+        if cmd:
+            title, kind = " ".join(cmd) if isinstance(cmd, list) else str(cmd), "cmd"
+        elif c["name"] == "apply_patch":
+            title, kind = "Edit " + ", ".join(re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(low.get("input", "")))), "edit"
+        elif path:
+            kind = "edit" if re.search("edit|write|replace", c["name"], re.I) else "read"
+            title = ("Edit " if kind == "edit" else "Read ") + str(path)
+        else:
+            title, kind = c["name"] + " " + str(low.get("pattern") or low.get("query") or ""), "tool"
+        return {"id": f"{self.n}-{self.count}", "title": title.strip(), "cmd": title, "kind": kind, "t0": time.time()}

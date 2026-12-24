@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""arin-edit <file.json>: makes the edits a harness asked for, all of them or none, and shows what changed."""
+import difflib, json, os, sys
+
+def near(text, old):
+    """The place in the file that looks most like the text that was not found."""
+    want, rows = [r.strip() for r in old.strip().split("\n") if r.strip()][:3], text.split("\n")
+    if not want:
+        return ""
+    best = max(range(len(rows)), key=lambda i: difflib.SequenceMatcher(None, rows[i].strip(), want[0]).ratio(), default=0)
+    return "\n".join(f"{i + 1}: {rows[i]}" for i in range(max(0, best - 3), min(len(rows), best + 6)))
+
+def loose(text, old):
+    """The same lines with other spaces at the start or end: found only if there is exactly one such place."""
+    rows, want = text.split("\n"), old.strip("\n").split("\n")
+    hits = [i for i in range(len(rows) - len(want) + 1) if all(rows[i + k].strip() == want[k].strip() for k in range(len(want)))]
+    return "\n".join(rows[hits[0]:hits[0] + len(want)]) if len(hits) == 1 and any(w.strip() for w in want) else None
+
+new, before = {}, {}
+for e in json.load(open(sys.argv[1])):
+    p, old, put = str(e.get("path") or ""), e.get("old") or "", e.get("new") or ""
+    if not p:
+        sys.exit("An edit has no path. Nothing was changed.")
+    if p not in new:
+        before[p] = open(p, errors="surrogateescape").read() if os.path.exists(p) else None
+        new[p] = before[p]
+    text = new[p]
+    if not old:
+        new[p] = put
+        continue
+    if text is None:
+        sys.exit(f"{p} does not exist. Nothing was changed.")
+    n = text.count(old)
+    if n == 0:
+        same = loose(text, old)
+        if same is None:
+            sys.exit(f"The old text was not found in {p}. Nothing was changed. The nearest place:\n{near(text, old)}")
+        old, n = same, 1
+    if n > 1 and not e.get("all"):
+        sys.exit(f"The old text is in {p} {n} times. Nothing was changed. Give more lines around it.")
+    new[p] = text.replace(old, put)
+diff = ""
+for p, text in new.items():
+    if text == before[p]:
+        continue
+    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
+    with open(p, "w", errors="surrogateescape") as f:
+        f.write(text)
+    a, b = (before[p] or "").splitlines(), text.splitlines()
+    d = list(difflib.unified_diff(a, b, p, p, lineterm="", n=2))
+    diff += "\n".join(d) + "\n"
+    print(f"{'wrote' if before[p] is None else 'edited'} {p} (+{sum(x[0] == '+' for x in d[2:])} -{sum(x[0] == '-' for x in d[2:])})")
+if os.environ.get("ARIN_STEP"):
+    with open(os.environ["ARIN_STEP"] + ".diff", "w", errors="replace") as f:
+        f.write(diff)
+if not diff:
+    print("nothing to change: the files are like that already")

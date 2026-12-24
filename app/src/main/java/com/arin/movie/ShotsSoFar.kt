@@ -51,7 +51,7 @@ import java.io.File
  */
 @Composable
 fun ShotsSoFar(shots: List<MovieMaker.ShotFiles>) {
-    val made = shots.filter { it.still != null || it.raw != null || it.clip != null }
+    val made = shots.filter { it.still != null || it.raw != null || it.clip != null || it.preview != null }
     if (made.isEmpty()) return
     val colors = MaterialTheme.colorScheme
     var playing by remember { mutableStateOf<List<File>?>(null) }
@@ -69,7 +69,7 @@ fun ShotsSoFar(shots: List<MovieMaker.ShotFiles>) {
             Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(made, key = { it.i }) { s ->
-                    val video = s.clip ?: s.raw
+                    val video = s.clip ?: s.raw ?: s.preview
                     Column(Modifier.clickable {
                         if (video != null) playing = listOf(video) else picture = s.still
                     }, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -82,6 +82,7 @@ fun ShotsSoFar(shots: List<MovieMaker.ShotFiles>) {
                             when {
                                 s.clip != null -> when (s.status) { "talk" -> "speaking"; "motion" -> "moving"; else -> "finished" }
                                 s.raw != null -> "moving, no lips yet"
+                                s.preview != null -> "preview · full clip coming"
                                 else -> "picture"
                             },
                             style = MaterialTheme.typography.labelSmall,

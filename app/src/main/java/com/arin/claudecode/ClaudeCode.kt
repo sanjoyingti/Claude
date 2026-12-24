@@ -532,6 +532,17 @@ PY
     private const val GIT_HELPER = "/root/.arin/git-credential-arin"
 
     /**
+     * Each Claude Code tab's own place in Arin's Linux (owner's request, 2026-12-11: several isolated tabs). Tab 1 ([tab]
+     * "") keeps its original files; every other tab has its own output, prompt, tool config, home (so its own Claude Code
+     * sessions and history), working folder and bridge port, so no tab reads, continues or stops another tab's task.
+     */
+    data class TabPaths(val out: String, val prompt: String, val mcp: String, val addDir: String, val home: String, val work: String, val port: Int)
+
+    fun tabPaths(tab: String, port: Int = BRIDGE_PORT): TabPaths =
+        if (tab.isEmpty()) TabPaths(RUN_OUT, RUN_PROMPT, MCP_CONFIG, "/root/.arin/cc-tab", "/root/.arin/cc-tab/home", "/root/files/tabs/claude-code", BRIDGE_PORT)
+        else "/root/.arin/cc-tabs/$tab".let { d -> TabPaths("$d/run.jsonl", "$d/prompt.txt", "$d/mcp.json", d, "$d/home", "/root/files/tabs/claude-code-$tab", port) }
+
+    /**
      * Start one turn in the background. The prompt goes in on stdin (no "no stdin data" wait), output is
      * stream-json so steps show live, and [continueChat] resumes the same Claude Code conversation.
      */
@@ -557,7 +568,76 @@ PY
         "NotebookEdit", "ReportFindings", "ScheduleWakeup", "SendMessage", "Skill", "TaskStop", "Workflow",
     )
 
-    suspend fun startTurn(context: Context, prompt: String, b: Backend, continueChat: Boolean, extras: Extras = Extras()): Boolean {
+    private val gameTaskRx = Regex(
+        """(?i)\b(games?|gamedev|game[- ]dev|minigame|mini[- ]game|2d\s+game|3d\s+game|video\s+game|mobile\s+game|android\s+game|web\s+game|browser\s+game|platformer|roguelike|roguelite|metroidvania|tower[- ]defen[cs]e|visual[- ]novel|battle[- ]royale|fps[- ]shooter|first[- ]person\s+shooter|third[- ]person\s+shooter|bullet[- ]hell|dungeon[- ]crawler|city[- ]builder|idle[- ]clicker|endless[- ]runner|side[- ]scroller|match[- ]?3|open[- ]world|survival[- ]crafting|arcade[- ]shooter|racing\s+game|fighting\s+game|sandbox\s+game|rpg|mmorpg|jrpg|phaser|pixijs|pixi\.js|three\.?js|godot|unity3d|unreal\s+engine|pygame|love2d|bevy|defold|ebitengine|libgdx|babylon\.?js|playcanvas|kaboom\.?js|kaplay|arin[- ]?3d|flappy[- ]bird|tetris|sokoban|sudoku|solitaire|blackjack|poker|chess|checkers|ludo|pacman|pac[- ]man|breakout|arkanoid|minesweeper|snake\s+game|space[- ]invaders|gameplay|game[- ]loop|game[- ]engine|game[- ]physics|game[- ]feel|sprite[- ]sheet|tilemap|hit[- ]?box|boss[- ]fight|power[- ]?up|spawn\s+enemies|health[- ]bar|touch[- ]joystick)\b"""
+    )
+    private val arinSelfEditRx = Regex(
+        """(?i)\b(AutoGame\.kt|GameSkills\.kt|GamesScreen\.kt|BuildAgent\.kt|ClaudeCode\.kt|MovieMaker\.kt|protected-markers|com\.arin\.)\b"""
+    )
+    private val buildGameExplicitRx = Regex(
+        """(?i)\b(build|make|create|develop|design|code|write)\b.{0,40}\b(game|platformer|shooter|rpg|roguelike|puzzle|racing|survival|open[- ]world|3d|2d)\b"""
+    )
+    private val nonGameSwitchRx = Regex(
+        """(?i)\b(build|make|create|fix|update|edit)\b.{0,30}\b(calculator|notes?|todo|to-do|weather|calendar|chat|messaging|email|browser|music\s+player|video\s+player|finance|budget|expense|tracker|crm|dashboard|website|portfolio|blog|e-commerce|store|arin)\b"""
+    )
+
+    /** True only when [prompt] is asking to build or work on a game (stays false for regular non-game apps). */
+    internal fun isGameTask(prompt: String): Boolean {
+        if (!gameTaskRx.containsMatchIn(prompt)) return false
+        if (arinSelfEditRx.containsMatchIn(prompt) && !buildGameExplicitRx.containsMatchIn(prompt)) return false
+        return true
+    }
+
+    /**
+     * Prepares awesome-gamedev-agent-skills for Claude Code when building a game, and returns the system-prompt note.
+     * Returns "" for non-game tasks so other apps are completely unaffected. Wrapped in runCatching so a missing or
+     * broken skills repo never blocks Claude Code from building the game on its own.
+     */
+    private suspend fun prepareGameSkillsNote(
+        context: Context,
+        root: java.io.File,
+        p: TabPaths,
+        prompt: String,
+        continueChat: Boolean,
+    ): String {
+        val guideRel = "${p.addDir.removePrefix("/")}/game-skills-guide.md"
+        val guideFile = java.io.File(root, guideRel)
+        val isGame = isGameTask(prompt)
+        if (!isGame) {
+            if (!continueChat || nonGameSwitchRx.containsMatchIn(prompt)) {
+                runCatching { guideFile.delete() }
+                return ""
+            }
+            if (!guideFile.exists() || guideFile.length() == 0L) return ""
+            return " GAME DEV SKILLS (awesome-gamedev-agent-skills): This tab is building a game. Follow ${p.addDir}/game-skills-guide.md and /root/.arin/gamedev-skills when relevant. Ignore these skills if the user switches to a non-game app. FALLBACK: if a skill does not fit or fails, build the game cleanly on your own."
+        }
+        val ready = runCatching {
+            com.arin.games.GameSkills.ensureInstalled(context)
+            val target = if (Regex("""(?i)\b(windows|pc\s+game|\.exe|desktop\s+game|steam)\b""").containsMatchIn(prompt)) "windows" else "android"
+            val guide = com.arin.games.GameSkills.buildGuide(context, prompt, target)
+            val srcDir = com.arin.games.GameSkills.dir(context)
+            val dstDir = java.io.File(root, "root/.arin/gamedev-skills")
+            val srcIdx = java.io.File(srcDir, "index.json")
+            val dstIdx = java.io.File(dstDir, "index.json")
+            if (srcIdx.exists() && (!dstIdx.exists() || dstIdx.lastModified() < srcIdx.lastModified())) {
+                dstDir.deleteRecursively()
+                srcDir.copyRecursively(dstDir, overwrite = true)
+            }
+            if (guide.isNotBlank()) {
+                guideFile.parentFile?.mkdirs()
+                guideFile.writeText(guide)
+            }
+            guideFile.exists() && guideFile.length() > 0L
+        }.getOrDefault(false)
+        return if (ready) {
+            " GAME DEV SKILLS (awesome-gamedev-agent-skills): This task is a game. Read ${p.addDir}/game-skills-guide.md first and follow its architecture, engine, gameplay, and target build guidance; the full skills repo is also at /root/.arin/gamedev-skills (check index.json for extra skills). Use these skills only for game development and ignore them for non-game apps. FALLBACK: if a skill is missing, does not fit this game, or fails to work, do not get stuck and build the game cleanly on your own."
+        } else {
+            " GAME DEV FALLBACK: The game-dev skills repo could not be loaded for this turn — build the game cleanly on your own without waiting for it."
+        }
+    }
+
+    suspend fun startTurn(context: Context, prompt: String, b: Backend, continueChat: Boolean, extras: Extras = Extras(), tab: String = "", port: Int = BRIDGE_PORT): Boolean {
+        val p = tabPaths(tab, port)
         val useOpenClaude = OpenClaude.installed(context)
         val m = esc(b.model)
         // ENABLE_TOOL_SEARCH=false: offer every tool (Arin's, REA's) directly; non-Claude models don't know to search for them.
@@ -572,9 +652,9 @@ PY
                 "export CLAUDE_CODE_OAUTH_TOKEN=$(cat $TOKEN_FILE 2>/dev/null) DISABLE_AUTOUPDATER=1; "
             // OpenAI-compatible API: through the local bridge.
             "openai" -> {
-                if (!startBridge(context, b, extras.thinkLess)) return false
+                if (!startBridge(context, b, extras.thinkLess, port = p.port)) return false
                 "unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; " +
-                    "export ANTHROPIC_BASE_URL='http://127.0.0.1:$BRIDGE_PORT' ANTHROPIC_AUTH_TOKEN='arin-bridge' $models $quiet; "
+                    "export ANTHROPIC_BASE_URL='http://127.0.0.1:${p.port}' ANTHROPIC_AUTH_TOKEN='arin-bridge' $models $quiet; "
             }
             // Anthropic-compatible API (e.g. DeepSeek's /anthropic): directly.
             else -> "unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; " +
@@ -583,12 +663,13 @@ PY
         val b64 = android.util.Base64.encodeToString(prompt.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         val root = com.arin.terminal.Linux.rootfs(context)
         java.io.File(root, "root/.arin").mkdirs()
-        CodexAuth.syncIntoHome(context, "/root/.arin/cc-tab/home")
-        SlashCommands.syncIntoHome(context, "/root/.arin/cc-tab/home")
+        java.io.File(root, p.addDir.removePrefix("/")).mkdirs()
+        CodexAuth.syncIntoHome(context, p.home)
+        SlashCommands.syncIntoHome(context, p.home)
         // MCP servers: Arin's own features, REA when on, and the person's servers.
         val mcpFlag = if (extras.mcpConfig.isNotBlank()) {
-            java.io.File(root, MCP_CONFIG.removePrefix("/")).apply { writeText(extras.mcpConfig); setReadable(false, false); setReadable(true, true) }
-            "--mcp-config $MCP_CONFIG "
+            java.io.File(root, p.mcp.removePrefix("/")).apply { writeText(extras.mcpConfig); setReadable(false, false); setReadable(true, true) }
+            "--mcp-config ${p.mcp} "
         } else ""
         // GitHub: the person's sign-in from Settings, so `git push` and `gh` work. Given only to this process.
         val gh = if (extras.githubToken.isNotBlank()) {
@@ -617,33 +698,41 @@ PY
         val dropped = if (useOpenClaude || pro) "" else "WebSearch"
         val toolSelection = if (useOpenClaude) "--permission-mode bypassPermissions --dangerously-skip-permissions --tools default --allowedTools $tools"
             else (if (dropped.isNotEmpty()) "--disallowedTools $dropped " else "") + "--allowedTools $tools"
+        val gameSkillsNote = prepareGameSkillsNote(context, root, p, prompt, continueChat)
         val cliCmd = if (useOpenClaude) "node ${OpenClaude.CLI_MJS}" else "claude"
         val flags = (if (continueChat) "--continue " else "") +
-            "--model '$m' --output-format stream-json --verbose --include-partial-messages --add-dir /root/.arin/cc-tab " + mcpFlag +
+            "--model '$m' --output-format stream-json --verbose --include-partial-messages --add-dir ${p.addDir} " + mcpFlag +
             toolSelection +
             // ARIN-PROTECTED: task-summary in every tab — the Claude Code tab ends every task with what it did and what to do next.
             " --append-system-prompt '" + (com.arin.selffix.TaskSummary.RULE + com.arin.terminal.Linux.TOOLS_NOTE +
+                // Isolated tabs (owner's request, 2026-12-11): each Claude Code tab keeps to its own folder.
+                " TAB ISOLATION: your own working folder is ${p.work}. The other Claude Code tabs' folders (the other " +
+                "/root/files/tabs/claude-code folders and /root/.arin/cc-tab, /root/.arin/cc-tabs) belong to other tabs: never " +
+                "open, list, read or change them, and never continue a task from another tab." +
                 " If a build or APK tool is missing, call the mcp__arin__install_build_tools tool (kit android, full or 3d) and then carry on." +
-                (if (pro) "" else " WEB: to search the internet use the mcp__arin__web_search tool, and mcp__arin__read_page to read a page (they work with this API).")).replace(Regex("[\\n'\"$`\\\\*]"), " ") + "'"
+                (if (pro) "" else " WEB: to search the internet use the mcp__arin__web_search tool, and mcp__arin__read_page to read a page (they work with this API).") +
+                gameSkillsNote).replace(Regex("[\\n'\"$`\\\\*]"), " ") + "'"
         val thinking = if (extras.thinkLess) "export MAX_THINKING_TOKENS=0; " else ""
         // Like the chat tab's build mode: first Gradle builds and tool downloads are slow, so a command may run up to 40
         // minutes, and installing the build tools (mcp__arin__install_build_tools) up to an hour (owner's request, 2026-12-10).
         val buildTimeouts = "export BASH_DEFAULT_TIMEOUT_MS=900000 BASH_MAX_TIMEOUT_MS=2400000 MCP_TOOL_TIMEOUT=3600000; "
         val r = Shell.run(
             context,
-            "pkill -f '[a]dd-dir /root/.arin/cc-tab' 2>/dev/null; echo '$b64' | base64 -d > $RUN_PROMPT; rm -f $RUN_OUT; " +
-                "mkdir -p /root/files/tabs/claude-code /root/.arin/cc-tab/home/.claude; " +
-                "[ -f /root/.arin/cc-tab/home/.claude.json ] || echo '{\"hasCompletedOnboarding\":true}' > /root/.arin/cc-tab/home/.claude.json; " +
-                "cd /root/files/tabs/claude-code; [ -d .git ] || git init -q . >/dev/null 2>&1; " + gitSetup +
-                "setsid bash -c \"export HOME=/root/.arin/cc-tab/home CLAUDE_CODE_DISABLE_AUTO_MEMORY=1; for _p in /etc/profile.d/*.sh; do [ -r \\\$_p ] && . \\\$_p >/dev/null 2>&1; done; export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\\\$PATH;  $env $gh $thinking $buildTimeouts$cliCmd -p $flags < $RUN_PROMPT > $RUN_OUT 2>&1; echo '{\\\"type\\\":\\\"arin_end\\\"}' >> $RUN_OUT\" >/dev/null 2>&1 & echo started",
+            // Only THIS tab's task is stopped (the trailing space keeps tab 1's pattern from matching other tabs' folders).
+            "pkill -f '[a]dd-dir ${p.addDir} ' 2>/dev/null; echo '$b64' | base64 -d > ${p.prompt}; rm -f ${p.out}; " +
+                "mkdir -p ${p.work} ${p.home}/.claude; " +
+                "[ -f ${p.home}/.claude.json ] || echo '{\"hasCompletedOnboarding\":true}' > ${p.home}/.claude.json; " +
+                "cd ${p.work}; [ -d .git ] || git init -q . >/dev/null 2>&1; " + gitSetup +
+                "setsid bash -c \"export HOME=${p.home} CLAUDE_CODE_DISABLE_AUTO_MEMORY=1; for _p in /etc/profile.d/*.sh; do [ -r \\\$_p ] && . \\\$_p >/dev/null 2>&1; done; export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\\\$PATH;  $env $gh $thinking $buildTimeouts$cliCmd -p $flags < ${p.prompt} > ${p.out} 2>&1; echo '{\\\"type\\\":\\\"arin_end\\\"}' >> ${p.out}\" >/dev/null 2>&1 & echo started",
             60_000,
         )
         return r.stdout.contains("started")
     }
 
     /** Stop the running turn. Writes the end marker itself, since the wrapper that would is stopped too. */
-    suspend fun stopTurn(context: Context) {
-        Shell.run(context, "pkill -f '[a]dd-dir /root/.arin/cc-tab' 2>/dev/null; sleep 0.5; echo '{\"type\":\"arin_end\"}' >> $RUN_OUT; echo ok", 30_000)
+    suspend fun stopTurn(context: Context, tab: String = "") {
+        val p = tabPaths(tab)
+        Shell.run(context, "pkill -f '[a]dd-dir ${p.addDir} ' 2>/dev/null; sleep 0.5; echo '{\"type\":\"arin_end\"}' >> ${p.out}; echo ok", 30_000)
     }
 
     /** What the running turn has produced so far: like a chat reply (text, thinking, the steps it ran). */
@@ -773,7 +862,7 @@ PY
      * This reads only what was added since the last look, straight from the file (no size limit), in the background,
      * and keeps the parsed state. The result is the same [Turn] [parseTurn] gives for the same output.
      */
-    class TurnReader(private val context: Context) {
+    class TurnReader(private val context: Context, private val tab: String = "") {
         private var offset = 0L
         private val text = StringBuilder()
         private val thinking = StringBuilder()
@@ -797,7 +886,7 @@ PY
         /** The turn so far. */
         suspend fun read(): Turn = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
-                val f = java.io.File(com.arin.terminal.Linux.rootfs(context), RUN_OUT.removePrefix("/"))
+                val f = java.io.File(com.arin.terminal.Linux.rootfs(context), tabPaths(tab).out.removePrefix("/"))
                 val len = if (f.exists()) f.length() else 0L
                 // A new turn replaced the file: start over.
                 if (len < offset) { offset = 0L; reset() }

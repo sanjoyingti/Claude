@@ -229,8 +229,12 @@ object AutoGame {
             copyAssetDir(c, "autogame/template", proj)
             writeShell(c, proj, design.name, pkg)
         }
+        val guide = withContext(Dispatchers.IO) { runCatching { GameSkills.ensureInstalled(c) }; GameSkills.buildGuide(c, design.doc, "android") }
         step(c, "✍️ Writing the game (${b.provider.label})…")
-        val system = asset(c, "autogame/engine-rules.md")
+        val baseSystem = asset(c, "autogame/engine-rules.md")
+        val system = if (guide.isNotBlank()) {
+            "$baseSystem\n\n=== GAME-DEV SKILLS (apply where relevant to this 3D game) ===\n${guide.take(2_500)}"
+        } else baseSystem
         val prompt = buildString {
             appendLine("Make this game on Arin 3D. Build EVERY point of the design, in full.")
             appendLine()
@@ -238,18 +242,35 @@ object AutoGame {
             appendLine(state.description)
             appendLine("=== THE GAME DESIGN (yours, approved) ===")
             appendLine("Name: ${design.name}\nMode: ${design.mode}\n")
-            appendLine(design.doc.take(14_000))
+            appendLine(design.doc.take(8_000))
             appendLine("=== END ===")
             appendLine()
-            appendLine("The engine's current files you build on (change config and custom.js; send engine files only if you change them):")
-            for (rel in listOf("game-config.js", "custom.js", "main.js", "engine/game.js", "engine/bots.js")) {
+            appendLine("The starter files you replace (send game-config.js and custom.js in full):")
+            for (rel in listOf("game-config.js", "custom.js")) {
                 val f = File(gameDir(c), rel)
-                if (f.exists()) appendLine("=== CURRENT: app/src/main/assets/game/$rel ===\n" + f.readText().take(if (rel.startsWith("engine/")) 16_000 else 12_000) + "\n=== END CURRENT ===")
+                if (f.exists()) appendLine("=== CURRENT: app/src/main/assets/game/$rel ===\n" + f.readText().take(6_000) + "\n=== END CURRENT ===")
             }
         }
-        val out = writeAll(c, b, system, prompt)
-        val (n, notes) = applyFiles(c, out)
-        if (n == 0) throw IllegalStateException("The model didn't send any game files." + if (notes.isNotEmpty()) " (" + notes.joinToString("; ") + ")" else "")
+        var out = writeAll(c, b, system, prompt)
+        var (n, notes) = applyFiles(c, out)
+        if (n == 0) {
+            step(c, "🔁 Retrying game code with explicit file markers…")
+            val retryPrompt = prompt + "\n\nIMPORTANT: Reply ONLY with file blocks in this exact format:\n" +
+                "=== FILE: app/src/main/assets/game/game-config.js ===\n<full file>\n=== END FILE ===\n" +
+                "=== FILE: app/src/main/assets/game/custom.js ===\n<full file>\n=== END FILE ===\n=== DONE ==="
+            out = writeAll(c, b, system, retryPrompt)
+            val second = applyFiles(c, out)
+            n = second.first
+            notes = second.second
+        }
+        if (n == 0) {
+            val preview = out.trim().replace(Regex("\\s+"), " ").take(240)
+            val detail = buildList {
+                if (notes.isNotEmpty()) add(notes.joinToString("; "))
+                add(if (preview.isBlank()) "reply was empty or thinking-only" else "model replied: $preview")
+            }.joinToString(" | ")
+            throw IllegalStateException("The model didn't send any game files. ($detail)")
+        }
         step(c, "✅ Written: $n file(s)" + (if (notes.isNotEmpty()) " — " + notes.joinToString("; ").take(300) else ""))
         state = state.copy(preview = true)
         save(c)
@@ -523,19 +544,36 @@ object AutoGame {
 
     private data class Brain(val provider: Provider, val model: String, val key: String, val endpoint: com.arin.llm.CustomApi.Endpoint?)
 
-    private suspend fun ask(b: Brain, system: String, turns: List<Turn>, conv: String, maxTokens: Int? = null, onText: (String) -> Unit = {}): String {
+    private suspend fun ask(b: Brain, system: String, turns: List<Turn>, conv: String, maxTokens: Int? = null, quick: Boolean = false, onText: (String) -> Unit = {}): String {
         Llm.directConvs += conv
-        val sb = StringBuilder()
-        var last = 0L
-        Llm.stream(b.provider, b.key, b.model, system, turns, maxTokens = maxTokens, endpoint = b.endpoint, conv = conv).collect { d ->
-            if (d is Delta.Text) {
-                sb.append(d.text)
-                val now = System.currentTimeMillis()
-                if (now - last > 200) { last = now; onText(sb.toString()) }
+        suspend fun runOnce(mt: Int?, q: Boolean): Pair<String, Int> {
+            val sb = StringBuilder()
+            var thinkChars = 0
+            var last = 0L
+            Llm.stream(b.provider, b.key, b.model, system, turns, maxTokens = mt, endpoint = b.endpoint, conv = conv, quick = q).collect { d ->
+                when (d) {
+                    is Delta.Text -> {
+                        sb.append(d.text)
+                        val now = System.currentTimeMillis()
+                        if (now - last > 200) { last = now; onText(sb.toString()) }
+                    }
+                    is Delta.Thinking -> thinkChars += d.text.length
+                }
             }
+            onText(sb.toString())
+            return sb.toString() to thinkChars
         }
-        onText(sb.toString())
-        return sb.toString()
+        val first = try {
+            runOnce(maxTokens, quick)
+        } catch (e: com.arin.llm.LlmException) {
+            val m = e.message.orEmpty().lowercase()
+            if ((maxTokens != null || quick) && ("max_tokens" in m || "max tokens" in m || "context" in m || "range" in m || "400" in m)) {
+                runOnce(null, false)
+            } else throw e
+        }
+        if (first.first.isNotBlank() || (maxTokens == null && !quick)) return first.first
+        // Empty text with custom max_tokens/quick: retry with the exact default request shape that worked in design().
+        return runOnce(null, false).first
     }
 
     private val moreLine = Regex("""(?m)^=+\s*MORE\s*=+\s*$""")
@@ -546,7 +584,7 @@ object AutoGame {
         val turns = mutableListOf(Turn(true, prompt))
         val all = StringBuilder()
         for (round in 0 until 8) {
-            val reply = ask(b, system, turns, "games:auto-write", maxTokens = com.arin.builder.BUILD_MAX_TOKENS) { t ->
+            val reply = ask(b, system, turns, "games:auto-write", maxTokens = if (b.provider == Provider.Custom) null else com.arin.builder.BUILD_MAX_TOKENS, quick = false) { t ->
                 fileLine.findAll(t).lastOrNull()?.groupValues?.get(1)?.let { live = "Writing " + it.trim('`', ' ').substringAfter("assets/game/") }
             }
             all.append(reply).append('\n')

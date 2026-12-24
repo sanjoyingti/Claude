@@ -15,8 +15,8 @@ android {
         // 28, like Termux: Android blocks running programs from app storage for apps targeting 29+,
         // and the built-in Linux (PRoot) needs that. Arin is installed from GitHub, not the Play Store.
         targetSdk = 28
-        versionCode = 340
-        versionName = "1.60.1-self-repair"
+        versionCode = 414
+        versionName = "1.91.40-cc-game-skills"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

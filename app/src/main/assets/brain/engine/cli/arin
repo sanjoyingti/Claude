@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""arin: lets a harness, a script or you use the phone, Arin's browser, notes and web search from the terminal."""
+import json, os, sys, urllib.request
+
+HELP = """arin notes list | add "text" | todo "text" | done <number> | find "words"
+arin web "words"            search the web              arin read <address>      a page as text
+arin open <address>         open it in Arin's browser   arin page                what that page says, with numbers
+arin tap <number>           press a button or link      arin type <number> "text"
+arin js "code"              run code in the page        arin shot                a picture of the page
+arin phone "<what>"         open <app> | alarm 07:30 | timer 5m | call <name> | torch on | torch off | volume 40
+arin screen                 what the phone's screen shows    arin press <number> | arin write "text" | arin back | arin home
+arin clip                   the clipboard               arin clip "text"         put text on it
+arin battery | arin toast "text" | arin notify "title" "text" | arin vibrate | arin share <file>
+arin ask "question" "A" "B" ask the owner and wait      arin remember "fact"     keep it for every chat
+arin recall                 the remembered facts        arin theme '<json>'      try new colours
+arin deliver <file>         give the owner a file"""
+
+args = sys.argv[1:]
+if not args or args[0] in ("help", "-h", "--help"):
+    print(HELP)
+    sys.exit()
+try:
+    port, secret = open("/root/.arin/brain/door").read().split()
+except OSError:
+    port, secret = os.environ.get("ARIN_DOOR", "0 0").split()
+body = json.dumps({"key": os.environ.get("ARIN_KEY", ""), "args": args, "cwd": os.getcwd()}).encode()
+req = urllib.request.Request(f"http://127.0.0.1:{port}/cli", data=body, headers={"X-Arin": secret, "Content-Type": "application/json"})
+try:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3600) as r:
+        j = json.load(r)
+except OSError as e:
+    sys.exit(f"Arin is not answering ({e})")
+print(j.get("text", ""))
+sys.exit(1 if j.get("bad") else 0)

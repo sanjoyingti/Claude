@@ -171,7 +171,7 @@ class BuildAgent(
     /** The files actually on GitHub, read when the last build failed with a project-setup error (owner's request, 2026-12-11). */
     private var repoPaths: Set<String>? = null
     private val setupErrorRx = Regex(
-        "does not contain a Gradle build|settings\\.gradle|Plugin \\[id: .{1,120}\\] was not found|Could not read script|" +
+        "does not contain a Gradle build|settings\\.gradle|project name must not be empty|project name '[^']*' must not|Plugin \\[id: .{1,120}\\] was not found|Could not read script|" +
             "Project with path '[^']*' could not be found|Could not find method|SDK location not found|Task '[^']*' not found in root project|" +
             "AndroidManifest\\.xml.{0,60}(not found|missing|does not exist)|gradle-wrapper\\.(jar|properties).{0,60}(not found|missing)|" +
             "Could not resolve all (files|artifacts) for configuration ':?classpath'|No such file or directory.{0,80}gradle",
@@ -267,6 +267,62 @@ class BuildAgent(
 
     /** Why this build fell back to the phone (shown to the owner), blank when GitHub wasn't tried or worked. */
     private var githubNote = ""
+
+    /** Gradle's "The project name must not be empty" (or a root name it rejects). Added 2026-12-13, owner's request. */
+    private val projectNameRx = Regex("project name must not be empty|project name '[^']*' must not (start or end with|contain)", RegexOption.IGNORE_CASE)
+    private var projectNameFixes = 0
+
+    /**
+     * Any project-setup error, even one Arin has never seen (owner's request, 2026-12-13): a known setup message, or a Gradle
+     * failure that names no code file (no .kt/.java/.xml line), so the problem is in how the project is set up.
+     */
+    private fun isSetupError(errors: String): Boolean = setupErrorRx.containsMatchIn(errors) ||
+        (errors.contains("What went wrong", true) && !Regex("""\.(kt|java|xml)(:\d+|\(\d+)""").containsMatchIn(errors) &&
+            !errors.lines().any { it.startsWith("e: ") })
+    /** The setup files' current text on GitHub, shown to the fixing model with a setup error (2026-12-13). */
+    private var setupTexts: Map<String, String> = emptyMap()
+    private val setupFileNames = listOf("settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle", "gradle.properties",
+        "app/build.gradle.kts", "app/build.gradle", "gradle/libs.versions.toml", "gradle/wrapper/gradle-wrapper.properties",
+        "app/src/main/AndroidManifest.xml")
+    private suspend fun readSetupTexts(repo: GitHubClient.Repo, paths: Set<String>?): Map<String, String> =
+        setupFileNames.filter { paths == null || it in paths || it in files }.mapNotNull { p ->
+            val t = (if (repo.owner == LOCAL_OWNER) null else runCatching { gh.readFile(repo, p) }.getOrNull()) ?: files[p]
+            t?.let { p to it }
+        }.toMap()
+
+    /**
+     * Self-repair (owner's request, 2026-12-13): Gradle stopped with "The project name must not be empty" — the settings file
+     * has an empty (or invalid) rootProject.name, no rootProject.name at all, or an empty include(""). Arin writes a valid
+     * name (the app's name, else the repository's), drops the empty includes, and builds again. Nothing else in the file
+     * changes. If there is no settings file at all, the missing build files are added back instead. Returns true when it
+     * changed something.
+     */
+    private suspend fun fixProjectName(repo: GitHubClient.Repo): Boolean {
+        if (projectNameFixes >= 2) return false
+        projectNameFixes++
+        fun clean(n: String) = n.replace(Regex("[^\\p{L}\\p{M}\\p{N} ._-]"), "").trim().trim('.', '-', ' ')
+        val name = clean(appName).ifBlank { clean(repo.name) }.ifBlank { "app" }
+        var changed = false
+        for (p in listOf("settings.gradle.kts", "settings.gradle")) {
+            val old = files[p] ?: (if (repo.owner == LOCAL_OWNER) null else runCatching { gh.readFile(repo, p) }.getOrNull()) ?: continue
+            val q = if (p.endsWith(".kts")) "\"" else "'"
+            val nameRx = Regex("""rootProject\.name\s*=\s*(["'])(.*?)\1""")
+            var t = nameRx.find(old)?.let { m ->
+                val v = m.groupValues[2]
+                if (v.isNotBlank() && clean(v) == v) old else old.replaceRange(m.range, "rootProject.name = $q$name$q")
+            } ?: (old.trimEnd() + "\nrootProject.name = $q$name$q\n")
+            t = t.replace(Regex("""(?m)^\s*include\s*\(?\s*(["'])\s*:?\s*\1\s*\)?\s*$\n?"""), "")
+                .replace(Regex(""",\s*(["'])\s*:?\s*\1"""), "")
+                .replace(Regex("""(["'])\s*:?\s*\1\s*,\s*"""), "")
+            if (t != old) {
+                files[p] = t; pendingFiles[p] = t.toByteArray(); changed = true
+                ledger("Project name ($p)", "REPAIRED — rootProject.name = \"$name\", empty includes removed")
+                step(BuildEvent.Kind.STEP, "Gradle said the project name was empty. Set it to \"$name\" in $p and building again")
+            }
+        }
+        if (!changed) { baseChecked = false; changed = ensureBaseFiles(repo) }
+        return changed
+    }
 
     /** Creates the repo on GitHub, or switches to a phone-only build if GitHub refuses and the phone can build. */
     /**
@@ -1284,7 +1340,8 @@ class BuildAgent(
             stuck = same
             // Look the main error up online every time, and give the model what others did to fix it.
             val web = researchFirst(mainError(errors) + (if (same >= 3) " solution " + listOf("alternative", "workaround", "fixed by", "correct way")[same % 4] else ""), errors) // ARIN-PROTECTED: research the internet before every fix
-            repoPaths = if (crashLog == null && setupErrorRx.containsMatchIn(errors)) runCatching { gh.listPaths(repo) }.getOrNull() else null
+            repoPaths = if (crashLog == null && isSetupError(errors)) runCatching { gh.listPaths(repo) }.getOrNull() else null
+            setupTexts = if (crashLog == null && isSetupError(errors)) runCatching { readSetupTexts(repo, repoPaths) }.getOrDefault(emptyMap()) else emptyMap()
             if (crashLog == null && Regex("does not contain a Gradle build|settings\\.gradle.{0,40}(not found|missing)", RegexOption.IGNORE_CASE).containsMatchIn(errors)) {
                 // Self-repair (owner's request, 2026-12-11): GitHub found no Gradle build — the project's build files never
                 // reached the repository. Arin puts back the missing ones itself and builds again.
@@ -1293,6 +1350,10 @@ class BuildAgent(
                     saveProject(repo, null)
                     continue
                 }
+            }
+            if (crashLog == null && projectNameRx.containsMatchIn(errors) && fixProjectName(repo)) {
+                saveProject(repo, null)
+                continue
             }
             val count = errors.lines().count { it.startsWith("e: ") || it.contains("error:", true) }.coerceAtLeast(1)
             if (crashLog != null) step(BuildEvent.Kind.ERROR, "Fixing the crash (${com.arin.selffix.AutoFix.roundText(round, maxFixRounds)}), then building and testing again")
@@ -2937,7 +2998,7 @@ class BuildAgent(
         }
         // Project-setup errors (owner's request, 2026-12-11): show the model the files really on GitHub, so it can see what is
         // missing or misplaced and write it, using the web research.
-        repoPaths?.takeIf { setupErrorRx.containsMatchIn(errors) }?.let { paths ->
+        repoPaths?.takeIf { isSetupError(errors) }?.let { paths ->
             appendLine()
             appendLine("THIS IS A PROJECT SETUP ERROR (the build couldn't set up the project), not only a code error. These are ALL the " +
                 "files that are in the GitHub repository right now (${paths.size}):")
@@ -2948,6 +3009,12 @@ class BuildAgent(
                 "app/src/main/AndroidManifest.xml) and with the web research. Write every missing, misplaced or broken setup file " +
                 "in full at the right path (versions: AGP ${ProjectTemplate.AGP}, Kotlin ${ProjectTemplate.KOTLIN}, compileSdk " +
                 "${ProjectTemplate.SDK}), keeping the app's package name and every library it uses.")
+        }
+        if (setupTexts.isNotEmpty()) {
+            appendLine()
+            appendLine("THE PROJECT'S SETUP FILES AS THEY ARE ON GITHUB RIGHT NOW (a file can be there and still be broken — read each " +
+                "one against the error and the web research, and write any wrong one again in full):")
+            setupTexts.forEach { (p, t) -> appendLine("--- $p ---"); appendLine(t.take(6_000)); if (t.length > 6_000) appendLine("…") }
         }
         if (errors.contains("AarMetadata", true) || errors.contains("compileSdk", true) && errors.contains("depend", true)) {
             appendLine()
@@ -3255,7 +3322,9 @@ class BuildAgent(
          * "FAILURE: Build failed with an exception.") are skipped for the line that gives the cause.
          */
         fun realErrorLine(errors: String): String {
-            val lines = errors.lines().map { it.trim() }.filter { it.isNotBlank() }
+            val lines = errors.lines().map { it.trim() }.filter {
+                it.isNotBlank() && !it.startsWith("##[") && !(it.contains("grep -E ") && it.contains("build.log")) && !it.contains("echo \"::error::")
+            }
             lines.firstOrNull { it.startsWith("e: ") }?.let { return it }
             val header = Regex("""(?i)^(\* what went wrong:?|failure: build failed.*|execution failed for task.*|> ?task .*failed|\* try:.*|build failed.*)$""")
             val i = lines.indexOfFirst { it.startsWith("* What went wrong", true) }
@@ -3354,12 +3423,16 @@ class BuildAgent(
                     body.appendLine(raw)
                 }
             }
+            val wasTruncated = path != null
+            if (path != null && body.isNotBlank()) {
+                files.add(path to stripFences(body.toString()))
+            }
             if (files.isEmpty()) {
                 // No "=== FILE:" blocks: many models write Markdown instead. Read those, so nothing is lost.
                 val md = parseMarkdown(text)
                 if (md.isNotEmpty()) return Parsed(md, deps, downloads, truncated = false)
             }
-            return Parsed(files, deps, downloads, truncated = path != null)
+            return Parsed(files, deps, downloads, truncated = wasTruncated)
         }
 
         private val fence = Regex("^\\s*(`{3,}|~{3,})\\s*([A-Za-z0-9_+#.-]*)\\s*(.*)$")

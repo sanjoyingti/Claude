@@ -435,6 +435,14 @@ class GitHubClient(
             .toSet()
     }
 
+    /** One text file from the repo's branch, or null if it isn't there. Added 2026-12-13 for the project-name self-repair. */
+    suspend fun readFile(repo: Repo, path: String): String? = withContext(Dispatchers.IO) {
+        val req = request("$api/repos/${repo.owner}/${repo.name}/contents/${path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }}?ref=${repo.branch}")
+            .header("Accept", "application/vnd.github.raw")
+            .get().build()
+        retrying { Http.client.newCall(req).execute() }.use { r -> if (r.isSuccessful) r.body?.string() else null }
+    }
+
     /** The page where the person can open a codespace on this repo (no API needed). */
     fun codespaceLink(repo: Repo): String = "https://codespaces.new/${repo.owner}/${repo.name}"
 
@@ -485,6 +493,8 @@ class GitHubClient(
             val picked = LinkedHashSet<String>()
             lines.forEachIndexed { i, l ->
                 val t = l.trim()
+                // Skip GitHub Actions workflow markers and the workflow's own grep/echo script lines.
+                if (t.startsWith("##[") || (t.contains("grep -E ") && t.contains("build.log")) || t.contains("echo \"::error::")) return@forEachIndexed
                 // Kotlin/Java compile errors, resource errors, and the Gradle failure block — all of them.
                 if (t.startsWith("e: ") || t.contains("error:", ignoreCase = true) ||
                     t.startsWith("ERROR:") || t.contains("Unresolved reference") ||

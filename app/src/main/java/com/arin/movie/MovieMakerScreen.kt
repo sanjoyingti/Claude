@@ -111,6 +111,16 @@ fun MovieMakerScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 com.arin.selffix.AttachButton(onUris = { vm.movieAttach(it) }, onProblem = { vm.notice = it })
                 Text("Attach a script, photos, videos or any file", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
+            if (vm.movieRefImages.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    vm.movieRefImages.forEach { path ->
+                        val label = java.io.File(path).name.substringAfter('_', java.io.File(path).name)
+                        OutlinedButton(onClick = { vm.removeMovieRefImage(path) }) {
+                            Text("🖼 $label ×", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
             Button(onClick = { vm.makeMovie(script) }, enabled = !vm.movieBusy && script.isNotBlank()) {
                 Text(if (vm.movieBusy) "Working…" else "Make movie")
             }
@@ -126,6 +136,8 @@ fun MovieMakerScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             color = colors.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(8.dp))
+                        // Delete the saved film, after a confirmation (owner's request, 2026-12-13).
+                        var askDelete by rememberSaveable { mutableStateOf(false) }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (vm.movieBusy) {
                                 OutlinedButton(onClick = { vm.stopMovie() }) { Text("Stop") }
@@ -133,7 +145,16 @@ fun MovieMakerScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                 OutlinedButton(onClick = { vm.resumeMovie() }) { Text("Resume") }
                                 OutlinedButton(onClick = { vm.addMotionToMovie() }) { Text("Add motion") }
                             }
+                            OutlinedButton(onClick = { askDelete = true }) { Text("Delete project") }
                         }
+                        if (askDelete) androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { askDelete = false },
+                            title = { Text("Delete this project?") },
+                            text = { Text("\"${vm.movieTitle.ifBlank { "Current film" }}\" — its plan, pictures, voices, clips and movie are deleted from Arin. " +
+                                "Movies you already saved to your phone stay. This can't be undone.") },
+                            confirmButton = { TextButton(onClick = { askDelete = false; vm.deleteMovieProject() }) { Text("Delete") } },
+                            dismissButton = { TextButton(onClick = { askDelete = false }) { Text("Cancel") } },
+                        )
                     }
                 }
             }
@@ -147,12 +168,22 @@ fun MovieMakerScreen(vm: ChatViewModel, onBack: () -> Unit) {
             if (vm.movieBusy || vm.movieProgress.isNotEmpty() || vm.movieLog.isNotEmpty()) {
                 Surface(color = colors.surfaceVariant, contentColor = colors.onSurface, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
+                        // Live time (owner's request, 2026-12-13): ticking while it's made; how long it took when done.
+                        var now by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
+                        androidx.compose.runtime.LaunchedEffect(vm.movieBusy) {
+                            while (vm.movieBusy) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) }
+                        }
+                        fun clock(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "%d h %02d min %02d s".format(s / 3600, s % 3600 / 60, s % 60) else "%d min %02d s".format(s / 60, s % 60) }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Progress", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                             vm.movieFraction?.takeIf { vm.movieBusy }?.let {
                                 Text("${(it * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = colors.primary)
                             }
                         }
+                        if (vm.movieBusy && vm.movieStartedAt > 0L)
+                            Text("⏱ ${clock(now - vm.movieStartedAt)} so far", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                        else if (!vm.movieBusy && vm.movieTookMs > 0L && vm.movieReady)
+                            Text("⏱ Made in ${clock(vm.movieTookMs)}", style = MaterialTheme.typography.labelLarge, color = colors.primary)
                         if (vm.movieBusy) {
                             Spacer(Modifier.height(6.dp))
                             Text(vm.movieStep, style = MaterialTheme.typography.bodyMedium)
@@ -245,19 +276,17 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 Column(Modifier.weight(1f)) {
                     Text("Real motion & subtitles", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        // What will actually be used, in order (owner's choice of Kaggle / Hugging Face).
-                        listOfNotNull(
-                            if (vm.movieKaggle && vm.movieKaggleAccounts.isNotEmpty()) "Kaggle (${vm.movieKaggleAccounts.size} account(s))" else null,
-                            if (vm.movieUseHf && (vm.movieHfToken.isNotBlank() || vm.movieExtraTokens.any { it.isNotBlank() }))
-                                "Hugging Face (${(listOf(vm.movieHfToken) + vm.movieExtraTokens).count { it.isNotBlank() }} token(s))" else null,
-                            "the phone",
-                        ).joinToString(", then "),
+                        // The models switched on (owner's request, 2026-12-13): only these are used.
+                        vm.movieModelSteps.flatMap { it.second }.filter { vm.movieUses(it.id) }
+                            .joinToString { "${it.name} (${it.where})" }.ifBlank { "No model switched on" },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 }
                 Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
             }
+            // One tab opens or collapses every setting, models included (owner's request, 2026-12-13).
+            if (open) {
             // The film's shape (owner's request, 2026-12-06): vertical for phone videos, or wide.
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Video shape", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -267,37 +296,57 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 androidx.compose.material3.FilterChip(selected = vm.movieFormat == "16:9", onClick = { vm.updateMovieFormat("16:9") },
                     label = { Text("Wide 16:9") })
             }
-            // What makes the film (owner's request, 2026-12-06): Perchance (the pictures), Kaggle (moving, speaking shots on
-            // free GPUs), or both together — Perchance draws every character, Kaggle brings them to life.
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Make with", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                androidx.compose.material3.FilterChip(selected = vm.moviePictures == "perchance",
-                    onClick = { vm.setMakeWith(perchance = vm.moviePictures != "perchance", kaggle = vm.movieKaggle) },
-                    label = { Text("Perchance") })
-                androidx.compose.foundation.layout.Spacer(Modifier.padding(4.dp))
-                androidx.compose.material3.FilterChip(selected = vm.movieKaggle,
-                    onClick = { vm.setMakeWith(perchance = vm.moviePictures == "perchance", kaggle = !vm.movieKaggle) },
-                    label = { Text("Kaggle") })
+            // Every model with its own switch and name tag (owner's request, 2026-12-13): only those switched on are used.
+            MovieModelSwitches(vm)
+            if (vm.movieModelOn["kaggle_ltx23"] == true || vm.movieModelOn["kaggle_ltx23_lora"] == true || vm.movieModelOn["kaggle_ltx23_hdr"] == true || vm.movieModelOn["kaggle_ltx23_sfb"] == true || vm.movieModelOn["kaggle_ltx23_helper"] == true || vm.movieModelOn["kaggle_ltx23_motion"] == true) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text("LTX Rora (LTX-2.3 LoRA)", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Assists LTX-2.3 (Video+Audio) only. Defaults to Lightricks' distilled LoRA (rank 384, v1.1); paste any Hugging Face LoRA link or set strength to 0 to disable.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = vm.movieLtxLora,
+                        onValueChange = { vm.updateMovieLtxLora(it) },
+                        label = { Text("LTX Rora link (Hugging Face)") },
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    )
+                    OutlinedTextField(
+                        value = vm.movieLtxLoraWeight,
+                        onValueChange = { vm.updateMovieLtxLoraWeight(it) },
+                        label = { Text("LTX Rora strength (0 – 2; 0.8 recommended)") },
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    )
+                    TextButton(onClick = { vm.resetMovieLtxLora() }) { Text("Reset to Lightricks' distilled LoRA") }
+                    if (vm.movieModelOn["kaggle_ltx23_hdr"] == true) {
+                        Text(
+                            "IC-LoRA HDR (Lightricks/LTX-2.3-22b-IC-LoRA-HDR) is gated on Hugging Face — accept its license on Hugging Face and keep a Hugging Face token saved below so Modal/Kaggle can download it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
             }
-            // Hugging Face on or off: off = never used, even with tokens saved (owner's choice).
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Hugging Face", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = vm.movieUseHf, onCheckedChange = { vm.setUseHf(it) })
-            }
-            Text(
-                (when {
-                    vm.moviePictures == "perchance" && vm.movieKaggle -> "Perchance draws every character and shot; Kaggle makes them move and speak."
-                    vm.movieKaggle -> "Kaggle makes every shot from the script: moving and speaking."
-                    vm.moviePictures == "perchance" -> "Perchance draws every shot."
-                    else -> "Pictures from the free picture source."
-                }) + (if (vm.movieUseHf) (if (vm.movieKaggle) " Hugging Face fills in what Kaggle doesn't make." else " Hugging Face makes them move and speak.")
-                    else " Hugging Face is off.") + " Anything left is finished on the phone.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+            OutlinedTextField(
+                value = vm.movieWan21SexLoraUrl,
+                onValueChange = { vm.saveWan21SexLoraUrl(it) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Wan 2.1 (T2V-1.3B) Sex helper LoRA URL") },
+                supportingText = { Text("For Wan 2.1 (T2V-1.3B) only (not Wan 2.2 A14B). Direct Hugging Face URL is prefilled; the cloud GPU downloads it automatically when enabled.") },
+                singleLine = true,
+                colors = fieldColors,
             )
+            OfflineVideoDownload(vm)
             if (vm.moviePictures == "perchance")
                 TextButton(onClick = { com.arin.movie.Perchance.watch(true) }) { Text("Show Perchance page") }
             if (vm.movieKaggle) KaggleAccounts(vm, fieldColors)
+            if (vm.movieKaggle || vm.movieServiceModal) ModalAccount(vm, fieldColors)
+            if (vm.movieKaggle || vm.movieServiceCustom || vm.movieCustomServiceUrl.isNotBlank()) CustomServiceAccount(vm, fieldColors)
             // Hugging Face tokens stay reachable even when Hugging Face is off (owner's request, 2026-12-07):
             // they also check the Perchance pictures for distorted bodies. Folded under their own tab until tapped.
             var hfOpen by rememberSaveable { mutableStateOf(false) }
@@ -326,8 +375,7 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
             TextButton(onClick = { uri.openUri("https://huggingface.co/settings/tokens") }) { Text("Get a free token (Read access is enough)") }
             }
             // Are Hugging Face and Kaggle connected? (owner's request) — checked on tap, shown under each key.
-            TextButton(onClick = { vm.checkConnections() }) { Text("Check connections") }
-            if (open) {
+            TextButton(onClick = { vm.checkConnections(clearRests = true) }) { Text("Check connections") }
                 OutlinedTextField(
                     value = vm.movieSpace,
                     onValueChange = { vm.updateMovieSpace(it) },
@@ -341,11 +389,6 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
-                // Characters speak their lines (owner's request, 2026-12-06): the picture + the voice → lip-synced clip.
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Characters speak (lip-sync)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = vm.movieTalk, onCheckedChange = { vm.updateMovieTalk(it) })
-                }
                 OutlinedTextField(
                     value = vm.movieTalkSpace,
                     onValueChange = { vm.updateMovieTalkSpace(it) },
@@ -364,6 +407,117 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                     Text("Burn subtitles into the video", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = vm.movieSubtitles, onCheckedChange = { vm.updateMovieSubtitles(it) })
                 }
+            }
+        }
+    }
+}
+
+/**
+ * One switch per model, grouped by what it makes, each with its name tag: what it makes (Picture, Voice, Video,
+ * Lip-sync, Check) and where it runs (owner's request, 2026-12-13). Any one, all, or any mix; a model switched off is
+ * never used.
+ */
+@Composable
+private fun MovieModelSwitches(vm: ChatViewModel) {
+    val colors = MaterialTheme.colorScheme
+    // Kaggle and Hugging Face on or off as a whole (owner's request, 2026-12-13): off = none of its models is used.
+    listOf("Kaggle" to vm.movieServiceKaggle, "Modal" to vm.movieServiceModal, "Hugging Face" to vm.movieServiceHf, "Custom service" to vm.movieServiceCustom).forEach { (service, on) ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(service, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Switch(checked = on, onCheckedChange = { vm.setMovieService(service, it) })
+        }
+    }
+    vm.movieModelSteps.forEach { (step, models) ->
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(step, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { vm.setMovieStep(step, true) }) { Text("All on") }
+            TextButton(onClick = { vm.setMovieStep(step, false) }) { Text("All off") }
+        }
+        models.forEach { m ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(m.name, style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ModelTag(m.job, colors.primaryContainer, colors.onPrimaryContainer)
+                        androidx.compose.foundation.layout.Spacer(Modifier.padding(2.dp))
+                        ModelTag(m.where, colors.secondaryContainer, colors.onSecondaryContainer)
+                    }
+                    if (m.note.isNotBlank()) Text(m.note, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                Switch(checked = vm.movieModelOn[m.id] == true, onCheckedChange = { vm.setMovieModel(m.id, it) })
+            }
+        }
+        if (models.none { vm.movieUses(it.id) }) Text(
+            when (step) {
+                "Pictures" -> if (vm.kaggleFromText()) "No picture model on: Wan 2.1/2.2 on Kaggle or Modal films each shot straight from its text."
+                    else "No picture model on: shots without a picture can't be made."
+                "Voices" -> "No voice model on: no voices, subtitles only."
+                "Moving shots" -> "No video model on: shots stay still, with a camera move."
+                else -> "No lip-sync model on: voices play over the shots."
+            },
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ModelTag(text: String, bg: androidx.compose.ui.graphics.Color, fg: androidx.compose.ui.graphics.Color) {
+    Surface(color = bg, contentColor = fg, shape = MaterialTheme.shapes.small) {
+        Text(text, Modifier.padding(horizontal = 6.dp, vertical = 1.dp), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/**
+ * Downloads the offline video model (Wan 2.2 Turbo, its text encoder and decoder, and the engine) by itself, with a
+ * progress bar (owner's request, 2026-12-13). Shown when a phone Wan 2.2 Turbo model is switched on. It keeps going when
+ * Movie Maker is closed.
+ */
+@Composable
+private fun OfflineVideoDownload(vm: ChatViewModel) {
+    if (!vm.movieUses("wan_pic") && !vm.movieUses("wan_motion") && !vm.movieUses("wan21_motion")) return
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.checkOfflineVideo() }
+    // Low RAM: the owner picks the apps to keep; the rest are closed before the build (owner's request, 2026-12-13).
+    if (vm.ramPromptOpen) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { vm.dismissRamPrompt() },
+        title = { Text("Free RAM for the build?") },
+        text = {
+            Column {
+                Text("Free RAM: %.1f GB · the engine build (all 8 cores) works best with about %.0f GB. Tick the apps to KEEP open; Arin closes the other apps running in the background."
+                    .format(vm.ramFreeGb, vm.buildRamGb), style = MaterialTheme.typography.bodySmall)
+                if (vm.ramNote.isNotBlank()) Text(vm.ramNote, style = MaterialTheme.typography.bodySmall, color = colors.error,
+                    modifier = Modifier.padding(top = 6.dp))
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(top = 6.dp)) {
+                    vm.ramApps.forEach { (name, pkg) ->
+                        Row(Modifier.fillMaxWidth().clickable { vm.toggleRamKeep(pkg) }, verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(checked = pkg in vm.ramKeep, onCheckedChange = { vm.toggleRamKeep(pkg) })
+                            Text(name, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.closeAppsAndStart() }) { Text("Close apps & start") } },
+        dismissButton = { TextButton(onClick = { vm.continueAnyway() }) { Text("Continue anyway") } },
+    )
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text("Offline video model (Wan 2.2 Turbo only; Wan 2.1 + NTM + Sex helper run in the cloud)", style = MaterialTheme.typography.titleSmall)
+        when {
+            vm.offlineDlRunning -> {
+                val f = vm.offlineDlFraction
+                if (f != null) androidx.compose.material3.LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                else androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                Text(vm.offlineDlText, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                TextButton(onClick = { vm.stopOfflineVideoDownload() }) { Text("Stop") }
+            }
+            vm.offlineVideoReady == true -> Text("Offline video model ready ✓", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            else -> {
+                if (vm.offlineDlText.isNotBlank()) Text(vm.offlineDlText, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                androidx.compose.material3.Button(onClick = { vm.downloadOfflineVideo() }) {
+                    Text(if (vm.offlineDlText.contains("stopped")) "Continue download" else "Download offline video model")
+                }
+                Text("Builds the engine and downloads the model files once (resumes if stopped). Wi-Fi recommended.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
     }
@@ -406,6 +560,107 @@ private fun SavedKeys(
             TextButton(onClick = { draft = ""; adding = false }) { Text("Cancel") }
         }
     } else TextButton(onClick = { adding = true }) { Text("+ Add a key") }
+}
+
+/** Modal (owner's request, 2026-12-14): one token (ID + secret), typed once, then shown only as saved. */
+@Composable
+private fun ModalAccount(vm: ChatViewModel, fieldColors: androidx.compose.material3.TextFieldColors) {
+    val colors = MaterialTheme.colorScheme
+    val uri = LocalUriHandler.current
+    var open by rememberSaveable { mutableStateOf(false) }
+    var id by rememberSaveable { mutableStateOf("") }
+    var secret by rememberSaveable { mutableStateOf("") }
+    val saved = vm.movieModalTokenId.isNotBlank() && vm.movieModalTokenSecret.isNotBlank()
+    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Modal" + if (saved) " (saved)" else "", style = MaterialTheme.typography.titleSmall)
+            Text("A100-80GB / H100 GPU · used only when the Modal switch is on",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
+    }
+    if (!open) return
+    if (saved) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("✓ Modal token saved", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { vm.removeModalToken() }) { Text("Remove") }
+        }
+    } else {
+        OutlinedTextField(value = id, onValueChange = { id = it }, label = { Text("Modal token ID") }, singleLine = true,
+            colors = fieldColors, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("Modal token secret") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), colors = fieldColors, modifier = Modifier.fillMaxWidth())
+        Row {
+            TextButton(onClick = {
+                if (id.isNotBlank() && secret.isNotBlank()) { vm.saveModalToken(id.trim(), secret.trim()); id = ""; secret = "" }
+            }) { Text("Save") }
+            TextButton(onClick = { uri.openUri("https://modal.com/settings/tokens") }) { Text("Get a token") }
+        }
+        Text("On modal.com: sign up, then Settings → API Tokens → New Token. It shows a token ID (ak-…) and a secret (as-…).",
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun CustomServiceAccount(vm: ChatViewModel, fieldColors: androidx.compose.material3.TextFieldColors) {
+    val colors = MaterialTheme.colorScheme
+    var open by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf(vm.movieCustomServiceName) }
+    var url by rememberSaveable { mutableStateOf(vm.movieCustomServiceUrl) }
+    var key by rememberSaveable { mutableStateOf(vm.movieCustomServiceKey) }
+    val saved = vm.movieCustomServiceUrl.isNotBlank()
+    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                (vm.movieCustomServiceName.ifBlank { "Custom service" }) + if (saved) " (saved)" else "",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                "RunPod, Beam, Vast.ai, or any HTTP video/GPU endpoint · used only when Custom service is on",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
+    }
+    if (!open) return
+    if (saved) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "✓ ${vm.movieCustomServiceName.ifBlank { "Custom" }}: ${vm.movieCustomServiceUrl}",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(onClick = { vm.removeCustomService(); name = ""; url = ""; key = "" }) { Text("Remove") }
+        }
+    } else {
+        OutlinedTextField(
+            value = name, onValueChange = { name = it },
+            label = { Text("Service name (e.g. RunPod, Beam, My GPU)") },
+            singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = url, onValueChange = { url = it },
+            label = { Text("Endpoint URL (https://…)") },
+            singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = key, onValueChange = { key = it },
+            label = { Text("API key / Bearer token (optional)") },
+            singleLine = true, visualTransformation = PasswordVisualTransformation(),
+            colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+        )
+        Row {
+            TextButton(onClick = {
+                if (url.isNotBlank()) vm.saveCustomService(name.trim().ifBlank { "Custom" }, url.trim(), key.trim())
+            }) { Text("Save") }
+        }
+        Text(
+            "Supports RunPod Serverless endpoints, custom HTTP POST JSON endpoints returning video_url / video_base64 / MP4 bytes, and self-hosted GPU workers.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+    }
 }
 
 /** Kaggle accounts Arin uses for its free GPUs, in turn: typed once, then shown only as saved, with their status. */

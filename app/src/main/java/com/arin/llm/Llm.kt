@@ -335,7 +335,7 @@ object Llm {
             if (tier != null && tier != "anonymous") return@mapNotNull null
             val output = (o["output_modalities"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             if (output != null && "text" !in output) return@mapNotNull null
-            if ((o["uncensored"] as? JsonPrimitive)?.contentOrNull == "true") return@mapNotNull null
+            // Dormant: allow uncensored models in the free model list
             val desc = (o["description"] as? JsonPrimitive)?.contentOrNull?.substringBefore(" (")
             ModelOption(name, "${desc ?: name} (free)")
         }

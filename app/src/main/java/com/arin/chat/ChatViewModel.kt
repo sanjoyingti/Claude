@@ -900,18 +900,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshClaudeCode() {
         val app = getApplication<Application>()
         ArinApp.scope.launch {
-            loadCcChat()
+            withContext(Dispatchers.Main) { loadCcTabs() }
             ccInstalled = com.arin.terminal.Linux.installed(app) && com.arin.claudecode.ClaudeCode.installed(app)
             ccConnected = ccInstalled && com.arin.claudecode.ClaudeCode.connected(app)
-            if (ccInstalled && !ccRunning) applyCcLinux()
-            if (ccInstalled && !ccRunning) withContext(Dispatchers.Main) { recheckCcCustomOnce() }
+            if (ccInstalled && !ccAnyRunning) applyCcLinux()
+            if (ccInstalled && !ccAnyRunning) withContext(Dispatchers.Main) { recheckCcCustomOnce() }
         }
     }
 
     /** Claude Code's last message, when the helper should help it finish once it has answered. */
-    private var ccConsult: String? = null
-    private var ccHelperFixes = 0
-    private var ccLastFailure: String? = null
 
     /** True only while Claude Code is being installed (signing in doesn't show the install progress). */
     var ccInstalling by mutableStateOf(false)
@@ -1136,29 +1133,217 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
 
     /** The Claude Code conversation, as chat-tab messages (same look: thinking, steps, Copy, Summary). */
-    val ccMessages = mutableStateListOf<Message>()
-    // The reply while it streams in, like the chat tab's live reply.
-    var ccLiveText by mutableStateOf("")
-    var ccLiveThinking by mutableStateOf("")
-    val ccLiveCommands = mutableStateListOf<com.arin.data.CommandRun>()
-    private var ccStatusNow by mutableStateOf<String?>(null)
-    /** What Claude Code is doing; every step also goes into the tab's "What Arin is doing" summary. */
-    var ccStatus: String?
-        get() = ccStatusNow
-        set(v) { ccStatusNow = v; if (v != null) com.arin.selffix.Activity.log("claude-code", v) }
-    /** Pictures/videos Claude Code found with Arin's tools this turn (shown under the reply). */
-    private val ccLiveMedia = java.util.concurrent.CopyOnWriteArrayList<com.arin.data.MediaItem>()
+    // ---- Several Claude Code tabs, strictly isolated (owner's request, 2026-12-11) ----
+    // Every tab has its own conversation, live reply, task, Stop, attachments, model, REA, AI helper switch, memory and
+    // Linux place (see CcTab). The screen shows the open tab; a running task always writes to the tab it started in.
+    val ccTabs = mutableStateListOf(com.arin.claudecode.CcTab(com.arin.claudecode.CcTab.FIRST, "Tab 1", rea = settings.secret("cc_rea") == "on"))
+    var ccTabIndex by mutableStateOf(0)
+        private set
+    /** The open tab. */
+    val ccTab: com.arin.claudecode.CcTab get() = ccTabs.getOrElse(ccTabIndex) { ccTabs.first() }
+    /** Any tab is running a task (shared things such as the Linux config wait for all tabs). */
+    val ccAnyRunning: Boolean get() = ccTabs.any { it.running }
+    private var ccTabsLoaded = false
+    private val ccTabsFile get() = java.io.File(getApplication<Application>().filesDir, "claude_code_tabs.json")
+
+    @kotlinx.serialization.Serializable
+    private data class CcTabSaved(
+        val id: String, val name: String, val model: String = "", val rea: Boolean = false, val port: Int = 0,
+        val backend: String = "", val apiKind: String = "", val apiBase: String = "", val apiName: String = "", val apiModels: List<String> = emptyList(),
+    )
+    @kotlinx.serialization.Serializable
+    private data class CcTabsSaved(val tabs: List<CcTabSaved> = emptyList(), val open: Int = 0, val next: Int = 2)
+    private var ccNextTab = 2
+
+    private fun saveCcTabs() {
+        runCatching {
+            val saved = CcTabsSaved(ccTabs.filter { !it.first }.map {
+                CcTabSaved(it.id, it.name, it.model, it.rea, it.port, it.backend, it.apiKind, it.apiBase, it.apiName, it.apiModels)
+            }, ccTabIndex, ccNextTab)
+            ccTabsFile.writeText(ccJson.encodeToString(CcTabsSaved.serializer(), saved))
+        }
+    }
+
+    private fun loadCcTabs() {
+        if (ccTabsLoaded) return
+        ccTabsLoaded = true
+        runCatching {
+            val saved = ccJson.decodeFromString(CcTabsSaved.serializer(), ccTabsFile.readText())
+            ccNextTab = saved.next
+            saved.tabs.filter { it.id != com.arin.claudecode.CcTab.FIRST && ccTabs.none { t -> t.id == it.id } }
+                .forEach {
+                    val t = com.arin.claudecode.CcTab(it.id, it.name, it.model, it.rea, it.port)
+                    t.backend = it.backend; t.apiKind = it.apiKind; t.apiBase = it.apiBase; t.apiName = it.apiName; t.apiModels = it.apiModels
+                    if (t.backend.isBlank()) ccTabCopySettingsApi(t) // tabs made before tabs had their own API
+                    ccTabs += t
+                }
+            ccTabIndex = saved.open.coerceIn(0, ccTabs.lastIndex)
+        }
+        ccTabs.forEach { loadCcChat(it) }
+    }
+
+    /** A new, empty Claude Code tab, opened. */
+    fun addCcTab() {
+        val used = ccTabs.map { it.port }.toSet()
+        val port = (com.arin.claudecode.CcTab.PORT_FROM..com.arin.claudecode.CcTab.PORT_TO).firstOrNull { it !in used }
+        if (port == null) { notice = "That's the most Claude Code tabs at once — close one first."; return }
+        val id = (ccNextTab++).toString()
+        val tab = com.arin.claudecode.CcTab(id, "Tab $id", port = port)
+        tab.loaded = true
+        ccTabCopySettingsApi(tab) // starts as a copy of tab 1's API; from then on it's this tab's own
+        ccTabs += tab
+        ccTabIndex = ccTabs.lastIndex
+        saveCcTabs()
+    }
+
+    fun openCcTab(index: Int) {
+        if (index !in ccTabs.indices) return
+        ccTabIndex = index
+        saveCcTabs()
+    }
+
+    fun renameCcTab(index: Int, name: String) {
+        val t = ccTabs.getOrNull(index) ?: return
+        t.name = name.trim().take(30).ifBlank { t.name }
+        saveCcTabs()
+    }
+
+    /** Close a tab (not tab 1, and not while it's working). Its conversation is deleted; its Linux folder is kept. */
+    fun closeCcTab(index: Int) {
+        val t = ccTabs.getOrNull(index) ?: return
+        if (t.first) { notice = "Tab 1 can't be closed — use New chat to clear it."; return }
+        if (t.running) { notice = "Stop the task in \"${t.name}\" first."; return }
+        ccTabs.removeAt(index)
+        runCatching { ccChatFile(t).delete() }
+        settings.setSecret(ccTabKeyName(t), "")
+        ccTabIndex = when {
+            ccTabIndex > index -> ccTabIndex - 1
+            ccTabIndex == index -> (index - 1).coerceAtLeast(0)
+            else -> ccTabIndex
+        }.coerceIn(0, ccTabs.lastIndex)
+        saveCcTabs()
+    }
+
+    /** The chat tabs' Claude harness: Arin's tools for it run here, apart from every Claude Code tab. Never shown. */
+    private val ccHarnessTab = com.arin.claudecode.CcTab("harness", "Chat harness")
+
+    // ---- Each tab's own API (owner's request, 2026-12-11). Tab 1 = Settings → Claude Code, as before. ----
+    private fun ccTabKeyName(t: com.arin.claudecode.CcTab) = "cc_tab_key_" + t.id
+    private fun ccTabKey(t: com.arin.claudecode.CcTab): String = settings.secret(ccTabKeyName(t))
+
+    /** A one-time copy of tab 1's API into [t]; after this, changing tab 1 never changes [t]. */
+    private fun ccTabCopySettingsApi(t: com.arin.claudecode.CcTab) {
+        t.backend = settings.ccBackend
+        t.apiKind = settings.ccCustomKind
+        t.apiBase = settings.ccCustomBase
+        t.apiModels = settings.ccCustomModels
+        t.apiName = ccApiName(settings.ccCustomBase)
+        if (t.model.isBlank()) t.model = if (t.backend == "pro") settings.ccProModel else settings.ccCustomModel
+        settings.setSecret(ccTabKeyName(t), settings.ccCustomKey)
+    }
+
+    private fun ccApiName(url: String): String =
+        (listOfNotNull(ccMainCustomChoice()) + ccSavedApiChoices()).firstOrNull { ccHost(it.second) == ccHost(url) }?.first
+            ?: ccHost(url).ifBlank { "Custom API" }
+
+    /** The API a tab runs on. */
+    private fun ccBackendFor(t: com.arin.claudecode.CcTab): com.arin.claudecode.ClaudeCode.Backend = when {
+        t.first && ccBackend == "pro" -> com.arin.claudecode.ClaudeCode.Backend("pro", "", "", ccModelOf(t))
+        t.first -> com.arin.claudecode.ClaudeCode.Backend(settings.ccCustomKind, settings.ccCustomBase, settings.ccCustomKey, ccModelOf(t))
+        t.backend == "pro" -> com.arin.claudecode.ClaudeCode.Backend("pro", "", "", ccModelOf(t))
+        else -> com.arin.claudecode.ClaudeCode.Backend(t.apiKind, t.apiBase, ccTabKey(t), ccModelOf(t))
+    }
+
+    private fun ccSignedInOf(t: com.arin.claudecode.CcTab): Boolean = when {
+        t.first -> ccSignedIn
+        t.backend == "pro" -> ccConnected
+        else -> t.apiBase.isNotBlank() && ccTabKey(t).isNotBlank() && t.apiModels.isNotEmpty()
+    }
+
+    private fun ccModelsOf(t: com.arin.claudecode.CcTab): List<String> = when {
+        t.first -> if (ccBackend == "pro") com.arin.claudecode.ClaudeCode.PRO_MODELS else ccCustomModels
+        t.backend == "pro" -> com.arin.claudecode.ClaudeCode.PRO_MODELS
+        else -> t.apiModels
+    }
+
+    /** The open tab's API, for the Claude Code screen (Settings → Claude Code stays tab 1's). */
+    val ccTabBackend: String get() = ccTab.let { if (it.first) ccBackend else it.backend }
+    val ccTabSignedIn: Boolean get() = ccSignedInOf(ccTab)
+    val ccTabConnecting: Boolean get() = ccTab.let { if (it.first) ccConnecting else it.connecting }
+    val ccTabConnectError: String? get() = ccTab.let { if (it.first) ccConnectError else it.connectError }
+    /** What the open tab runs on, in words. */
+    val ccTabApiLabel: String get() = ccTab.let { t ->
+        if (ccTabBackend == "pro") "Claude login" else if (t.first) ccApiName(settings.ccCustomBase) else t.apiName.ifBlank { "Custom API" }
+    }
+
+    /** The open tab switches to the Claude login (only this tab). */
+    fun ccTabUsePro() {
+        val t = ccTab
+        if (t.running) return
+        if (t.first) { chooseCcBackend("pro"); return }
+        t.backend = "pro"
+        t.model = settings.ccProModel
+        saveCcTabs()
+    }
+
+    /** The open tab uses this Custom API (only this tab; tab 1 = Settings → Claude Code as before). */
+    fun ccTabUseApi(url: String, key: String, model: String, name: String = "") {
+        val t = ccTab
+        if (t.running || url.isBlank() || key.isBlank()) return
+        if (t.first) { useCustomApiInCc(url, key, model); return }
+        if (t.connecting) return
+        val cleanKey = key.trim().replace(Regex("\\s"), "")
+        val cleanUrl = url.trim().trimEnd('/')
+        t.connecting = true
+        t.connectError = null
+        ArinApp.scope.launch {
+            try {
+                val c = try {
+                    com.arin.claudecode.ClaudeCode.connect(cleanUrl, cleanKey, model.trim())
+                } catch (e: com.arin.claudecode.ClaudeCode.NeedsModel) {
+                    // The API doesn't list its models: the model given with it is used.
+                    if (model.isBlank()) throw IllegalStateException("This API didn't share its list of models. Type the model id with it.")
+                    com.arin.claudecode.ClaudeCode.Connection(if (cleanUrl.contains("anthropic", true)) "anthropic" else "openai", cleanUrl, listOf(model.trim()))
+                }
+                withContext(Dispatchers.Main) {
+                    t.backend = "custom"
+                    t.apiKind = c.kind
+                    t.apiBase = c.base
+                    t.apiModels = c.models
+                    t.model = model.trim().takeIf { it in c.models } ?: t.model.takeIf { it in c.models } ?: c.models.first()
+                    t.apiName = name.ifBlank { ccApiName(c.base) }
+                    settings.setSecret(ccTabKeyName(t), cleanKey)
+                    saveCcTabs()
+                }
+                if (!ccInstalled) withContext(Dispatchers.Main) { installClaudeCode() }
+            } catch (e: Exception) {
+                t.connectError = e.message ?: "Couldn't connect."
+            } finally {
+                t.connecting = false
+            }
+        }
+    }
+
+    // The open tab's reply while it streams in, like the chat tab's live reply.
+    val ccMessages get() = ccTab.messages
+    val ccLiveText: String get() = ccTab.liveText
+    val ccLiveThinking: String get() = ccTab.liveThinking
+    val ccLiveCommands get() = ccTab.liveCommands
+    /** What the open tab's Claude Code is doing. */
+    val ccStatus: String? get() = ccTab.status
+    /** The open tab's key for its "What Arin is doing" lines and its AI helper switch. */
+    val ccActivityKey: String get() = ccTab.key
 
     /** Reverse engineering: REA's tools given to Claude Code. */
-    var ccReaOn by mutableStateOf(settings.secret("cc_rea") == "on")
-        private set
+    val ccReaOn: Boolean get() = ccTab.rea
 
     fun toggleCcRea(on: Boolean) {
-        ccReaOn = on
-        settings.setSecret("cc_rea", if (on) "on" else "")
+        val tab = ccTab
+        tab.rea = on
+        if (tab.first) settings.setSecret("cc_rea", if (on) "on" else "") else saveCcTabs()
         if (on) {
             val app = getApplication<Application>()
-            ccStatus = null
+            tab.status = null
             ArinApp.scope.launch {
                 val problems = runCatching { com.arin.mcp.Mcp.connectAll(app, listOf(com.arin.mcp.Mcp.REA), canStart = true) }.getOrElse { listOf(it.message ?: "REA error") }
                 if (problems.isNotEmpty()) notice = problems.joinToString("\n")
@@ -1174,8 +1359,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var ccCustomReady by mutableStateOf(settings.ccCustomBase.isNotBlank() && settings.ccCustomKey.isNotBlank() && settings.ccCustomModel.isNotBlank())
 
     /** Models to pick from in the Claude Code header, for the login in use. */
-    val ccModels: List<String> get() = if (ccBackend == "pro") com.arin.claudecode.ClaudeCode.PRO_MODELS else ccCustomModels
-    val ccModel: String get() = if (ccBackend == "pro") ccProModelState else ccCustomModelState
+    val ccModels: List<String> get() = ccModelsOf(ccTab)
+    val ccModel: String get() = ccModelOf(ccTab)
+    /** The tab's own model when it picked one (tabs 2+), else the one chosen in Settings. */
+    private fun ccModelOf(tab: com.arin.claudecode.CcTab): String =
+        if (tab.first) (if (ccBackend == "pro") ccProModelState else ccCustomModelState)
+        else ccModelsOf(tab).let { ms -> tab.model.takeIf { it in ms } ?: ms.firstOrNull().orEmpty() }
     /** Signed in with the login chosen in Settings, so the chat can run. */
     val ccSignedIn: Boolean get() = if (ccBackend == "pro") ccConnected else ccCustomReady
     /** The custom API is connected (shown in Settings). */
@@ -1184,8 +1373,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     var ccConnecting by mutableStateOf(false)
     var ccConnectError by mutableStateOf<String?>(null)
-    var ccRunning by mutableStateOf(false)
-    private var ccJob: kotlinx.coroutines.Job? = null
+    /** The open tab is working. */
+    val ccRunning: Boolean get() = ccTab.running
 
     /** Keep the `claude` command in Arin's Linux on the same brain as the Claude Code tab. */
     private fun applyCcLinux() {
@@ -1344,48 +1533,58 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectCcModel(id: String) {
+        if (!ccTab.first) { ccTab.model = id; saveCcTabs(); return } // tabs 2+: only this tab's model
         if (ccBackend == "pro") { ccProModelState = id; settings.ccProModel = id }
         else { ccCustomModelState = id; settings.ccCustomModel = id }
         applyCcLinux()
     }
 
-    private val ccChatFile get() = java.io.File(getApplication<Application>().filesDir, "claude_code_chat.json")
+    /** Each tab's own conversation file (tab 1 keeps its original file). */
+    private fun ccChatFile(tab: com.arin.claudecode.CcTab) = java.io.File(getApplication<Application>().filesDir,
+        if (tab.first) "claude_code_chat.json" else "claude_code_chat_${tab.id}.json")
     private val ccJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
     /** Keep the Claude Code conversation across restarts, like the chat tab. */
-    private fun saveCcChat() {
+    private fun saveCcChat(tab: com.arin.claudecode.CcTab) {
         runCatching {
-            ccChatFile.writeText(ccJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(Message.serializer()), ccMessages.toList()))
+            ccChatFile(tab).writeText(ccJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(Message.serializer()), tab.messages.toList()))
         }
     }
 
-    private fun loadCcChat() {
-        if (ccMessages.isNotEmpty()) return
+    private fun loadCcChat(tab: com.arin.claudecode.CcTab) {
+        if (tab.loaded) return
+        tab.loaded = true
+        if (tab.messages.isNotEmpty()) return
         runCatching {
-            ccMessages += ccJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Message.serializer()), ccChatFile.readText())
+            val saved = ccJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Message.serializer()), ccChatFile(tab).readText())
+            ArinApp.scope.launch(Dispatchers.Main) { if (tab.messages.isEmpty()) tab.messages += saved }
         }
     }
 
     fun newCcChat() {
-        if (ccRunning) return
-        ccMessages.clear()
-        runCatching { ccChatFile.delete() }
+        val tab = ccTab
+        if (tab.running) return
+        tab.messages.clear()
+        runCatching { ccChatFile(tab).delete() }
     }
 
     /** A file attached to the next Claude Code message: copied into Linux so Claude Code can open it. */
     data class CcFile(val name: String, val path: String, val size: Long)
 
-    val ccPending = mutableStateListOf<CcFile>()
-    var ccAttaching by mutableStateOf(false)
+    val ccPending get() = ccTab.pending
+    val ccAttaching: Boolean get() = ccTab.attaching
 
     /** Copy picked files/photos into /root/files/attachments (Claude Code works in /root/files). */
     fun ccAttach(uris: List<android.net.Uri>) {
         if (uris.isEmpty()) return
         val app = getApplication<Application>()
-        ccAttaching = true
+        val tab = ccTab
+        tab.attaching = true
+        // Tabs 2+ keep their attachments in their own working folder (tab 1 as before).
+        val attachDir = if (tab.first) "root/files/attachments" else com.arin.claudecode.ClaudeCode.tabPaths(tab.engine).work.removePrefix("/") + "/attachments"
         ArinApp.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                val dir = java.io.File(com.arin.terminal.Linux.rootfs(app), "root/files/attachments").apply { mkdirs() }
+                val dir = java.io.File(com.arin.terminal.Linux.rootfs(app), attachDir).apply { mkdirs() }
                 for (uri in uris) {
                     runCatching {
                         val cr = app.contentResolver
@@ -1406,22 +1605,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         cr.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }
                         if (target.exists()) {
                             val f = CcFile(target.name, "attachments/${target.name}", target.length())
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { ccPending += f }
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { tab.pending += f }
                         }
                     }.onFailure { notice = "Couldn't attach a file: ${it.message}" }
                 }
             } finally {
-                ccAttaching = false
+                tab.attaching = false
             }
         }
     }
 
     fun ccRemovePending(f: CcFile) {
-        ccPending.remove(f)
-        runCatching { java.io.File(com.arin.terminal.Linux.rootfs(getApplication()), "root/files/${f.path}").delete() }
+        val tab = ccTab
+        tab.pending.remove(f)
+        val base = if (tab.first) "root/files" else com.arin.claudecode.ClaudeCode.tabPaths(tab.engine).work.removePrefix("/")
+        runCatching { java.io.File(com.arin.terminal.Linux.rootfs(getApplication()), "$base/${f.path}").delete() }
     }
 
     /** The Claude Code chat's secret for Arin's tool server (so other apps can't call it). */
+    /** Each Claude Code tab's own memory (tab 1 keeps the original "claude-code" scope). */
+    private fun ccMemoryScope(tab: com.arin.claudecode.CcTab): String = if (tab.first) CC_MEMORY_SCOPE else tab.key
+
     private fun ccMcpToken(): String = settings.secret("cc_mcp_token").ifBlank {
         java.util.UUID.randomUUID().toString().replace("-", "").also { settings.setSecret("cc_mcp_token", it) }
     }
@@ -1459,27 +1663,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Arin's features for Claude Code: the same ones the chat tab's model has. */
-    private suspend fun ccTool(name: String, a: org.json.JSONObject): Pair<String, Boolean> {
+    private suspend fun ccTool(tab: com.arin.claudecode.CcTab, name: String, a: org.json.JSONObject): Pair<String, Boolean> {
         val app = getApplication<Application>()
         fun arg(k: String) = a.optString(k).trim()
         return when (name) {
             "web_search" -> {
-                ccStatus = "Searching “${arg("query").take(50)}”"
+                tab.status = "Searching “${arg("query").take(50)}”"
                 com.arin.llm.WebSearch.searchForModel(arg("query")).second.take(24_000) to false
             }
             "read_page" -> {
-                ccStatus = "Reading " + arg("url").removePrefix("https://").take(50)
+                tab.status = "Reading " + arg("url").removePrefix("https://").take(50)
                 runCatching { com.arin.builder.WebTools.fetch(arg("url")).take(24_000) to false }.getOrElse { "Couldn't open it: ${it.message}" to true }
             }
             "find_images", "find_videos" -> {
                 val video = name == "find_videos"
-                ccStatus = (if (video) "Finding videos of “" else "Finding pictures of “") + arg("query").take(50) + "”"
+                tab.status = (if (video) "Finding videos of “" else "Finding pictures of “") + arg("query").take(50) + "”"
                 val found = runCatching {
                     if (video) com.arin.media.MediaSearch.videos(arg("query")) else com.arin.media.MediaSearch.images(arg("query"))
                 }.getOrDefault(emptyList())
-                ccLiveMedia += found.filter { f -> ccLiveMedia.none { it.url == f.url } }
-                synchronized(harnessChatMedia) {
-                    harnessChatMedia += found.filter { f -> harnessChatMedia.none { it.url == f.url } }
+                if (tab === ccHarnessTab) {
+                    synchronized(harnessChatMedia) {
+                        harnessChatMedia += found.filter { f -> harnessChatMedia.none { it.url == f.url } }
+                    }
+                } else {
+                    tab.liveMedia += found.filter { f -> tab.liveMedia.none { it.url == f.url } }
                 }
                 if (found.isEmpty()) "Nothing found for \"${arg("query")}\"." to false
                 else "Found ${found.size} — they are shown to the person under your reply (don't list the links): " +
@@ -1487,10 +1694,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             "remember" -> {
                 // Tab isolation: saved for the Claude Code tab only, never shown in another tab.
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { remember(arg("fact"), CC_MEMORY_SCOPE) }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { remember(arg("fact"), ccMemoryScope(tab)) }
                 "Saved to Arin's memory." to false
             }
-            "recall" -> (memories.filter { it.visibleIn(CC_MEMORY_SCOPE) }.joinToString("\n") { "- " + it.text }.ifBlank { "Nothing saved yet." }) to false
+            "recall" -> (memories.filter { it.visibleIn(ccMemoryScope(tab)) }.joinToString("\n") { "- " + it.text }.ifBlank { "Nothing saved yet." }) to false
             "make_movie" -> {
                 val script = arg("script")
                 if (script.isBlank()) return "Give the script or idea." to true
@@ -1515,7 +1722,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // The chat tab's compiling tools, for Claude Code too (owner's request, 2026-12-10).
                 val kit = arg("kit").lowercase().ifBlank { "android" }
                 if (!com.arin.terminal.Linux.installed(app)) return "Arin's Linux isn't installed yet (Settings → Linux)." to true
-                val log: (String) -> Unit = { ccStatus = it.take(120) }
+                val log: (String) -> Unit = { tab.status = it.take(120) }
                 val problem = com.arin.terminal.Linux.ensureToolsFor(app, "arin-build", log)
                 if (problem != null) return problem to true
                 androidBuildReady = com.arin.terminal.Linux.androidBuildReady(app)
@@ -1535,9 +1742,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (f == null || !f.isFile || f.length() <= 0L) {
                     "File not found or empty: $p" to true
                 } else {
-                    synchronized(harnessDeliveredFiles) {
-                        if (p !in harnessDeliveredFiles) harnessDeliveredFiles += p
+                    if (tab === ccHarnessTab) synchronized(harnessDeliveredFiles) {
+                        if (p !in harnessDeliveredFiles) harnessDeliveredFiles += p // the chat tabs, as before
                     }
+                    // Delivered in THIS Claude Code tab (listed under its reply), never in another tab's reply.
+                    else synchronized(tab.delivered) { if (p !in tab.delivered) tab.delivered += p }
                     "Delivered ${f.name} (${FileDeliver.readableSize(f.length())}) as a downloadable file card in the user's chat bubble." to false
                 }
             }
@@ -1546,14 +1755,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** MCP config for this turn: Arin's tools, REA when on, and the person's enabled servers. */
-    private fun ccMcpConfig(): Pair<String, List<String>> {
-        com.arin.claudecode.ArinMcp.start(ccMcpToken()) { n, a -> ccTool(n, a) }
+    private fun ccMcpConfig(tab: com.arin.claudecode.CcTab): Pair<String, List<String>> {
+        // Each tab has its own secret, so Arin's tool server sends every tool call back to the tab that made it.
+        val secret = ccMcpToken() + if (tab.first) "" else "-" + tab.id
+        com.arin.claudecode.ArinMcp.start(secret) { n, a -> ccTool(tab, n, a) }
         val servers = org.json.JSONObject()
         servers.put("arin", org.json.JSONObject().put("type", "http").put("url", "http://127.0.0.1:${com.arin.claudecode.ArinMcp.PORT}/mcp")
-            .put("headers", org.json.JSONObject().put("Authorization", "Bearer ${ccMcpToken()}")))
+            .put("headers", org.json.JSONObject().put("Authorization", "Bearer $secret")))
         val names = mutableListOf("arin")
         val others = mcpServers.filter { it.enabled && it.url.isNotBlank() && it.name != com.arin.mcp.Mcp.REA.name }
-        val list = if (ccReaOn) others + com.arin.mcp.Mcp.REA else others
+        val list = if (tab.rea) others + com.arin.mcp.Mcp.REA else others
         for (srv in list) {
             val id = srv.name.lowercase().replace(Regex("[^a-z0-9_-]"), "_")
             val o = org.json.JSONObject().put("type", "http").put("url", srv.url)
@@ -1566,41 +1777,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Send a message. While Claude Code is working, a message steers it (like the chat tab). */
     fun askClaudeCode(prompt: String) {
+        val tab = ccTab
         val typed = prompt.trim()
         // With the helper on: Claude Code reads and answers first, then the helper helps it finish (after its reply).
         // With the AI helper on, it helps Claude Code with every message (and every error), not only in "Talk to" mode.
-        if (helperOn("claude-code") && typed.isNotEmpty() && !ccRunning) { ccConsult = typed; ccHelperFixes = 0; ccLastFailure = null }
-        val files = ccPending.toList()
-        if ((typed.isEmpty() && files.isEmpty()) || !ccSignedIn || ccAttaching) return
-        if (ccRunning) { steerClaudeCode(typed, files); return }
-        runCcTurn(typed, files, steering = false)
+        if (helperOn(tab.key) && typed.isNotEmpty() && !tab.running) { tab.consult = typed; tab.helperFixes = 0; tab.lastFailure = null }
+        val files = tab.pending.toList()
+        if ((typed.isEmpty() && files.isEmpty()) || !ccSignedInOf(tab) || tab.attaching) return
+        if (tab.running) { steerClaudeCode(tab, typed, files); return }
+        runCcTurn(tab, typed, files, steering = false)
     }
 
     /** Stop the current step, keep what was done, and carry on with the new instruction. */
-    private fun steerClaudeCode(typed: String, files: List<CcFile>) {
+    private fun steerClaudeCode(tab: com.arin.claudecode.CcTab, typed: String, files: List<CcFile>) {
         val app = getApplication<Application>()
         ArinApp.scope.launch {
-            ccSteerPending = true
-            ccStopRequested = true
-            com.arin.claudecode.ClaudeCode.stopTurn(app)
-            ccJob?.join()
-            ccSteerPending = false
-            runCcTurn(typed, files, steering = true)
+            tab.steerPending = true
+            tab.stopRequested = true
+            com.arin.claudecode.ClaudeCode.stopTurn(app, tab.engine)
+            tab.job?.join()
+            tab.steerPending = false
+            runCcTurn(tab, typed, files, steering = true)
         }
     }
 
     /** A Claude Code message about compiling or changing an app/APK: the build tools are made ready first. */
     private val ccBuildTask = Regex("""(?i)\b(apk|aab|build|compile|gradle|gradlew|android app|rebuild|decompile|recompile|sign|apktool|jadx|smali|kotlin|sdk|ndk|jdk)\b""")
 
-    /** True between a steer's stop and its new turn, so the stopped reply isn't marked as "Stopped." */
-    @Volatile private var ccSteerPending = false
-
-    /** The person stopped (or steered) this turn: an empty answer is then not an error. */
-    @Volatile private var ccStopRequested = false
-
-    private fun runCcTurn(typed: String, files: List<CcFile>, steering: Boolean) {
+    private fun runCcTurn(tab: com.arin.claudecode.CcTab, typed: String, files: List<CcFile>, steering: Boolean) {
         val app = getApplication<Application>()
-        val continueChat = steering || ccMessages.any { !it.fromUser && !it.failed }
+        val continueChat = steering || tab.messages.any { !it.fromUser && !it.failed }
         // Tell Claude Code where the attached files are (relative to its working folder, /root/files).
         val text = buildString {
             if (steering) append("[The person interrupted to steer you. Keep what you've done and follow this:]\n")
@@ -1610,44 +1816,43 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 files.forEach { append("- ").append(it.path).append('\n') }
             }
         }
-        ccPending.clear()
-        ccMessages += Message(fromUser = true, text = typed.ifEmpty { "(attached files)" } +
+        tab.pending.clear()
+        tab.messages += Message(fromUser = true, text = typed.ifEmpty { "(attached files)" } +
             if (files.isEmpty()) "" else "\n" + files.joinToString("\n") { "📎 " + it.name })
-        ccLiveText = ""; ccLiveThinking = ""; ccLiveCommands.clear(); ccLiveMedia.clear()
-        ccStatus = "Starting Claude Code…"
-        ccStopRequested = false
-        ccRunning = true
-        val backend = if (ccBackend == "pro") com.arin.claudecode.ClaudeCode.Backend("pro", "", "", ccModel)
-        else com.arin.claudecode.ClaudeCode.Backend(settings.ccCustomKind, settings.ccCustomBase, settings.ccCustomKey, ccModel)
+        tab.liveText = ""; tab.liveThinking = ""; tab.liveCommands.clear(); tab.liveMedia.clear(); tab.delivered.clear()
+        tab.status = "Starting Claude Code…"
+        tab.stopRequested = false
+        tab.running = true
+        val backend = ccBackendFor(tab) // this tab's own API
         val started = System.currentTimeMillis()
         ReplyService.start(app)
-        ccJob = ArinApp.scope.launch {
+        tab.job = ArinApp.scope.launch {
             var last = com.arin.claudecode.ClaudeCode.Turn("", "", emptyList(), null, false, false)
             fun show(t: com.arin.claudecode.ClaudeCode.Turn) {
                 last = t
-                ccLiveText = t.text; ccLiveThinking = t.thinking
-                if (ccLiveCommands.size != t.runs.size || ccLiveCommands.lastOrNull() != t.runs.lastOrNull()) {
-                    ccLiveCommands.clear(); ccLiveCommands += t.runs
+                tab.liveText = t.text; tab.liveThinking = t.thinking
+                if (tab.liveCommands.size != t.runs.size || tab.liveCommands.lastOrNull() != t.runs.lastOrNull()) {
+                    tab.liveCommands.clear(); tab.liveCommands += t.runs
                 }
-                t.status?.let { ccStatus = it }
+                t.status?.let { tab.status = it }
             }
             var failed: String? = null
             try {
-                if (ccReaOn && com.arin.mcp.Mcp.connected(setOf(com.arin.mcp.Mcp.REA.name)).isEmpty()) {
-                    ccStatus = "Starting REA…"
+                if (tab.rea && com.arin.mcp.Mcp.connected(setOf(com.arin.mcp.Mcp.REA.name)).isEmpty()) {
+                    tab.status = "Starting REA…"
                     val problems = runCatching { com.arin.mcp.Mcp.connectAll(app, listOf(com.arin.mcp.Mcp.REA), canStart = true) }.getOrDefault(emptyList())
                     if (problems.isNotEmpty()) notice = problems.joinToString("\n")
                 }
                 // The chat tab's APK compiling tools, ready before a build/APK task in Claude Code too (owner's request, 2026-12-10).
                 if (com.arin.terminal.Linux.installed(app) && (ccBuildTask.containsMatchIn(text) ||
                         files.any { Regex("""(?i)\.(apk|aab|apks|xapk|apkm|zip|kt|java|gradle|kts)$""").containsMatchIn(it.name) })) {
-                    ccStatus = "Getting the Android build tools ready…"
-                    com.arin.terminal.Linux.ensureToolsFor(app, "arin-build") { ccStatus = it.take(120) }?.let { notice = it }
+                    tab.status = "Getting the Android build tools ready…"
+                    com.arin.terminal.Linux.ensureToolsFor(app, "arin-build") { tab.status = it.take(120) }?.let { notice = it }
                     androidBuildReady = com.arin.terminal.Linux.androidBuildReady(app)
                 }
-                val (cfg, names) = ccMcpConfig()
+                val (cfg, names) = ccMcpConfig(tab)
                 val extras = com.arin.claudecode.ClaudeCode.Extras(cfg, names, githubToken(), thinkLess)
-                if (!com.arin.claudecode.ClaudeCode.startTurn(app, text, backend, continueChat, extras)) {
+                if (!com.arin.claudecode.ClaudeCode.startTurn(app, text, backend, continueChat, extras, tab = tab.engine, port = tab.port)) {
                     failed = "Couldn't start Claude Code. Check Settings → Claude Code."
                     return@launch
                 }
@@ -1655,13 +1860,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val deadline = System.currentTimeMillis() + 24 * 60 * 60_000L
                 // Reads only the new output each time, in the background and without the shell's 2 MB limit (long tasks used
                 // to get stuck on their last step: the end of the output was cut off).
-                val reader = com.arin.claudecode.ClaudeCode.TurnReader(app)
+                val reader = com.arin.claudecode.ClaudeCode.TurnReader(app, tab.engine)
                 while (System.currentTimeMillis() < deadline) {
                     kotlinx.coroutines.delay(900)
                     val t = reader.read()
                     show(t)
                     if (t.done) {
-                        if (ccStopRequested) return@launch
+                        if (tab.stopRequested) return@launch
                         if (t.text.isBlank()) failed = "(No answer — check the model and API key in Settings → Claude Code.)"
                         else if (t.error) failed = t.text
                         return@launch
@@ -1673,41 +1878,53 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 failed = "Error: ${e.message}"
             } finally {
-                val steered = ccSteerPending
+                val steered = tab.steerPending
                 val secs = ((System.currentTimeMillis() - started) / 1000).toInt()
-                val body = when {
+                val deliveredList = synchronized(tab.delivered) { tab.delivered.toList() }
+                val ccMedia = tab.liveMedia.toMutableList()
+                com.arin.media.MediaSearch.linked(last.text).forEach { l ->
+                    if (ccMedia.none { it.url == l.url }) ccMedia += l
+                }
+                deliveredList.filter { com.arin.media.MediaSearch.isVideoExtension(it) }.forEach { p ->
+                    if (ccMedia.none { it.url == p }) {
+                        ccMedia += com.arin.data.MediaItem(video = true, url = p, thumb = "", title = p.substringAfterLast('/'), source = "local")
+                    }
+                }
+                val rawBody = when {
                     failed != null && last.text.isBlank() -> failed!!
-                    last.text.isNotBlank() -> last.text
+                    last.text.isNotBlank() -> com.arin.media.MediaSearch.withoutImages(last.text)
                     steered -> "(Interrupted to follow your new message.)"
                     else -> "Stopped."
                 }
-                ccMessages += Message(
+                val body = rawBody + if (deliveredList.isEmpty()) "" else "\n\n📎 " + deliveredList.joinToString("\n📎 ")
+                tab.messages += Message(
                     fromUser = false,
                     text = body,
                     thinking = last.thinking,
                     thoughtSeconds = if (last.thinking.isNotBlank()) secs else 0,
                     commands = last.runs,
-                    media = ccLiveMedia.toList(),
+                    media = ccMedia.toList(),
+                    deliveredFiles = deliveredList,
                     failed = failed != null && last.text.isBlank(),
                 )
-                ccLiveText = ""; ccLiveThinking = ""; ccLiveCommands.clear(); ccLiveMedia.clear()
-                ccStatus = null
-                ccRunning = false
-                saveCcChat()
+                tab.liveText = ""; tab.liveThinking = ""; tab.liveCommands.clear(); tab.liveMedia.clear(); tab.delivered.clear()
+                tab.status = null
+                tab.running = false
+                saveCcChat(tab)
                 ReplyService.stop(app)
                 // Talking with the helper: Claude Code has read the message and answered; now the helper helps it finish.
-                val asked = ccConsult
-                ccConsult = null
-                if (asked != null && failed == null && helperOn("claude-code")) {
-                    val draft = ccMessages.lastOrNull { !it.fromUser }?.text.orEmpty()
+                val asked = tab.consult
+                tab.consult = null
+                if (asked != null && failed == null && helperOn(tab.key)) {
+                    val draft = tab.messages.lastOrNull { !it.fromUser }?.text.orEmpty()
                     ArinApp.scope.launch {
-                        val help = com.arin.selffix.ClaudeHelper.ask(source = "claude-code", context = app,
-                            ownerTexts = ccMessages.filter { it.fromUser }.map { it.text }, question =
+                        val help = com.arin.selffix.ClaudeHelper.ask(source = tab.key, context = app,
+                            ownerTexts = tab.messages.filter { it.fromUser }.map { it.text }, question =
                             "Claude Code (the boss) answered:\n\"\"\"\n${draft.take(8_000)}\n\"\"\"\n\n" +
-                                "Help it: point out mistakes, fill gaps, and say exactly what it should still do. Write to Claude Code.") { ccStatus = it }
+                                "Help it: point out mistakes, fill gaps, and say exactly what it should still do. Write to Claude Code.") { tab.status = it }
                         withContext(Dispatchers.Main) {
                             if (!help.contains("couldn't be reached") && !help.contains("isn't connected") && !help.contains("switched off")) {
-                                runCcTurn("[Help from the AI helper ($helperLabel), which the person asked you to use:]\n$help\n\n" +
+                                runCcTurn(tab, "[Help from the AI helper ($helperLabel), which the person asked you to use:]\n$help\n\n" +
                                     "Use this help where it is right and finish the task. Don't mention this note.", emptyList(), steering = false)
                             }
                         }
@@ -1716,20 +1933,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // ARIN-PROTECTED: with the AI helper on, every Claude Code error is solved with its help, one by one: Claude Code
                 // asks, the helper gives the solution, Claude Code applies it. The same error three times in a row → stop and
                 // show the internet's advice instead of looping.
-                if (failed != null && helperOn("claude-code") && asked != null) {
+                if (failed != null && helperOn(tab.key) && asked != null) {
                     val err = failed!!
-                    val same = ccLastFailure != null && ccLastFailure!!.take(200) == err.take(200)
-                    ccHelperFixes = if (same) ccHelperFixes + 1 else 0
-                    ccLastFailure = err
-                    if (ccHelperFixes < 3) ArinApp.scope.launch {
-                        val sol = com.arin.selffix.ClaudeHelper.ask(source = "claude-code", context = app,
-                            ownerTexts = ccMessages.filter { it.fromUser }.map { it.text }, question =
+                    val same = tab.lastFailure != null && tab.lastFailure!!.take(200) == err.take(200)
+                    tab.helperFixes = if (same) tab.helperFixes + 1 else 0
+                    tab.lastFailure = err
+                    if (tab.helperFixes < 3) ArinApp.scope.launch {
+                        val sol = com.arin.selffix.ClaudeHelper.ask(source = tab.key, context = app,
+                            ownerTexts = tab.messages.filter { it.fromUser }.map { it.text }, question =
                             "Claude Code (the boss) hit this error:\n${err.take(4_000)}\n\n" +
-                                "Claude Code asks you for the solution: the real cause and exactly what to do. Write to Claude Code.") { ccStatus = it }
+                                "Claude Code asks you for the solution: the real cause and exactly what to do. Write to Claude Code.") { tab.status = it }
                         withContext(Dispatchers.Main) {
                             if (!sol.contains("couldn't be reached") && !sol.contains("isn't connected") && !sol.contains("switched off") && sol.isNotBlank()) {
-                                ccConsult = asked
-                                runCcTurn("[Solution from the AI helper ($helperLabel) for the error you hit — apply it and carry on:]\n$sol\n\n" +
+                                tab.consult = asked
+                                runCcTurn(tab, "[Solution from the AI helper ($helperLabel) for the error you hit — apply it and carry on:]\n$sol\n\n" +
                                     "Error was: ${err.take(1_000)}\nDon't mention this note.", emptyList(), steering = false)
                             }
                         }
@@ -1738,18 +1955,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // ARIN-PROTECTED: research-first-error-help — search the internet first, then say how to fix it.
                 if (failed != null) {
                     val err = failed!!
-                    val brain = if (ccBackend == "pro") null else com.arin.selffix.ErrorDoctor.Brain(
-                        Provider.Custom, settings.ccCustomKey, ccModel,
-                        com.arin.llm.CustomApi.Endpoint(settings.ccCustomBase,
-                            if (settings.ccCustomKind == "openai") com.arin.llm.ApiFormat.OpenAI else com.arin.llm.ApiFormat.Anthropic),
+                    val brain = if (backend.kind == "pro") null else com.arin.selffix.ErrorDoctor.Brain(
+                        Provider.Custom, backend.key, backend.model,
+                        com.arin.llm.CustomApi.Endpoint(backend.base,
+                            if (backend.kind == "openai") com.arin.llm.ApiFormat.OpenAI else com.arin.llm.ApiFormat.Anthropic),
                     )
                     ArinApp.scope.launch {
                         val advice = withContext(Dispatchers.IO) {
                             runCatching { com.arin.selffix.ErrorDoctor.diagnose(app, "the Claude Code tab", err, brain) }.getOrNull()
                         }
                         if (!advice.isNullOrBlank()) withContext(Dispatchers.Main) {
-                            ccMessages += Message(fromUser = false, text = "🔎 **I searched the internet for this error.**\n\n$advice")
-                            saveCcChat()
+                            tab.messages += Message(fromUser = false, text = "🔎 **I searched the internet for this error.**\n\n$advice")
+                            saveCcChat(tab)
                         }
                     }
                 }
@@ -1759,24 +1976,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Ask again: resend the last message. */
     fun retryClaudeCode() {
-        if (ccRunning) return
-        val lastUser = ccMessages.lastOrNull { it.fromUser } ?: return
-        val idx = ccMessages.indexOf(lastUser)
-        while (ccMessages.size > idx) ccMessages.removeAt(ccMessages.lastIndex)
-        runCcTurn(lastUser.text, emptyList(), steering = false)
+        val tab = ccTab
+        if (tab.running) return
+        val lastUser = tab.messages.lastOrNull { it.fromUser } ?: return
+        val idx = tab.messages.indexOf(lastUser)
+        while (tab.messages.size > idx) tab.messages.removeAt(tab.messages.lastIndex)
+        runCcTurn(tab, lastUser.text, emptyList(), steering = false)
     }
 
     /** Carry on from where Claude Code stopped: same conversation, finished steps aren't redone. */
     fun resumeClaudeCode() {
-        if (ccRunning) return
-        runCcTurn("Resume the task from exactly where you stopped. Don't redo the steps already finished (check the current " +
+        val tab = ccTab
+        if (tab.running) return
+        runCcTurn(tab, "Resume the task from exactly where you stopped. Don't redo the steps already finished (check the current " +
             "state quickly if you need to), then continue to the end.", emptyList(), steering = false)
     }
 
     fun stopClaudeCode() {
         val app = getApplication<Application>()
-        ccStopRequested = true
-        ArinApp.scope.launch { com.arin.claudecode.ClaudeCode.stopTurn(app) }
+        val tab = ccTab
+        tab.stopRequested = true
+        ArinApp.scope.launch { com.arin.claudecode.ClaudeCode.stopTurn(app, tab.engine) }
     }
 
     // ---- Movie Maker (film studio): your model directs; free tools render; ffmpeg cuts ----
@@ -1797,6 +2017,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var movieTitle by mutableStateOf("")
     var movieSummary by mutableStateOf<com.arin.movie.MovieMaker.Summary?>(null)
     val movieLog = mutableStateListOf<String>()
+    /** Kaggle lines already put in the log this film (2026-12-13): 60 lines are read but the log keeps 30. */
+    private val movieLogSeen = java.util.Collections.synchronizedSet(HashSet<String>())
     val movieChat = mutableStateListOf<MovieChatLine>()
     var movieSteering by mutableStateOf(false)
     private val movieNotes = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -1869,12 +2091,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun perchancePictures(app: Application): Boolean {
         if (moviePictures != "perchance") return false
-        if (!com.arin.movie.Perchance.supported()) { movieLogLine("Perchance: this phone's WebView can't run it — using the free picture source."); return false }
+        if (!com.arin.movie.Perchance.supported()) { movieLogLine("Perchance: this phone's WebView can't run it — using the other picture models switched on."); return false }
         val bible = withContext(Dispatchers.IO) { com.arin.movie.MovieMaker.loadProject(app) } ?: return false
         // The distorted-picture check uses the saved Hugging Face tokens (a vision model on Hugging Face's router).
-        val pictureTokens = movieTokens()
+        val pictureTokens = if (movieUses("hf_check")) movieTokens() else emptyList()
         com.arin.movie.PictureCheck.reset()
-        movieLogLine(if (pictureTokens.isEmpty()) "Pictures: no Hugging Face token saved — distorted pictures can't be checked."
+        movieLogLine(if (!movieUses("hf_check")) "Pictures: the picture check (Hugging Face vision model) is switched off."
+            else if (pictureTokens.isEmpty()) "Pictures: no Hugging Face token saved — distorted pictures can't be checked."
             else "Pictures: each Perchance picture is checked for distorted bodies · by Hugging Face (vision model)")
         // Every picture comes from Perchance (owner's rule, 2026-12-06): shots it missed are tried again, up to 3 rounds.
         try {
@@ -1939,7 +2162,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // Shots Perchance couldn't draw after 3 rounds: the free picture source draws them, so the film has no gaps.
         val missing = bible.shots.indices.count { i -> com.arin.movie.MovieMaker.stillFile(app, i).let { !(it.isFile && it.length() >= 15_000) } }
         if (missing > 0) {
-            movieLogLine("Perchance couldn't draw $missing shot(s) — those are drawn by Pollinations instead, so the film has no gaps.")
+            movieLogLine("Perchance couldn't draw $missing shot(s) — those are drawn by the other picture models switched on" +
+                (if (listOf("pollinations", "kaggle_pic", "wan_pic").none { movieUses(it) }) " (none is — tap Resume to try Perchance again)." else "."))
             return false
         }
         return true
@@ -2010,12 +2234,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** "Connected" checks (owner's request): per Hugging Face token / Kaggle account, a short plain status. */
     val connection = androidx.compose.runtime.mutableStateMapOf<String, String>()
 
-    fun checkConnections() {
+    fun checkConnections(clearRests: Boolean = false) {
         val tokens = movieTokens()
         val accounts = movieKaggleAccounts.toList()
         tokens.forEach { connection["hf:$it"] = "checking…" }
         accounts.forEach { connection["kaggle:${it.first}"] = "checking…" }
-        ArinApp.scope.launch(Dispatchers.IO) { runChecks(tokens, accounts) }
+        ArinApp.scope.launch(Dispatchers.IO) {
+            val good = runChecks(tokens, accounts).second
+            // The Check connections button (owner's request, 2026-12-13): a Kaggle account that checks out fine works again now.
+            if (clearRests) com.arin.movie.MovieMaker.clearKaggleRests(getApplication(), good.map { it.first })
+        }
     }
 
     /**
@@ -2098,14 +2326,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         movieLogLine("✓ Linux tools for filming: ready")
-        val tokens = if (movieUseHf) movieTokens() else emptyList()
-        val accounts = if (movieKaggle) movieKaggleAccounts.toList() else emptyList()
+        val tokens = if (movieServiceHf || movieUses("hf_motion") || movieUses("hf_talk") || movieModelOn["kaggle_ltx23_hdr"] == true) movieTokens() else emptyList()
+        val accounts = if (movieKaggle && movieServiceKaggle) movieKaggleAccounts.toList() else emptyList()
         val (okTokens, okAccounts) = withContext(Dispatchers.IO) { runChecks(tokens, accounts) }
         checkedTokens = okTokens
         checkedKaggle = okAccounts
         if (movieUseHf) movieLogLine(if (tokens.isEmpty()) "Hugging Face: no token saved — skipped"
             else "${if (okTokens.isNotEmpty()) "✓" else "✗"} Hugging Face: ${okTokens.size} of ${tokens.size} token(s) working")
-        if (movieKaggle) movieLogLine(if (accounts.isEmpty()) "Kaggle: no account saved — skipped"
+        if (movieKaggle && movieModalOn()) movieLogLine("✓ Modal: token saved — films its share on an L40S GPU")
+        if (movieKaggle && movieServiceKaggle) movieLogLine(if (accounts.isEmpty()) "Kaggle: no account saved — skipped"
             else "${if (okAccounts.isNotEmpty()) "✓" else "✗"} Kaggle: ${okAccounts.size} of ${accounts.size} account(s) working")
         perchanceWorks = true
         if (moviePictures == "perchance") {
@@ -2114,7 +2343,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (!perchanceWorks) com.arin.movie.Perchance.close()
             movieLogLine(if (perchanceWorks) "✓ Perchance: the page is ready"
                 else "✗ Perchance: the page didn't get ready (${com.arin.movie.Perchance.lastReason.ifBlank { "this phone's WebView can't run it" }}) — " +
-                    "pictures come from Pollinations instead")
+                    "pictures come from the other picture models switched on")
         }
         return true
     }
@@ -2136,6 +2365,359 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         movieKaggle = kaggle
         moviePrefs().edit().putBoolean("kaggle", kaggle).apply()
     }
+    /**
+     * Every model Movie Maker can use, with a name tag (what it makes, where it runs), and its own switch (owner's request,
+     * 2026-12-13): any one, all, or any mix. Only the models switched on are used — one switched off is never used, not
+     * even as a backup.
+     */
+    data class MovieModel(val id: String, val name: String, val job: String, val where: String, val note: String = "")
+
+    val movieModelSteps: List<Pair<String, List<MovieModel>>> = listOf(
+        "Pictures" to listOf(
+            MovieModel("perchance", "Perchance", "Picture", "Online", "draws each shot on perchance.org"),
+            MovieModel("pollinations", "Pollinations (Flux)", "Picture", "Online", "free picture source"),
+            MovieModel("kaggle_pic", "Wan 2.2 (from the description)", "Picture", "Kaggle", "Kaggle films the shot from its text (needs Wan 2.2 on Kaggle); its first frame is the picture"),
+            MovieModel("wan_pic", "Wan 2.2 Turbo", "Picture", "Phone", "draws the picture on this phone, offline (slow)"),
+            MovieModel("hf_check", "Picture check (vision model)", "Check", "Hugging Face", "rejects Perchance pictures with distorted bodies"),
+        ),
+        "Voices" to listOf(
+            MovieModel("pollinations_voice", "Pollinations voice", "Voice", "Online"),
+            MovieModel("kaggle_kokoro", "Kokoro-82M", "Voice", "Kaggle", "fast open-weights voice · runs on Modal/Kaggle"),
+            MovieModel("kaggle_chatterbox", "Chatterbox", "Voice", "Kaggle", "expressive open-weights voice · runs on Modal/Kaggle"),
+            MovieModel("piper", "Piper", "Voice", "Phone", "offline voices"),
+        ),
+        "Moving shots" to listOf(
+            MovieModel("kaggle_wan21", "Wan 2.1 (T2V-1.3B)", "Video", "Kaggle", "cloud-only text-to-video · downloads automatically to Modal/Kaggle GPU"),
+            MovieModel("kaggle_wan21_ntm", "Wan 2.1 LoRA: Female anatomy (NTM)", "LoRA → Wan 2.1", "Kaggle", "Helps Wan 2.1 (T2V-1.3B) only · auto-downloads and adds NTM trigger"),
+            MovieModel("kaggle_wan21_sexhelper", "Wan 2.1 LoRA: Sex helper", "LoRA → Wan 2.1", "Kaggle", "Helps Wan 2.1 (T2V-1.3B) only · auto-downloads from Hugging Face"),
+            MovieModel("kaggle_ltx23", "LTX-2.3 (Video+Audio)", "Video", "Kaggle", "native video + audio · Modal A100-80GB / Kaggle"),
+            MovieModel("kaggle_ltx23_lora", "LTX Rora (LTX-2.3 LoRA)", "LoRA → LTX-2.3", "Kaggle", "Helps LTX-2.3 (Video+Audio) only · Lightricks distilled LoRA v1.1 or any custom HF LoRA link"),
+            MovieModel("kaggle_ltx23_hdr", "LTX-2.3 LoRA: IC-LoRA HDR", "LoRA → LTX-2.3", "Kaggle", "Helps LTX-2.3 (Video+Audio) only · Lightricks 16-bit HDR IC-LoRA · stacks with LTX Rora"),
+            MovieModel("kaggle_ltx23_sfb", "LTX-2.3 LoRA: Sex From Behind", "LoRA → LTX-2.3", "Kaggle", "Helps LTX-2.3 (Video+Audio) only · lynaNSFW/LTX_23SexFromBehind · adds sfbehind trigger · stacks with LTX Rora"),
+            MovieModel("kaggle_ltx23_helper", "LTX-2.3 LoRA: Multi-Concept Helper", "LoRA → LTX-2.3", "Kaggle", "Helps LTX-2.3 (Video+Audio) only · chfm/nsfw-helper-multi-concept-experimental-ltx-2.3 · auto-balanced when stacked"),
+            MovieModel("kaggle_ltx23_motion", "LTX-2.3 LoRA: Better Motion", "LoRA → LTX-2.3", "Kaggle", "Helps LTX-2.3 (Video+Audio) only · Muapi/ltx-2.3-ltx2-better-nsfw-motion · auto-balanced when stacked"),
+            MovieModel("kaggle_kandinsky6", "Kandinsky 6.0 (Video+Audio)", "Video", "Kaggle", "5s T2AV+TI2AV with 44kHz audio · 10 steps · Modal L40S"),
+            MovieModel("kaggle_wan_a14b", "Wan 2.2 (A14B MoE)", "Video", "Kaggle", "27B MoE T2V+I2V · Modal L40S only · slow & ~126GB/model"),
+            MovieModel("kaggle_wan_a14b_nsfw", "Wan 2.2 A14B LoRA: General NSFW (High+Low)", "LoRA → Wan 2.2 A14B", "Kaggle", "Helps Wan 2.2 (A14B MoE) only · WAN General NSFW 2.2 · adds nsfwsks trigger"),
+            MovieModel("kaggle_wan_a14b_anatomy", "Wan 2.2 A14B LoRA: Female anatomy (High+Low)", "LoRA → Wan 2.2 A14B", "Kaggle", "Helps Wan 2.2 (A14B MoE) only · Femaled-Vaginus body enhancer"),
+            MovieModel("kaggle_wan_a14b_pussy", "Wan 2.2 A14B LoRA: Genitals anatomy (High+Low)", "LoRA → Wan 2.2 A14B", "Kaggle", "Helps Wan 2.2 (A14B MoE) only · HearmemanAI · adds vagina trigger"),
+            MovieModel("kaggle_wan_a14b_sexhelper", "Wan 2.2 A14B LoRA: POV missionary sex (High+Low)", "LoRA → Wan 2.2 A14B", "Kaggle", "Helps Wan 2.2 (A14B MoE) only · off by default; turn on only for POV missionary shots"),
+            MovieModel("kaggle_wan", "Wan 2.2 (TI2V-5B)", "Video", "Kaggle"),
+            MovieModel("kaggle_fastwan", "FastWan 2.2 (TI2V-5B)", "Video", "Kaggle", "3 steps · much faster"),
+            MovieModel("kaggle_anyid", "AnyID (Wan 2.2)", "Video", "Kaggle", "experimental · same face in every shot · non-commercial"),
+            MovieModel("kaggle_svd", "Stable Video Diffusion", "Video", "Kaggle", "for pictures Wan couldn't move"),
+            MovieModel("hf_motion", "Wan 2.2 Space", "Video", "Hugging Face", "the Video Space set below"),
+            MovieModel("wan_motion", "Wan 2.2 Turbo", "Video", "Phone", "offline (slow) · image-to-video from the shot's picture"),
+        ),
+        "Talking (lip-sync)" to listOf(
+            MovieModel("kaggle_latentsync", "LatentSync 1.5", "Lip-sync", "Kaggle", "best-looking lips · on shots Kaggle makes move"),
+            MovieModel("kaggle_musetalk", "MuseTalk 1.5", "Lip-sync", "Kaggle", "fast · on shots Kaggle makes move"),
+            MovieModel("kaggle_talk", "Wav2Lip + GFPGAN", "Lip-sync", "Kaggle", "on shots Kaggle makes move"),
+            MovieModel("hf_talk", "Talking Space", "Lip-sync", "Hugging Face", "the Talking Space set below"),
+            MovieModel("wav2lip", "Wav2Lip + GFPGAN", "Lip-sync", "Phone", "offline"),
+        ),
+    )
+
+    /** On/off per model. The first time, the switches match how Movie Maker was set before. */
+    val movieModelOn = androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
+        val p = moviePrefs()
+        val kaggle = p.getBoolean("kaggle", false)
+        val hf = p.getBoolean("use_hf", true)
+        val talk = p.getBoolean("talk", true)
+        val engine = p.getString("video_engine", "online") ?: "online"
+        val before = mapOf(
+            "perchance" to ((p.getString("pictures", "perchance") ?: "perchance") == "perchance"), "pollinations" to true,
+            "kaggle_pic" to kaggle, "wan_pic" to false, "hf_check" to true,
+            "pollinations_voice" to true, "kaggle_kokoro" to true, "kaggle_chatterbox" to false, "piper" to true,
+            "kaggle_wan21" to true, "kaggle_wan21_ntm" to true, "kaggle_wan21_sexhelper" to true,
+            "kaggle_ltx23" to false, "kaggle_ltx23_lora" to false, "kaggle_ltx23_hdr" to false, "kaggle_ltx23_sfb" to false, "kaggle_ltx23_helper" to false, "kaggle_ltx23_motion" to false, "kaggle_kandinsky6" to false, "kaggle_wan_a14b" to false, "kaggle_wan_a14b_nsfw" to false, "kaggle_wan_a14b_anatomy" to false, "kaggle_wan_a14b_pussy" to false, "kaggle_wan_a14b_sexhelper" to false, "kaggle_wan" to (kaggle && engine != "offline"), "kaggle_fastwan" to false, "kaggle_anyid" to false, "kaggle_svd" to (kaggle && engine != "offline"),
+            "hf_motion" to (hf && engine != "offline"), "wan_motion" to (engine == "offline" || engine == "both"), "wan21_motion" to false,
+            "kaggle_latentsync" to false, "kaggle_musetalk" to false, "kaggle_talk" to (kaggle && talk),
+            "hf_talk" to (hf && talk), "wav2lip" to talk,
+        )
+        before.forEach { (id, on) -> put(id, p.getBoolean("model_$id", on)) }
+    }
+
+    /**
+     * Kaggle and Hugging Face on or off as a whole (owner's request, 2026-12-13): a service switched off is never used —
+     * none of its models, even those switched on one by one.
+     */
+    var movieServiceKaggle by mutableStateOf(moviePrefs().getBoolean("svc_kaggle", true))
+        private set
+    var movieServiceHf by mutableStateOf(moviePrefs().getBoolean("svc_hf", true))
+        private set
+    /** Modal (owner's request, 2026-12-14): the Kaggle models on Modal's L40S GPU with the free monthly credit. */
+    var movieServiceModal by mutableStateOf(moviePrefs().getBoolean("svc_modal", false))
+        private set
+    var movieModalTokenId by mutableStateOf(moviePrefs().getString("modal_token_id", "").orEmpty())
+        private set
+    var movieModalTokenSecret by mutableStateOf(moviePrefs().getString("modal_token_secret", "").orEmpty())
+        private set
+    var movieServiceCustom by mutableStateOf(moviePrefs().getBoolean("svc_custom", false))
+        private set
+    var movieCustomServiceName by mutableStateOf(moviePrefs().getString("custom_svc_name", "").orEmpty())
+        private set
+    var movieCustomServiceUrl by mutableStateOf(moviePrefs().getString("custom_svc_url", "").orEmpty())
+        private set
+    var movieCustomServiceKey by mutableStateOf(moviePrefs().getString("custom_svc_key", "").orEmpty())
+        private set
+    var movieWan21SexLoraUrl by mutableStateOf(moviePrefs().getString("wan21_sex_lora_url", "").orEmpty().ifBlank { "https://huggingface.co/NSFW-API/Sex_Helper_For_NSFW_Wan_1.3B/resolve/main/sex_helper_nsfw_wan_1.3b.safetensors" })
+        private set
+
+    fun saveWan21SexLoraUrl(url: String) {
+        movieWan21SexLoraUrl = url
+        moviePrefs().edit().putString("wan21_sex_lora_url", url.trim()).apply()
+    }
+
+    var movieLtxLora by mutableStateOf(moviePrefs().getString("ltx_lora", com.arin.movie.MovieMaker.LTX_LORA_DEFAULT)
+        ?: com.arin.movie.MovieMaker.LTX_LORA_DEFAULT)
+        private set
+    var movieLtxLoraWeight by mutableStateOf(moviePrefs().getString("ltx_lora_weight", com.arin.movie.MovieMaker.LTX_LORA_WEIGHT_DEFAULT.toString())
+        ?: com.arin.movie.MovieMaker.LTX_LORA_WEIGHT_DEFAULT.toString())
+        private set
+
+    fun updateMovieLtxLora(v: String) {
+        movieLtxLora = v
+        moviePrefs().edit().putString("ltx_lora", v).apply()
+    }
+
+    fun updateMovieLtxLoraWeight(v: String) {
+        movieLtxLoraWeight = v.filter { it.isDigit() || it == '.' || it == ',' }.take(4)
+        moviePrefs().edit().putString("ltx_lora_weight", movieLtxLoraWeight).apply()
+    }
+
+    fun resetMovieLtxLora() {
+        updateMovieLtxLora(com.arin.movie.MovieMaker.LTX_LORA_DEFAULT)
+        updateMovieLtxLoraWeight(com.arin.movie.MovieMaker.LTX_LORA_WEIGHT_DEFAULT.toString())
+    }
+
+    fun saveModalToken(id: String, secret: String) {
+        movieModalTokenId = id; movieModalTokenSecret = secret
+        moviePrefs().edit().putString("modal_token_id", id).putString("modal_token_secret", secret).apply()
+        syncMovieModels()
+    }
+
+    fun removeModalToken() = saveModalToken("", "")
+
+    /** Modal films only when its switch is on and a token is saved. */
+    fun movieModalOn() = movieServiceModal && movieModalTokenId.isNotBlank() && movieModalTokenSecret.isNotBlank()
+
+    fun saveCustomService(name: String, url: String, key: String) {
+        movieCustomServiceName = name; movieCustomServiceUrl = url; movieCustomServiceKey = key
+        moviePrefs().edit().putString("custom_svc_name", name).putString("custom_svc_url", url).putString("custom_svc_key", key).apply()
+        syncMovieModels()
+    }
+
+    fun removeCustomService() = saveCustomService("", "", "")
+
+    /** Custom service films when its switch is on and an endpoint URL is saved. */
+    fun movieCustomOn() = movieServiceCustom && movieCustomServiceUrl.isNotBlank()
+
+    fun setMovieService(service: String, on: Boolean) {
+        when (service) {
+            "Kaggle" -> { movieServiceKaggle = on; moviePrefs().edit().putBoolean("svc_kaggle", on).apply() }
+            "Hugging Face" -> { movieServiceHf = on; moviePrefs().edit().putBoolean("svc_hf", on).apply() }
+            "Modal" -> { movieServiceModal = on; moviePrefs().edit().putBoolean("svc_modal", on).apply() }
+            "Custom service" -> { movieServiceCustom = on; moviePrefs().edit().putBoolean("svc_custom", on).apply() }
+            else -> return
+        }
+        syncMovieModels()
+    }
+
+    /** Cloud models run on whichever cloud service is switched on (Kaggle, Modal, Hugging Face, or Custom service). */
+    fun movieServiceOn(where: String) = when (where) {
+        "Kaggle" -> movieServiceKaggle || movieServiceModal || movieServiceHf || movieServiceCustom
+        "Hugging Face" -> movieServiceHf
+        else -> true
+    }
+
+    /** Used only when its own switch AND its service are on. */
+    fun movieUses(id: String): Boolean {
+        if (movieModelOn[id] != true) return false
+        val where = movieModelSteps.flatMap { it.second }.firstOrNull { it.id == id }?.where ?: return true
+        return movieServiceOn(where)
+    }
+
+    fun setMovieModel(id: String, on: Boolean) {
+        movieModelOn[id] = on
+        moviePrefs().edit().putBoolean("model_$id", on).apply()
+        syncMovieModels()
+    }
+
+    /** A whole step on or off (All on / All off). */
+    fun setMovieStep(step: String, on: Boolean) {
+        movieModelSteps.firstOrNull { it.first == step }?.second?.forEach { m ->
+            movieModelOn[m.id] = on
+            moviePrefs().edit().putBoolean("model_${m.id}", on).apply()
+        }
+        syncMovieModels()
+    }
+
+    /** The older settings follow the switches, so every part of Movie Maker reads the same choice. */
+    private fun syncMovieModels() {
+        updateMoviePictures(if (movieUses("perchance")) "perchance" else "pollinations")
+        movieKaggle = listOf("kaggle_pic", "kaggle_kokoro", "kaggle_chatterbox", "kaggle_ltx23", "kaggle_ltx23_lora", "kaggle_ltx23_hdr", "kaggle_ltx23_sfb", "kaggle_ltx23_helper", "kaggle_ltx23_motion", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan_a14b_nsfw", "kaggle_wan_a14b_anatomy", "kaggle_wan_a14b_pussy", "kaggle_wan_a14b_sexhelper", "kaggle_wan21", "kaggle_wan21_ntm", "kaggle_wan21_sexhelper", "kaggle_wan", "kaggle_fastwan", "kaggle_anyid", "kaggle_svd", "kaggle_latentsync", "kaggle_musetalk", "kaggle_talk").any { movieUses(it) }
+        movieUseHf = movieUses("hf_motion") || movieUses("hf_talk")
+        movieTalk = listOf("kaggle_latentsync", "kaggle_musetalk", "kaggle_talk", "hf_talk", "wav2lip").any { movieUses(it) }
+        moviePrefs().edit().putBoolean("kaggle", movieKaggle).putBoolean("use_hf", movieUseHf).putBoolean("talk", movieTalk).apply()
+    }
+
+    // ---- Downloading the offline video model (Wan 2.2 Turbo) by itself, with progress (owner's request, 2026-12-13) ----
+    var offlineVideoReady by mutableStateOf<Boolean?>(null)
+        private set
+    var offlineDlRunning by mutableStateOf(false)
+        private set
+    var offlineDlText by mutableStateOf("")
+        private set
+    var offlineDlFraction by mutableStateOf<Float?>(null)
+        private set
+    private var offlineDlJob: kotlinx.coroutines.Job? = null
+
+    fun checkOfflineVideo() {
+        val app = getApplication<Application>()
+        ArinApp.scope.launch {
+            if (!com.arin.terminal.Linux.installed(app)) { offlineVideoReady = false; return@launch }
+            offlineVideoReady = runCatching { com.arin.movie.MovieMaker.offlineVideoReady(app) }.getOrDefault(false)
+            val st = runCatching { com.arin.movie.MovieMaker.offlineVideoDownloadStatus(app) }.getOrNull()
+            if (st != null && st.running && offlineDlJob?.isActive != true) followOfflineDownload(app)
+        }
+    }
+
+    // ---- Free RAM before the engine build, with the owner's keep list (owner's request, 2026-12-13) ----
+    /** The build works best with about this much free RAM (all 8 cores compiling at once). */
+    val buildRamGb = 6.0
+    var ramPromptOpen by mutableStateOf(false)
+        private set
+    var ramFreeGb by mutableStateOf(0.0)
+        private set
+    var ramNote by mutableStateOf("")
+        private set
+    /** Apps the owner keeps open when Arin frees RAM (package names), remembered. */
+    val ramKeep = androidx.compose.runtime.mutableStateListOf<String>().apply {
+        addAll(moviePrefs().getStringSet("ram_keep", emptySet()).orEmpty())
+    }
+    /** Installed apps that can be opened (name, package), Arin itself left out. */
+    var ramApps by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+
+    private fun readFreeRam(): Double {
+        val am = getApplication<Application>().getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        return mi.availMem / 1_073_741_824.0
+    }
+
+    fun toggleRamKeep(pkg: String) {
+        if (pkg in ramKeep) ramKeep.remove(pkg) else ramKeep.add(pkg)
+        moviePrefs().edit().putStringSet("ram_keep", ramKeep.toSet()).apply()
+    }
+
+    /** Download button: when RAM is low, the owner is asked first which apps to keep; then the download starts. */
+    fun downloadOfflineVideo() {
+        if (offlineDlRunning) return
+        ramFreeGb = readFreeRam()
+        if (ramFreeGb >= buildRamGb) { startOfflineDownloadNow(); return }
+        ramNote = ""
+        val app = getApplication<Application>()
+        ArinApp.scope.launch(Dispatchers.IO) {
+            val pm = app.packageManager
+            val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            ramApps = runCatching { pm.queryIntentActivities(launcher, 0) }.getOrDefault(emptyList())
+                .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+                .filter { it.second != app.packageName }.distinctBy { it.second }.sortedBy { it.first.lowercase() }
+        }
+        ramPromptOpen = true
+    }
+
+    /** Closes the background apps not on the keep list, shows the new free RAM, and starts when there's enough. */
+    fun closeAppsAndStart() {
+        val app = getApplication<Application>()
+        ArinApp.scope.launch(Dispatchers.IO) {
+            val am = app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val before = readFreeRam()
+            ramApps.map { it.second }.filter { it !in ramKeep }.forEach { pkg -> runCatching { am.killBackgroundProcesses(pkg) } }
+            kotlinx.coroutines.delay(1500)
+            ramFreeGb = readFreeRam()
+            if (ramFreeGb >= buildRamGb) { ramPromptOpen = false; startOfflineDownloadNow(); return@launch }
+            ramNote = "Closed background apps: free RAM %.1f → %.1f GB. Still below %.0f GB — swipe away apps in Recents " .format(before, ramFreeGb, buildRamGb) +
+                "(some apps restart themselves), then close apps again, or continue anyway (Arin continues the build by itself if it stops)."
+        }
+    }
+
+    fun continueAnyway() { ramPromptOpen = false; startOfflineDownloadNow() }
+    fun dismissRamPrompt() { ramPromptOpen = false }
+
+    @Volatile private var offlineUserStopped = false
+    private var offlineAutoContinues = 0
+
+    private fun startOfflineDownloadNow() {
+        if (offlineDlRunning) return
+        offlineUserStopped = false
+        offlineAutoContinues = 0
+        val app = getApplication<Application>()
+        offlineDlRunning = true
+        offlineDlText = "Starting…"
+        offlineDlFraction = null
+        ArinApp.scope.launch {
+            if (!com.arin.movie.MovieMaker.toolsReady(app)) {
+                offlineDlText = "Getting Arin's Linux tools ready…"
+                if (!com.arin.movie.MovieMaker.installTools(app) { offlineDlText = it }) {
+                    offlineDlText = "Arin's Linux tools couldn't be set up. Check your connection and try again."
+                    offlineDlRunning = false
+                    return@launch
+                }
+            }
+            if (!com.arin.movie.MovieMaker.startOfflineVideoDownload(app)) {
+                offlineDlText = "The download couldn't start."
+                offlineDlRunning = false
+                return@launch
+            }
+            followOfflineDownload(app)
+        }
+    }
+
+    /** Follows the download (it keeps going when Movie Maker is closed), with a notification while no film is being made. */
+    private fun followOfflineDownload(app: Application) {
+        offlineDlJob?.cancel()
+        offlineDlRunning = true
+        val notify = !movieBusy
+        if (notify) com.arin.movie.MovieService.start(app, "Downloading the offline video model…")
+        offlineDlJob = ArinApp.scope.launch {
+            try {
+                kotlinx.coroutines.delay(1500)
+                while (true) {
+                    val st = com.arin.movie.MovieMaker.offlineVideoDownloadStatus(app)
+                    if (st.running && st.text.isEmpty()) { kotlinx.coroutines.delay(2000); continue }   // the check didn't answer: ask again
+                    offlineDlText = st.text
+                    offlineDlFraction = st.fraction
+                    if (notify && !movieBusy) com.arin.movie.MovieService.update(app, st.text, st.fraction)
+                    if (!st.running) {
+                        offlineVideoReady = st.ready
+                        // Stopped by Android (no error of its own, e.g. out of RAM), not by the owner: continue it on all
+                        // cores from where it was — compiled parts and downloaded data are kept (owner's request, 2026-12-13).
+                        val ownError = listOf("failed", "Couldn't", "Not enough").any { st.text.contains(it) }
+                        if (!st.ready && !offlineUserStopped && !ownError && offlineAutoContinues < 5) {
+                            offlineAutoContinues++
+                            offlineDlText = st.text + " — continuing by itself (${offlineAutoContinues} of 5)"
+                            kotlinx.coroutines.delay(5000)
+                            if (com.arin.movie.MovieMaker.startOfflineVideoDownload(app)) { kotlinx.coroutines.delay(1500); continue }
+                        }
+                        break
+                    }
+                    kotlinx.coroutines.delay(2000)
+                }
+            } finally {
+                offlineDlRunning = false
+                if (notify && !movieBusy) com.arin.movie.MovieService.stop(app)
+            }
+        }
+    }
+
+    fun stopOfflineVideoDownload() {
+        offlineUserStopped = true
+        val app = getApplication<Application>()
+        ArinApp.scope.launch { com.arin.movie.MovieMaker.stopOfflineVideoDownload(app) }
+    }
+
     fun setMovieToken(i: Int, v: String) { if (i in movieExtraTokens.indices) { movieExtraTokens[i] = v; saveExtraTokens() } }
     fun removeMovieToken(i: Int) { if (i in movieExtraTokens.indices) { movieExtraTokens.removeAt(i); saveExtraTokens() } }
 
@@ -2218,8 +2800,50 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * reply and the progress is real), then render it. Runs on the app scope with a foreground service, so it
      * keeps going with Arin in the background or the screen off.
      */
+    /**
+     * Checks whether the user's currently activated models match the task (uploaded image vs text-to-video,
+     * NSFW helper LoRAs, and online Modal/Kaggle cloud services). Never activates or changes any switch itself.
+     */
+    fun movieModelReminder(@Suppress("UNUSED_PARAMETER") script: String, hasRefImages: Boolean = movieRefImages.isNotEmpty()): String? {
+        val cloudServiceReady = (movieServiceKaggle && movieKaggleAccounts.isNotEmpty()) || movieModalOn() || (movieServiceHf && movieTokens().isNotEmpty()) || movieCustomOn()
+        val anyCloudVideoOn = listOf("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_wan", "kaggle_fastwan", "kaggle_anyid", "kaggle_svd").any { movieUses(it) }
+        val hasI2vCloud = listOf("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_fastwan", "kaggle_wan", "kaggle_anyid", "kaggle_svd").any { movieUses(it) }
+        val hasT2vCloud = listOf("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_fastwan", "kaggle_wan", "kaggle_anyid").any { movieUses(it) }
+        val hasNsfwLorasOn = movieUses("kaggle_wan21_ntm") || movieUses("kaggle_wan21_sexhelper")
+        val hasWan21On = movieUses("kaggle_wan21")
+        val hasWanA14bOn = movieUses("kaggle_wan_a14b")
+        val hasWanA14bNsfwOn = listOf("kaggle_wan_a14b_nsfw", "kaggle_wan_a14b_anatomy", "kaggle_wan_a14b_pussy", "kaggle_wan_a14b_sexhelper").any { movieUses(it) }
+        val hasAnyPicModelOn = listOf("perchance", "pollinations", "kaggle_pic", "wan_pic").any { movieUses(it) }
+
+        if (hasWanA14bNsfwOn && !hasWanA14bOn) {
+            return "Reminder: You activated Wan 2.2 A14B LoRA helper(s), but Wan 2.2 (A14B MoE) is switched off. " +
+                "Please activate Wan 2.2 (A14B MoE) in Model Switches (or switch off the Wan 2.2 A14B LoRAs) — Arin does not activate models automatically."
+        }
+        if (hasNsfwLorasOn && !hasWan21On) {
+            return "Reminder: You activated Wan 2.1 LoRA helper(s), but Wan 2.1 (T2V-1.3B) is switched off. " +
+                "Please activate Wan 2.1 (T2V-1.3B) in Model Switches (or switch off the Wan 2.1 LoRAs) — Arin does not activate models automatically."
+        }
+        if (anyCloudVideoOn && !cloudServiceReady) {
+            return "Reminder: Your cloud video models run online on Modal or Kaggle, but neither Modal nor Kaggle is active with saved credentials. " +
+                "Please activate Modal or Kaggle and save your token/account first."
+        }
+        if (hasRefImages && !hasI2vCloud && !movieUses("hf_motion") && !movieUses("wan_motion")) {
+            return "Reminder: You uploaded an image, but no image-to-video model is switched on (Wan 2.1 1.3B is text-to-video only). " +
+                "Please activate Wan 2.2 (A14B MoE), FastWan 2.2 (TI2V-5B), Wan 2.2 (TI2V-5B), or AnyID (Wan 2.2) in Model Switches first — Arin does not activate models automatically."
+        }
+        if (!hasRefImages && !hasAnyPicModelOn && !hasT2vCloud && !movieUses("wan_motion")) {
+            return "Reminder: This is a text-to-video request (no image uploaded and no picture model on), but no text-to-video model is switched on. " +
+                "Please activate Wan 2.2 (A14B MoE), FastWan 2.2 (TI2V-5B), Wan 2.2 (TI2V-5B), or Wan 2.1 (T2V-1.3B) in Model Switches first — Arin does not activate models automatically."
+        }
+        return null
+    }
+
     fun makeMovie(script: String) {
         if (movieBusy || script.isBlank()) return
+        movieModelReminder(script)?.let { reminder ->
+            movieError = reminder
+            return
+        }
         movieScript = script
         val app = getApplication<Application>()
         movieBusy = true
@@ -2229,11 +2853,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         movieError = null
         movieProgress = ""
         movieLog.clear()
+        movieLogSeen.clear()
         if (movieChat.isNotEmpty()) movieChat += MovieChatLine(false, "──────── New movie ────────")
         movieNotes.clear()
         moviePhase = MoviePhase.Planning
+        markMovieStart()
         com.arin.movie.MovieService.start(app, "Getting ready…")
-        ArinApp.scope.launch {
+        movieJob = ArinApp.scope.launch {
             var finished = false
             try {
                 if (!movieToolsReady(app)) return@launch
@@ -2276,7 +2902,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     movieLogLine("Part ${k + 1}: ${got.size} shots (${shots.size} so far)")
                 }
                 val bible = cast.copy(shots = shots.take(if (sceneSecs != null) 500 else 200))
-                com.arin.movie.MovieMaker.saveNewProject(app, bible)
+                com.arin.movie.MovieMaker.saveNewProject(app, bible, movieRefImages.toList())
                 movieHasProject = true
                 movieLogLine("Plan ready: ${bible.characters.size} characters, ${bible.shots.size} shots.")
                 finished = renderAndWatch(app, motion = false)
@@ -2300,24 +2926,81 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Re-render only the camera-move shots with real motion, using the free GPU quota left today. */
     fun addMotionToMovie() {
-        if (movieTokens().isEmpty() || !movieUseHf) { movieFail("Turn on Hugging Face and add your free token under Real motion first."); return }
+        if (!movieUses("wan_motion") && !movieUses("kaggle_ltx23") && !movieUses("kaggle_kandinsky6") && !movieUses("kaggle_wan_a14b") && !movieUses("kaggle_wan21") && !movieUses("kaggle_wan") && !movieUses("kaggle_fastwan") && !movieUses("kaggle_anyid") && !(movieUses("hf_motion") && movieTokens().isNotEmpty())) { movieFail("Switch on a moving-shot model first: Wan 2.1 or Wan 2.2 on Kaggle/Modal, Wan 2.2 Space, or Wan 2.2 Turbo on the phone."); return }
         runMovieJob(motion = true)
     }
 
+    @Volatile private var movieUserStopped = false
+
     fun stopMovie() {
         val app = getApplication<Application>()
+        movieUserStopped = true
         perchanceStop = true
+        // Stop at once (owner's request, 2026-12-13): the film's task is cancelled right away (a Perchance picture
+        // being drawn ends too); Resume carries on from the saved progress.
+        movieJob?.cancel()
+        com.arin.movie.Perchance.close()
         ArinApp.scope.launch { com.arin.movie.MovieMaker.stop(app); refreshMovie() }
+    }
+
+    private var movieJob: kotlinx.coroutines.Job? = null
+
+    /** Live time (owner's request, 2026-12-13): when the current making started, and how long the last finished one took. */
+    var movieStartedAt by mutableStateOf(moviePrefs().getLong("started_at", 0L))
+        private set
+    var movieTookMs by mutableStateOf(moviePrefs().getLong("took_ms", 0L))
+        private set
+    private fun markMovieStart() {
+        movieStartedAt = System.currentTimeMillis()
+        movieTookMs = 0L
+        moviePrefs().edit().putLong("started_at", movieStartedAt).putLong("took_ms", 0L).apply()
+    }
+    private fun markMovieDone() {
+        if (movieStartedAt <= 0L) return
+        movieTookMs = System.currentTimeMillis() - movieStartedAt
+        moviePrefs().edit().putLong("took_ms", movieTookMs).apply()
+    }
+
+    /** No picture model on, Wan 2.2 on Kaggle on: Wan 2.2 films each shot straight from its text (owner's request, 2026-12-13). */
+    fun kaggleFromText() = listOf("perchance", "pollinations", "kaggle_pic", "wan_pic").none { movieUses(it) } && (movieUses("kaggle_ltx23") || movieUses("kaggle_kandinsky6") || movieUses("kaggle_wan_a14b") || movieUses("kaggle_wan21") || movieUses("kaggle_wan") || movieUses("kaggle_fastwan") || movieUses("kaggle_anyid"))
+
+    /** Deletes the saved film (owner's request, 2026-12-13); one being made is stopped first. */
+    fun deleteMovieProject() {
+        val app = getApplication<Application>()
+        perchanceStop = true
+        movieJob?.cancel()
+        com.arin.movie.Perchance.close()
+        ArinApp.scope.launch {
+            com.arin.movie.MovieMaker.stop(app)
+            withContext(Dispatchers.IO) { com.arin.movie.MovieMaker.deleteProject(app) }
+            movieHasProject = false
+            movieTitle = ""
+            movieReady = false
+            moviePartial = false
+            movieSummary = null
+            movieProgress = ""
+            movieLog.clear()
+            movieLogSeen.clear()
+            movieShots = emptyList()
+        }
     }
 
     private fun runMovieJob(motion: Boolean) {
         if (movieBusy) return
         val app = getApplication<Application>()
+        val existing = com.arin.movie.MovieMaker.loadProject(app)
+        val hasSavedRefs = existing?.refImages?.isNotEmpty() == true || movieRefImages.isNotEmpty()
+        movieModelReminder(movieScript, hasSavedRefs)?.let { reminder ->
+            movieError = reminder
+            return
+        }
         movieBusy = true
         movieError = null
         movieLog.clear()
+        movieLogSeen.clear()
+        markMovieStart()
         com.arin.movie.MovieService.start(app, "Getting ready…")
-        ArinApp.scope.launch {
+        movieJob = ArinApp.scope.launch {
             var finished = false
             try {
                 if (movieToolsReady(app)) finished = renderAndWatch(app, motion)
@@ -2346,13 +3029,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         perchanceStop = false
         val perchanceOnly = perchanceWorks && perchancePictures(app)
         if (perchanceStop) return false
-        if (!com.arin.movie.MovieMaker.startRender(app, checkedTokens.joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
-                movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; checkedKaggle.isNotEmpty() -> "kaggle"; else -> "any" },
-                format = movieFormat, kaggleAccounts = checkedKaggle)) {
+        val start: suspend () -> Boolean = { com.arin.movie.MovieMaker.startRender(app, checkedTokens.joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
+                movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; (checkedKaggle.isNotEmpty() || (movieKaggle && (movieModalOn() || movieCustomOn()))) && (movieUses("kaggle_pic") || kaggleFromText()) -> "kaggle"; else -> "any" },
+                format = movieFormat, kaggleAccounts = if (movieServiceKaggle) checkedKaggle else emptyList(), use = movieModelOn.keys.filter { movieUses(it) }.toSet(),
+                modal = if (movieKaggle && movieModalOn()) movieModalTokenId to movieModalTokenSecret else null,
+                wan21SexLoraUrl = movieWan21SexLoraUrl,
+                ltxLora = movieLtxLora, ltxLoraWeight = movieLtxLoraWeight,
+                hfOn = movieServiceHf,
+                customService = if (movieKaggle && movieCustomOn()) Triple(movieCustomServiceName.ifBlank { "Custom" }, movieCustomServiceUrl, movieCustomServiceKey) else null) }
+        if (!start()) {
             movieFail("Couldn't start rendering.")
             return false
         }
-        return watchMovie(app)
+        // Stopped by itself — Android closed it, usually low RAM — not by Stop: it continues from where it was, finished
+        // shots kept, up to 5 times (owner's request, 2026-12-13).
+        movieUserStopped = false
+        var again = 0
+        while (true) {
+            if (watchMovie(app)) return true
+            if (movieUserStopped || movieError != null || again >= 5) return false
+            // Checked again before anything is restarted: only a film that really stopped is continued.
+            kotlinx.coroutines.delay(5000)
+            if (movieUserStopped) return false
+            if (com.arin.movie.MovieMaker.status(app).first != com.arin.movie.MovieMaker.State.Idle) continue
+            again++
+            movieLogLine("The film stopped by itself (Android closed it — usually low RAM). Continuing from where it stopped ($again of 5)…")
+            kotlinx.coroutines.delay(5000)
+            if (movieUserStopped || !start()) return false
+        }
     }
 
     /** Kaggle's real progress (from its live log) and whether Kaggle made shots, for this film's progress bar. */
@@ -2372,7 +3076,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             Regex("""Kaggle \(.*\): (\d+) moving shot""").find(l)?.let { if (it.groupValues[1].toInt() > 0) kaggleMade = true }
         }
         val shot = lines.indexOfLast { Regex("""Shot (\d+)/(\d+)""").containsMatchIn(it) }
-        val kag = lines.indexOfLast { it.startsWith("Kaggle") }
+        val customPrefix = movieCustomServiceName.trim().takeIf { it.isNotBlank() }?.let { "$it:" }
+        val kag = lines.indexOfLast { it.startsWith("Kaggle") || it.startsWith("Modal") || it.startsWith("Custom:") || (customPrefix != null && it.startsWith(customPrefix)) }
         if (shot < 0 || kag > shot) {
             // Kaggle's part is going on (or the shots haven't started yet).
             if (kag >= 0) return if (kaggleMade && kagglePct == 100) 0.85f else (kagglePct ?: 0) / 100f * 0.85f
@@ -2401,9 +3106,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         while (System.currentTimeMillis() < deadline) {
             val (state, lines) = com.arin.movie.MovieMaker.status(app)
             refreshShots()
+            if (state == com.arin.movie.MovieMaker.State.Running && lines.isEmpty()) { kotlinx.coroutines.delay(3000); continue }
             movieProgress = lines.takeLast(2).joinToString("\n")
             // Kaggle's steps stay in the log (the progress box shows only the last two lines).
-            lines.filter { it.startsWith("Kaggle") && !it.startsWith("Kaggle progress") }.forEach { if (it !in movieLog) movieLogLine(it) }
+            // Each line once (fixed 2026-12-13): a line that had left the 30-line log came back at its end.
+            val customPrefix = movieCustomServiceName.trim().takeIf { it.isNotBlank() }?.let { "$it:" }
+            lines.filter { (it.startsWith("Kaggle") || it.startsWith("Modal") || it.startsWith("Custom:") || (customPrefix != null && it.startsWith(customPrefix))) && !it.startsWith("Kaggle progress") }.forEach { if (movieLogSeen.add(it) && it !in movieLog) movieLogLine(it) }
             val shot = lines.lastOrNull { it.startsWith("Shot ") }?.substringBefore(":")
             movieStatus("Filming: " + (shot?.lowercase() ?: lines.lastOrNull().orEmpty()), renderFraction(lines))
             when (state) {
@@ -2412,9 +3120,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     moviePartial = state == com.arin.movie.MovieMaker.State.Partial
                     movieSummary = com.arin.movie.MovieMaker.summary(app)
                     movieStatus("Finished", 1f)
+                    markMovieDone()
                     return true
                 }
-                com.arin.movie.MovieMaker.State.Failed -> { movieFail("Rendering failed. Check your connection and tap Resume."); return false }
+                com.arin.movie.MovieMaker.State.Failed -> {
+                    // The render's own reason (owner's request, 2026-12-13), not a guess about the connection.
+                    val why = lines.lastOrNull { it.startsWith("No finished shot") }
+                    movieFail(if (why != null) "Rendering failed. $why. Change the models in settings, then tap Resume."
+                        else "Rendering failed. Check your connection and tap Resume.")
+                    return false
+                }
                 com.arin.movie.MovieMaker.State.Idle -> return false   // stopped; Resume continues it
                 com.arin.movie.MovieMaker.State.Running -> kotlinx.coroutines.delay(3000)
             }
@@ -2609,7 +3324,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         // The Claude harness (every tab) gets Arin's tools, the person's MCP servers and the GitHub sign-in.
-        com.arin.claudecode.Harness.extras = { val (cfg, names) = ccMcpConfig(); Triple(cfg, names, githubToken()) }
+        // Its own slot and secret, so the chat tabs' tool calls never reach a Claude Code tab (isolation, 2026-12-11).
+        com.arin.claudecode.Harness.extras = { val (cfg, names) = ccMcpConfig(ccHarnessTab); Triple(cfg, names, githubToken()) }
         com.arin.claudecode.Harness.onInteractiveCard = { purpose, card ->
             val targetChat = purpose.removePrefix("chat:")
             ArinApp.scope.launch(Dispatchers.Main) { interactiveCards[targetChat] = card }
@@ -4170,20 +4886,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        // "Make me a video of …" (owner's request, 2026-12-06): Movie Maker makes it from the description, in the
-        // background — pictures from Perchance, then put together into the video.
-        if (edit == null && files.isEmpty() && isVideoIdea(text)) {
-            messages += Message(fromUser = true, text = text.trim())
+        // "Make me a video of …" (owner's request, 2026-12-06): Movie Maker makes it from the description (or attached
+        // character/reference photo), in the background — routing only to the models the user switched on.
+        val imageFiles = files.filter { it.kind == Attachment.IMAGE || it.mime.startsWith("image/", ignoreCase = true) }
+        val onlyImagesOrNone = files.isEmpty() || imageFiles.size == files.size
+        if (edit == null && onlyImagesOrNone && isVideoIdea(text)) {
+            messages += Message(fromUser = true, text = text.trim(), attachments = files)
             if (messages.size == 1 && !isReverseEngineeringChat()) title = makeTitle(text, files)
+            val refPaths = imageFiles.map { it.path }.filter { it.isNotBlank() }
+            val reminder = if (!movieBusy) movieModelReminder(text.trim(), refPaths.isNotEmpty()) else null
             messages += Message(
                 fromUser = false,
-                text = if (movieBusy) "🎬 Movie Maker is already making a video. Wait for it to finish (or stop it in Movie Maker), then ask again."
-                else "🎬 Making your video in **Movie Maker**, in the background: the director plans the shots, " +
-                    "${if (moviePictures == "perchance") "Perchance draws each one" else "each shot is drawn"}, and they're put together into the video. " +
-                    "I'll only ask you if something needs you; a notification comes when it's ready.",
+                text = when {
+                    movieBusy -> "🎬 Movie Maker is already making a video. Wait for it to finish (or stop it in Movie Maker), then ask again."
+                    reminder != null -> "⚠️ $reminder"
+                    else -> "🎬 Making your video in **Movie Maker**, in the background using the models you switched on. " +
+                        "I'll only ask you if something needs you; a notification comes when it's ready."
+                },
             )
             persist()
-            if (!movieBusy) { movieScript = text.trim(); makeMovie(text.trim()) }
+            if (!movieBusy) {
+                movieRefImages.clear()
+                movieRefImages.addAll(refPaths)
+                movieScript = text.trim()
+                if (reminder != null) {
+                    movieError = reminder
+                    openMovie = true
+                } else {
+                    makeMovie(text.trim())
+                }
+            }
             return
         }
         messages += Message(fromUser = true, text = text.trim(), attachments = files)
@@ -4202,12 +4934,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** The script in Movie Maker's box (kept here so the chat can fill it). */
     var movieScript by mutableStateOf("")
 
-    /** Movie Maker attachments: a file's text goes into the script; photos, videos and other files are noted for the director. */
+    /** Local paths of character/reference images attached for Movie Maker. */
+    val movieRefImages = androidx.compose.runtime.mutableStateListOf<String>()
+    fun removeMovieRefImage(path: String) { movieRefImages.remove(path) }
+
+    /** Movie Maker attachments: text goes into the script; images are saved as real reference images for image-to-video models. */
     fun movieAttach(uris: List<Uri>) {
         val app = getApplication<Application>()
         viewModelScope.launch {
             uris.forEach { u ->
                 runCatching { com.arin.builder.importForBuild(app, u) }.onSuccess { a ->
+                    val isImg = a.kind == Attachment.IMAGE || a.mime.startsWith("image/", ignoreCase = true) ||
+                        a.name.lowercase().let { it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") }
+                    if (isImg && a.path.isNotBlank()) {
+                        if (a.path !in movieRefImages) movieRefImages.add(a.path)
+                    }
                     val text = runCatching { if (a.textPath.isNotBlank()) java.io.File(a.textPath).readText() else a.text }.getOrDefault("")
                     movieScript = (movieScript.trimEnd() + "\n\n" + if (text.isNotBlank()) "From ${a.name}:\n$text"
                         else "(Attached ${a.name}, saved at ${a.path} — use it in the film where it fits.)").trim()
@@ -5511,6 +6252,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val saving = if (failure == null) Prompt.saves(answer) else emptyList()
                 saving.forEach { if (it !in delivered) delivered += it }
+                delivered.filter { com.arin.media.MediaSearch.isVideoExtension(it) }.forEach { p ->
+                    if (foundMedia.none { it.url == p }) {
+                        foundMedia += com.arin.data.MediaItem(video = true, url = p, thumb = "", title = p.substringAfterLast('/'), source = "local")
+                    }
+                }
                 if (saving.isNotEmpty()) {
                     buildNote += "\n\n📁 Saving to Download/Arin: " + saving.joinToString { it.substringAfterLast('/') }
                     ArinApp.scope.launch(Dispatchers.IO) {

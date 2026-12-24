@@ -33,6 +33,8 @@
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Closes other apps' background processes to free RAM before the offline video engine build (owner's request, 2026-12-13). -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <!-- Android 9 and older: save built APKs to the public Download folder (Android 10+ uses MediaStore, no permission). -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"

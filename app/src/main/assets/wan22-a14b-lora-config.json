@@ -1,0 +1,32 @@
+{
+  "high_url": "https://huggingface.co/wiikoo/WAN-LORA/resolve/main/wan2.2/NSFW-22-H-e8.safetensors",
+  "high_filename": "NSFW-22-H-e8.safetensors",
+  "low_url": "https://huggingface.co/wiikoo/WAN-LORA/resolve/main/wan2.2/NSFW-22-L-e8.safetensors",
+  "low_filename": "NSFW-22-L-e8.safetensors",
+  "weight": 0.75,
+  "trigger": "nsfwsks",
+  "anatomy": {
+    "high_url": "https://huggingface.co/yeqiu168182/Wan2.2-T2V-Femaled-Vaginus-High-v1/resolve/main/Wan2.2-T2V-Femaled-Vaginus-High-v1.safetensors",
+    "high_filename": "Wan2.2-T2V-Femaled-Vaginus-High-v1.safetensors",
+    "low_url": "https://huggingface.co/yeqiu168182/Wan2.2-T2V-Femaled-Vaginus-Low-V1/resolve/main/Wan2.2-T2V-Femaled-Vaginus-Low-V1.safetensors",
+    "low_filename": "Wan2.2-T2V-Femaled-Vaginus-Low-V1.safetensors",
+    "weight": 0.6,
+    "trigger": ""
+  },
+  "pussy": {
+    "high_url": "https://huggingface.co/iercurenc/Wan_2.2_Pussy_and_Anus_LoRA/resolve/main/PussyLoRA_HighNoise_Wan2.2_HearmemanAI.safetensors",
+    "high_filename": "PussyLoRA_HighNoise_Wan2.2_HearmemanAI.safetensors",
+    "low_url": "https://huggingface.co/iercurenc/Wan_2.2_Pussy_and_Anus_LoRA/resolve/main/PussyLoRA_LowNoise_Wan2.2_HearmemanAI.safetensors",
+    "low_filename": "PussyLoRA_LowNoise_Wan2.2_HearmemanAI.safetensors",
+    "weight": 0.6,
+    "trigger": "vagina"
+  },
+  "sexhelper": {
+    "high_url": "https://huggingface.co/wiikoo/WAN-LORA/resolve/main/wan2.2/wan2.2_t2v_highnoise_pov_missionary_v1.0.safetensors",
+    "high_filename": "wan2.2_t2v_highnoise_pov_missionary_v1.0.safetensors",
+    "low_url": "https://huggingface.co/wiikoo/WAN-LORA/resolve/main/wan2.2/wan2.2_t2v_lownoise_pov_missionary_v1.0.safetensors",
+    "low_filename": "wan2.2_t2v_lownoise_pov_missionary_v1.0.safetensors",
+    "weight": 0.7,
+    "trigger": ""
+  }
+}

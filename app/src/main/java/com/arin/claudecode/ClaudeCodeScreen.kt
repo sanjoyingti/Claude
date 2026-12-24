@@ -2,6 +2,8 @@ package com.arin.claudecode
 
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,17 +78,18 @@ import com.arin.design.MarkdownText
 @Composable
 fun ClaudeCodeScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenSettings: () -> Unit) {
     LaunchedEffect(Unit) { vm.refreshClaudeCode() }
-
+    // Each Claude Code tab has its own AI helper switch (owner's request, 2026-12-11: isolated tabs).
+    androidx.compose.runtime.CompositionLocalProvider(com.arin.selffix.LocalHelperTab provides vm.ccActivityKey) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         // ---- top bar, like the chat tab: title with the model underneath ----
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Column(Modifier.weight(1f)) {
                 Text("Claude Code", style = MaterialTheme.typography.titleLarge)
-                if (vm.ccInstalled && vm.ccSignedIn) ModelPicker(vm)
-                if (vm.ccInstalled && vm.ccSignedIn) com.arin.claudecode.UsageBar(vm, claudeLogin = vm.ccBackend == "pro")
+                if (vm.ccInstalled && vm.ccTabSignedIn) ModelPicker(vm)
+                if (vm.ccInstalled && vm.ccTabSignedIn) com.arin.claudecode.UsageBar(vm, claudeLogin = vm.ccTabBackend == "pro")
             }
-            if (vm.ccInstalled && vm.ccSignedIn) {
+            if (vm.ccInstalled && vm.ccTabSignedIn) {
                 IconButton(onClick = { vm.newCcChat() }, enabled = !vm.ccRunning) { Icon(Icons.Filled.Edit, contentDescription = "New chat") }
             }
             com.arin.selffix.AiHelperButton(vm, hasInput = true) // ARIN-PROTECTED: ai-helper in every tab
@@ -106,7 +109,8 @@ fun ClaudeCodeScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenSettings: () -
                 }
             }
         }
-        if (vm.ccReaOn && vm.ccSignedIn) {
+        CcTabBar(vm)
+        if (vm.ccReaOn && vm.ccTabSignedIn) {
             Text(
                 "🔍 Reverse engineering on — Claude Code can use REA's tools (decompile, inspect APKs…)",
                 style = MaterialTheme.typography.labelMedium,
@@ -115,7 +119,7 @@ fun ClaudeCodeScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenSettings: () -
             )
         }
 
-        if (!vm.ccInstalled || !vm.ccSignedIn) {
+        if (!vm.ccInstalled || !vm.ccTabSignedIn) {
             Setup {
                 Card {
                     Text(if (!vm.ccInstalled) "Set up Claude Code" else "Sign in to Claude Code", style = MaterialTheme.typography.titleMedium)
@@ -138,8 +142,8 @@ fun ClaudeCodeScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenSettings: () -
                             val (k, m) = km
                             Spacer(Modifier.height(4.dp))
                             Button(
-                                onClick = { vm.useCustomApiInCc(url, k, m) },
-                                enabled = !vm.ccConnecting && !vm.ccInstalling,
+                                onClick = { vm.ccTabUseApi(url, k, m, name) },
+                                enabled = !vm.ccTabConnecting && !vm.ccInstalling,
                             ) {
                                 Text((if (i == 0 && main != null) "Use my main model: " else "Use $name: ") + m.ifBlank { name })
                             }
@@ -151,17 +155,24 @@ fun ClaudeCodeScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenSettings: () -
                             Text("Installing Claude Code… " + (vm.ccLog.lastOrNull() ?: ""), style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                         }
-                        vm.ccConnecting -> {
+                        vm.ccTabConnecting -> {
                             Spacer(Modifier.height(8.dp))
                             Text("Connecting to your Custom API…", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        vm.ccConnectError != null -> {
+                        vm.ccTabConnectError != null -> {
                             Spacer(Modifier.height(8.dp))
-                            Text(vm.ccConnectError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            Text(vm.ccTabConnectError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    if (!vm.ccTab.first) {
+                        // Tabs 2+: their own API, typed here (only for this tab).
+                        var adding by rememberSaveable { mutableStateOf(false) }
+                        if (vm.ccConnected) TextButton(onClick = { vm.ccTabUsePro() }) { Text("Use the Claude login in this tab") }
+                        TextButton(onClick = { adding = true }) { Text("Another Custom API for this tab…") }
+                        if (adding) CcApiDialog(vm, onClose = { adding = false })
+                    }
                     Button(onClick = onOpenSettings) { Text("Open Settings") }
                 }
             }
@@ -170,18 +181,75 @@ fun ClaudeCodeScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenSettings: () -
             Composer(vm)
         }
     }
+    }
 }
+
+/**
+ * The Claude Code tabs (owner's request, 2026-12-11): tap to open one, + for a new one, long-press to rename or close.
+ * Each tab is isolated: its own conversation, task, model, REA, AI helper, memory and folder in Arin's Linux.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun CcTabBar(vm: ChatViewModel) {
+    var menuFor by androidx.compose.runtime.remember { mutableStateOf<Int?>(null) }
+    var renaming by androidx.compose.runtime.remember { mutableStateOf<Int?>(null) }
+    Row(
+        Modifier.fillMaxWidth().horizontalScrollCc().padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        vm.ccTabs.forEachIndexed { i, t ->
+            val open = i == vm.ccTabIndex
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (open) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.combinedClickable(onClick = { vm.openCcTab(i) }, onLongClick = { menuFor = i }),
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (t.running) {
+                            CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(t.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 120.dp))
+                    }
+                }
+                DropdownMenu(expanded = menuFor == i, onDismissRequest = { menuFor = null }) {
+                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = i })
+                    if (!t.first) DropdownMenuItem(text = { Text("Close tab") }, enabled = !t.running, onClick = { menuFor = null; vm.closeCcTab(i) })
+                }
+            }
+        }
+        IconButton(onClick = { vm.addCcTab() }) { Icon(Icons.Filled.Add, contentDescription = "New Claude Code tab") }
+    }
+    renaming?.let { i ->
+        var name by androidx.compose.runtime.remember(i) { mutableStateOf(vm.ccTabs.getOrNull(i)?.name.orEmpty()) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Rename tab") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it.take(30) }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { vm.renameCcTab(i, name); renaming = null }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun Modifier.horizontalScrollCc(): Modifier = this.then(Modifier.horizontalScroll(rememberScrollState()))
 
 @Composable
 private fun ModelPicker(vm: ChatViewModel) {
     var open by rememberSaveable { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    if (adding) CcApiDialog(vm, onClose = { adding = false })
     Box {
         Row(
             Modifier.clickable(enabled = !vm.ccRunning) { open = true }.padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                vm.ccModel.ifBlank { "Pick a model" },
+                vm.ccModel.ifBlank { "Pick a model" } + " · " + vm.ccTabApiLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
@@ -196,10 +264,10 @@ private fun ModelPicker(vm: ChatViewModel) {
                     onClick = { vm.selectCcModel(id); open = false },
                 )
             }
-            if (vm.ccConnected && vm.ccBackend != "pro") {
+            if (vm.ccConnected && vm.ccTabBackend != "pro") {
                 DropdownMenuItem(
-                    text = { Text("Switch to Claude Pro login") },
-                    onClick = { vm.chooseCcBackend("pro"); open = false },
+                    text = { Text("Switch to Claude Pro login" + if (vm.ccTab.first) "" else " (this tab)") },
+                    onClick = { vm.ccTabUsePro(); open = false },
                 )
             }
             (listOfNotNull(vm.ccMainCustomChoice()) + vm.ccSavedApiChoices()).distinctBy { it.second.trimEnd('/') + "|" + it.third.second }
@@ -207,9 +275,10 @@ private fun ModelPicker(vm: ChatViewModel) {
                     val (k, m) = km
                     DropdownMenuItem(
                         text = { Text("Custom API: $name" + if (m.isNotBlank()) " ($m)" else "") },
-                        onClick = { vm.useCustomApiInCc(url, k, m); open = false },
+                        onClick = { vm.ccTabUseApi(url, k, m, name); open = false },
                     )
                 }
+            if (!vm.ccTab.first) DropdownMenuItem(text = { Text("Another Custom API for this tab…") }, onClick = { open = false; adding = true })
         }
     }
 }
@@ -338,7 +407,7 @@ private fun Composer(vm: ChatViewModel) {
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         // Files waiting to go with the next message.
-        com.arin.selffix.ActivityBar("claude-code") // what Arin is doing (helper help marked 🟣)
+        com.arin.selffix.ActivityBar(vm.ccActivityKey) // what Arin is doing in THIS tab (helper help marked 🟣)
         com.arin.selffix.HelperTalkBar(vm) // talking to the AI helper in this message box
         // Waiting files in one compact row (swipe sideways), so the message box always stays on screen.
         com.arin.selffix.PendingFiles(
@@ -431,4 +500,33 @@ private fun Card(content: @Composable ColumnScope.() -> Unit) {
     ) {
         Column(Modifier.padding(16.dp), content = content)
     }
+}
+
+/** A Custom API typed for the open tab only (tabs 2+; tab 1 sets its API in Settings → Claude Code). */
+@Composable
+private fun CcApiDialog(vm: ChatViewModel, onClose: () -> Unit) {
+    var url by rememberSaveable { mutableStateOf("") }
+    var key by rememberSaveable { mutableStateOf("") }
+    var model by rememberSaveable { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Custom API for ${vm.ccTab.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Only this tab uses it. Other tabs keep their own API.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Base URL") }, singleLine = true)
+                OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("API key") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation())
+                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model (if the API doesn't list them)") }, singleLine = true)
+                if (vm.ccTabConnecting) Text("Connecting…", style = MaterialTheme.typography.bodySmall)
+                vm.ccTabConnectError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { vm.ccTabUseApi(url, key, model); onClose() }, enabled = url.isNotBlank() && key.isNotBlank() && !vm.ccTabConnecting) {
+                Text("Use in this tab")
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }

@@ -20,11 +20,13 @@ object ArinMcp {
     const val PORT = 8790
     private const val PROTOCOL = "2025-03-26"
 
-    /** Runs one tool: returns (text for the model, isError). */
-    @Volatile private var handler: (suspend (String, JSONObject) -> Pair<String, Boolean>)? = null
+    /**
+     * Runs one tool: returns (text for the model, isError). One per secret: each Claude Code tab has its own secret, so a
+     * tool call reaches only the tab that made it (owner's request, 2026-12-11: isolated tabs).
+     */
+    private val handlers = java.util.concurrent.ConcurrentHashMap<String, suspend (String, JSONObject) -> Pair<String, Boolean>>()
 
     @Volatile private var server: ServerSocket? = null
-    @Volatile private var token: String = ""
 
     private fun tool(name: String, description: String, props: Map<String, String>, required: List<String> = props.keys.toList()) =
         JSONObject().put("name", name).put("description", description).put(
@@ -72,11 +74,10 @@ object ArinMcp {
         ),
     )
 
-    /** Start (once) with the person's [secret]; later calls only update the handler. */
+    /** Start (once); every call registers (or updates) the handler for its own [secret]. */
     @Synchronized
     fun start(secret: String, h: suspend (String, JSONObject) -> Pair<String, Boolean>) {
-        token = secret
-        handler = h
+        if (secret.isNotBlank()) handlers[secret] = h
         if (server?.isClosed == false) return
         val ss = runCatching { ServerSocket(PORT, 16, InetAddress.getByName("127.0.0.1")) }.getOrNull() ?: return
         server = ss
@@ -113,7 +114,8 @@ object ArinMcp {
             val h = "HTTP/1.1 $code $status\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
             out.write(h.toByteArray()); out.write(bytes); out.flush()
         }
-        if (headers["authorization"] != "Bearer $token" || token.isBlank()) return reply(401, "Unauthorized", """{"error":"unauthorized"}""")
+        val handler = headers["authorization"]?.removePrefix("Bearer ")?.takeIf { it.isNotBlank() }?.let { handlers[it] }
+            ?: return reply(401, "Unauthorized", """{"error":"unauthorized"}""")
         if (!path.startsWith("/mcp")) return reply(404, "Not Found", null)
         if (method == "GET") return reply(405, "Method Not Allowed", null)   // no server-to-client stream
         if (method == "DELETE") return reply(200, "OK", null)
@@ -131,7 +133,7 @@ object ArinMcp {
             "tools/call" -> {
                 val p = req.optJSONObject("params") ?: JSONObject()
                 val (text, isError) = runCatching {
-                    runBlocking { handler?.invoke(p.optString("name"), p.optJSONObject("arguments") ?: JSONObject()) ?: ("Arin isn't ready." to true) }
+                    runBlocking { handler.invoke(p.optString("name"), p.optJSONObject("arguments") ?: JSONObject()) }
                 }.getOrElse { ("Error: ${it.message}" to true) }
                 JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text))).put("isError", isError)
             }
