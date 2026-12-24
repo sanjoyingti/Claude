@@ -93,18 +93,31 @@ class Hands:
             log("Installing DeepSeek Harness with npm (about 670 small packages, this one takes longest)…")
             os.makedirs(d, exist_ok=True)
             env = {**os.environ, "NODE_OPTIONS": "--max-old-space-size=3072", "PATH": os.path.dirname(node) + ":" + os.environ.get("PATH", "")}
-            p = subprocess.Popen(["npm", "install", "--prefix", d, "--no-audit", "--no-fund", "--loglevel", "http", f"@deepseek-ai/dsh@{v}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, stdin=subprocess.DEVNULL)
-            n = 0
-            for line in p.stdout:
-                n += "fetch" in line
-                if n and n % 60 == 0 or not re.search("fetch|npm http", line):
-                    log(f"{n} files fetched" if "fetch" in line else line.strip()[:200])
-            if p.wait():
-                raise RuntimeError("npm could not install it. Free some storage or try again on Wi-Fi.")
+            n, why = 0, []
+            for turn in range(4):  # npm keeps what it has fetched, so after a dropped connection it goes on where it was
+                p = subprocess.Popen(["npm", "install", "--prefix", d, "--no-audit", "--no-fund", "--fetch-retries", "6", "--loglevel", "http", f"@deepseek-ai/dsh@{v}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env, stdin=subprocess.DEVNULL)
+                why = []
+                for line in p.stdout:
+                    n += "fetch" in line
+                    if re.match(r"npm (error|ERR!)", line):
+                        why.append(re.sub(r"^npm (error|ERR!)\s*", "", line.strip())[:160])
+                    elif n and n % 60 == 0 or not re.search("fetch|npm http", line):
+                        log(f"{n} files fetched" if "fetch" in line else line.strip()[:200])
+                if not p.wait():
+                    break
+                log("npm stopped (" + (why[0] if why else "no reason given") + "). Going on where it was…")
+                time.sleep(3 + 5 * turn)
+            else:
+                raise RuntimeError("npm could not install it: " + ("; ".join(w for w in why if w)[:300] or "no reason given") + ". Look at the free storage, or try again on Wi-Fi.")
         elif h == "agy":
             os.makedirs(d, exist_ok=True)
             log("Running Google's own installer…")
-            p = subprocess.run(["bash", "-c", f"curl -fsSL --retry 5 https://antigravity.google/cli/install.sh -o '{d}/install.sh' && bash '{d}/install.sh' --dir '{d}'"], capture_output=True, text=True, timeout=3000, stdin=subprocess.DEVNULL)
+            for turn in range(3):
+                p = subprocess.run(["bash", "-c", f"curl -fsSL --retry 5 https://antigravity.google/cli/install.sh -o '{d}/install.sh' && bash '{d}/install.sh' --dir '{d}'"], capture_output=True, text=True, timeout=3000, stdin=subprocess.DEVNULL)
+                if os.path.exists(os.path.join(d, "agy")) or os.path.exists("/root/.local/bin/agy"):
+                    break
+                log("Google's installer stopped. Once more…")
+                time.sleep(3 + 5 * turn)
             if not os.path.exists(os.path.join(d, "agy")):
                 got = "/root/.local/bin/agy"
                 if not os.path.exists(got):
@@ -124,8 +137,14 @@ class Hands:
             shutil.rmtree(d)
 
     def _meta(self, pkg, v):
-        with urllib.request.urlopen(REGISTRY + pkg + "/" + v, timeout=60) as r:
-            return json.load(r)
+        for turn in range(4):
+            try:
+                with urllib.request.urlopen(REGISTRY + pkg + "/" + v, timeout=60) as r:
+                    return json.load(r)
+            except (OSError, ValueError) as e:
+                if turn == 3 or getattr(e, "code", 0) == 404:
+                    raise
+                time.sleep(2 + 3 * turn)
 
     def _npm(self, pkg, v, files, dest, log, keep=None, strip=None):
         meta = self._meta(pkg, v)

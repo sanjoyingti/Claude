@@ -295,11 +295,17 @@ class Door(BaseHTTPRequestHandler):
                 raise RuntimeError(f"{H.NAMES[self.e.installing]} is being installed. One at a time.")
             self.e.installing = h
 
+        def say(s):
+            c.emit({"t": "log", "hand": h, "d": s})
+            if not s.startswith("%") and "files fetched" not in s:
+                print(f"install {h}: {s}", flush=True)  # the engine's log, to look at when an install does not work
+
         def go():
             try:
-                self.e.hands.install(h, lambda s: c.emit({"t": "log", "hand": h, "d": s}), bool(q.get("newest")))
+                self.e.hands.install(h, say, bool(q.get("newest")))
                 c.emit({"t": "installed", "hand": h})
             except Exception as x:
+                print(f"install {h}: {x}", flush=True)
                 c.emit({"t": "failed", "hand": h, "d": str(x)[:400]})
             finally:
                 self.e.installing = None

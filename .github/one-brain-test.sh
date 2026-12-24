@@ -21,6 +21,7 @@ timeout ${LIMIT:-5400} adb shell am instrument -w -e class com.arin.brain.BrainT
 adb exec-out run-as $PKG cat files/brain-check.txt > result/check.txt 2>/dev/null
 adb exec-out run-as $PKG tar cf - -C files shots > result/shots.tar 2>/dev/null && tar xf result/shots.tar -C result; rm -f result/shots.tar
 adb exec-out run-as $PKG cat files/linux/rootfs/root/.arin/brain/engine.log > result/engine.log 2>/dev/null
+adb exec-out run-as $PKG tar cf - -C files/linux/rootfs/root/.npm _logs 2>/dev/null | tar xf - -C result 2>/dev/null
 adb logcat -d -b crash > result/crash.txt 2>/dev/null
 adb logcat -d | grep -E "BrainTest|AndroidRuntime|ANR in|lowmemorykiller|Killing.*arin" | tail -400 > result/log.txt
 cp api.log result/api.txt 2>/dev/null
