@@ -13,6 +13,8 @@ data class Line(
     val confidence: Float = 0f,
     /** How sure the model is that nobody speaks here (0..1). */
     val noSpeech: Float = 0f,
+    /** Set when the engine tells the language of every sentence, else empty. */
+    val lang: String = "",
 ) {
     val midMs: Long get() = (startMs + endMs) / 2
 
@@ -96,7 +98,7 @@ object LineBuilder {
         val out = ArrayList<Line>()
         for (l in lines) {
             val p = out.lastOrNull()
-            val fits = p != null && p.words.isNotEmpty() && l.words.isNotEmpty() &&
+            val fits = p != null && p.lang == l.lang && !isNoSpace(l.lang) && p.words.isNotEmpty() && l.words.isNotEmpty() &&
                 (l.words.size <= 2 || p.words.size <= 2) && l.startMs - p.endMs <= PAUSE_MS &&
                 p.text.length + l.text.length < 80 && l.endMs - p.startMs <= 7000 && !endsSentence(p.text)
             if (fits) {

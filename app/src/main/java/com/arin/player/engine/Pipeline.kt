@@ -51,19 +51,17 @@ class Pipeline(
         // the same border for both neighbours: every word belongs to exactly one piece
         var lines = heard.sortedBy { it.startMs }.mapNotNull { onlyBetween(it, a, b, lang) }
         lines = LineBuilder.joinLeftovers(lines, lang).map(map::refine)
-        val english = translate(lines, lang, engine, audio, map, times)
+        val n = (tries[key] ?: 0) + 1
+        val english = translate(lines, lang, engine, audio, map, times, last = n > MAX_TRANSLATE_TRIES)
         if (english == null) {
             // no translator can work right now: try again soon, without listening again
-            val n = (tries[key] ?: 0) + 1
-            if (n <= MAX_TRANSLATE_TRIES) {
-                tries[key] = n
-                known[key] = Triple(engine, lang, heard)
-                throw java.io.IOException("The translator is busy — trying again shortly")
-            }
+            tries[key] = n
+            known[key] = Triple(engine, lang, heard)
+            throw java.io.IOException("The translator is busy — trying again shortly")
         }
         known.remove(key)
         tries.remove(key)
-        return PieceResult(lang, (english ?: lines.map { it.copy(words = emptyList()) }).map { it.shifted(offsetMs) }.sortedBy { it.startMs })
+        return PieceResult(lang, english.map { it.shifted(offsetMs) }.sortedBy { it.startMs })
     }
 
     private suspend fun hearAll(
@@ -109,6 +107,12 @@ class Pipeline(
         for (t in candidates) {
             try {
                 host.status("Listening $times (${t.label})")
+                // once the language of the video is known, finding it out again would only cost time
+                val usual = host.mainLanguage()?.takeIf { auto && t.windowMs in 1..30_000 && !t.mixed }
+                if (usual != null) {
+                    val r = hear(t, audio, map, how.copy(forceLang = usual))
+                    if (r.confidence > SURE) return t to r
+                }
                 val heard = hear(t, audio, map, how)
                 if (!auto) return t to heard
                 val main = host.mainLanguage()
@@ -166,7 +170,7 @@ class Pipeline(
         // finding out the language is slow, so it is done once per part
         val heard = ArrayList<ChunkResult>()
         for (batch in batches) {
-            val known = heard.firstOrNull { it.lines.isNotEmpty() && it.confidence > -0.7f }?.lang?.takeIf { it.isNotEmpty() }
+            val known = heard.firstOrNull { it.lines.isNotEmpty() && it.confidence > -0.7f }?.lang?.takeIf { it.isNotEmpty() && !t.mixed }
             heard += hear(batch, how.copy(forceLang = how.forceLang ?: known))
         }
         // one piece is in one language: the one with the most surely recognised text
@@ -174,7 +178,7 @@ class Pipeline(
             r.sumOf { x -> x.lines.sumOf { it.text.length } * maxOf(0.1, 1.2 + x.confidence) }
         }!!.key
         val same = heard.mapIndexed { i, r ->
-            if (r.lang == lang || r.lines.isEmpty()) r else hear(batches[i], how.copy(forceLang = lang))
+            if (r.lang == lang || r.lines.isEmpty() || t.mixed) r else hear(batches[i], how.copy(forceLang = lang))
         }
         val weight = same.sumOf { it.lines.size }.coerceAtLeast(1)
         val confidence = same.sumOf { it.confidence.toDouble() * it.lines.size } / weight
@@ -226,7 +230,7 @@ class Pipeline(
         }
         val batches = if (together) Splice.batches(windows, MAX_SPLICE_MS) else windows.map { listOf(it) }
         val found = ArrayList<Line>()
-        val how = Listen(if (engine.id == "world") null else lang.takeIf { it.isNotEmpty() }, attempt)
+        val how = Listen(if (engine.id == "world" || engine.mixed) null else lang.takeIf { it.isNotEmpty() }, attempt)
         for (batch in batches) {
             val splice = Splice(audio, batch)
             val speech = batch.flatMapIndexed { i, w -> map.spans(w.first, w.last, 500).map { splice.toSplice(i, it) } }
@@ -259,7 +263,7 @@ class Pipeline(
         val mine = l.words.filter { inside((it.startMs + it.endMs) / 2) }
         if (mine.isEmpty()) return null
         if (mine.size == l.words.size) return l
-        val text = mine.joinToString(if (LineBuilder.isNoSpace(lang)) "" else " ") { it.text }
+        val text = mine.joinToString(if (LineBuilder.isNoSpace(l.lang.ifEmpty { lang })) "" else " ") { it.text }
         return l.copy(startMs = mine.first().startMs, endMs = mine.last().endMs, text = text, words = mine)
     }
 
@@ -272,34 +276,53 @@ class Pipeline(
         }
         if (mine.isEmpty()) return null
         if (mine.size == l.words.size) return l
-        val text = mine.joinToString(if (LineBuilder.isNoSpace(lang)) "" else " ") { it.text }
+        val text = mine.joinToString(if (LineBuilder.isNoSpace(l.lang.ifEmpty { lang })) "" else " ") { it.text }
         return l.copy(startMs = mine.first().startMs, endMs = mine.last().endMs, text = text, words = mine)
     }
 
     // ---- English ----
 
+    /** Everything in English; null when no translator can work right now. */
     private suspend fun translate(
-        lines: List<Line>, lang: String, engine: Transcriber, audio: FloatArray, map: SpeechMap, times: String,
+        lines: List<Line>, lang: String, engine: Transcriber, audio: FloatArray, map: SpeechMap, times: String, last: Boolean,
     ): List<Line>? {
-        if (lang == "EN" || lines.isEmpty()) return lines
+        // the language of the whole part can be wrong for a line: its letters tell
+        fun languageOf(l: Line) = if (l.lang.isNotEmpty()) l.lang else if (lang != "EN" && lang.isNotEmpty()) lang else English.languageOf(l.text) ?: lang
+        val todo = lines.indices.filter { languageOf(lines[it]) != "EN" || English.foreignShare(lines[it].text) > 0.1f }
+        if (todo.isEmpty()) return lines
         host.status("Translating $times")
-        val name = if (lang.isEmpty()) "the original language" else Languages.nameOf(lang)
-        val english = arrayOfNulls<String>(lines.size)
-        for (t in host.translators(lang)) {
-            val open = lines.indices.filter { english[it].isNullOrBlank() }
-            if (open.isEmpty()) break
-            try {
-                val out = t.toEnglish(open.map { lines[it].text }, name)
-                open.forEachIndexed { k, i -> english[i] = out.getOrNull(k) }
-                // a line the translator left empty is asked for on its own
-                for (i in open) if (english[i].isNullOrBlank()) english[i] = t.toEnglish(listOf(lines[i].text), name).firstOrNull()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (e is CloudException && e.code == 429) host.limitReached("chat", e.waitMs)
+        val done = HashMap<Int, List<Line>>() // by the first line of a sentence
+        val gone = HashSet<Int>()
+        for ((from, mine) in todo.groupBy { languageOf(lines[it]) }) {
+            val name = if (from.isEmpty()) "the original language" else Languages.nameOf(from)
+            val noSpace = LineBuilder.isNoSpace(from)
+            for (t in host.translators(from)) {
+                val open = mine.filter { it !in gone }
+                if (open.isEmpty()) break
+                val units = if (!t.wholeSentences) open.map { listOf(it) } else {
+                    // neighbours only: a finished line in between ends a sentence
+                    val blocks = ArrayList<ArrayList<Int>>()
+                    for (i in open) if (blocks.lastOrNull()?.last() == i - 1) blocks.last() += i else blocks += arrayListOf(i)
+                    blocks.flatMap { b -> English.sentences(b.map { lines[it] }, noSpace).map { r -> r.map { b[it] } } }
+                }
+                val texts = units.map { u -> u.joinToString(if (noSpace) "" else " ") { lines[it].text } }
+                try {
+                    val out = t.toEnglish(texts, name)
+                    for ((k, u) in units.withIndex()) {
+                        val en = English.accept(out.getOrNull(k)) ?: English.accept(t.toEnglish(listOf(texts[k]), name).firstOrNull()) ?: continue
+                        done[u.first()] = English.place(en, u.map { lines[it] })
+                        gone += u
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e is CloudException && e.code == 429) host.limitReached("chat", e.waitMs)
+                }
             }
         }
-        if (english.all { it.isNullOrBlank() }) {
+        val missing = todo.filter { it !in gone }
+        var spoken = emptyList<Line>()
+        if (missing.isNotEmpty()) {
             val direct = try {
                 directEnglish(engine, audio, map)
             } catch (e: CancellationException) {
@@ -307,16 +330,17 @@ class Pipeline(
             } catch (_: Exception) {
                 null
             }
-            val spoken = direct?.map { it.copy(words = emptyList()) }?.let { clean(it, map) }.orEmpty()
-            if (spoken.isNotEmpty()) {
-                // whatever the direct translation left out stays in the original language
-                return spoken + lines.filter { l -> spoken.none { it.startMs < l.endMs && it.endMs > l.startMs } }
-                    .map { it.copy(words = emptyList()) }
-            }
-            return null
+            spoken = direct.orEmpty().mapNotNull { l -> English.accept(l.text)?.let { l.copy(text = it, words = emptyList()) } }
+                .let { clean(it, map) }.filter { s -> missing.any { lines[it].startMs < s.endMs && lines[it].endMs > s.startMs } }
+            if (spoken.isEmpty() && gone.isEmpty() && !last) return null
         }
-        return lines.mapIndexed { i, l -> l.copy(text = english[i]?.takeIf { it.isNotBlank() } ?: l.text, words = emptyList()) }
+        val rest = missing.filter { i -> spoken.none { it.startMs < lines[i].endMs && it.endMs > lines[i].startMs } }
+            .map { lines[it].copy(text = "[speaking ${languageName(languageOf(lines[it]))}]", words = emptyList()) }
+        val kept = lines.indices.filter { it !in todo }.map { lines[it] }
+        return (kept + done.values.flatten() + spoken + rest).sortedBy { it.startMs }
     }
+
+    private fun languageName(code: String) = if (code.isEmpty()) "another language" else Languages.nameOf(code)
 
     private suspend fun directEnglish(engine: Transcriber, audio: FloatArray, map: SpeechMap): List<Line>? {
         if (engine.windowMs == 0L) return engine.audioToEnglish(audio.padded(PAD_MS))?.lines?.map { it.shifted(-PAD_MS.toLong()) }
@@ -330,6 +354,7 @@ class Pipeline(
         const val PAD_MS = 700
         const val LOW_CONFIDENCE = -1.05f
         const val FEW_LINES = 6
+        private const val SURE = -0.5f
         private const val MAX_TRANSLATE_TRIES = 6
         private const val MIN_GAP_MS = 300L
         private const val STUBBORN_GAP_MS = 900L
@@ -375,7 +400,7 @@ internal class Splice(audio: FloatArray, private val windows: List<LongRange>) {
         } else {
             l.words.groupBy { windowAt((it.startMs + it.endMs) / 2) }.flatMap { (i, words) ->
                 val moved = words.map { it.copy(startMs = original(i, it.startMs), endMs = original(i, it.endMs)) }
-                LineBuilder.fromWords(moved, lang, l.confidence, l.noSpeech)
+                LineBuilder.fromWords(moved, l.lang.ifEmpty { lang }, l.confidence, l.noSpeech).map { it.copy(lang = l.lang) }
             }
         }
     }.filter { it.endMs > it.startMs }

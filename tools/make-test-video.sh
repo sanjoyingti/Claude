@@ -18,3 +18,12 @@ ffmpeg -v error -y -i jfk.wav -i jfk.wav -i jfk.wav -i jfk.wav -i jfk.wav -i jfk
   -map "[out]" -ar 44100 -ac 2 track.wav
 ffmpeg -v error -y -f lavfi -t 150 -i "testsrc=size=640x360:rate=25" -i track.wav \
   -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 128k -shortest "$OUT"
+
+# Second video: a Japanese sentence, a hiss, an English sentence, a knock-like bang. For the fast engine, the sound
+# captions and the offline translation.
+curl -sSL -f -o ja.wav https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/test_wavs/ja.wav
+ffmpeg -v error -y -i ja.wav -f lavfi -t 3 -i "anoisesrc=color=violet:amplitude=0.3:sample_rate=16000" -i jfk.wav -i ja.wav \
+  -filter_complex "[0]adelay=2000[a];[1]adelay=12000[b];[2]adelay=18000[c];[3]adelay=33000[d];[a][b][c][d]amix=inputs=4:normalize=0,apad,atrim=0:45[out]" \
+  -map "[out]" -ar 44100 -ac 2 track2.wav
+ffmpeg -v error -y -f lavfi -t 45 -i "testsrc=size=640x360:rate=25" -i track2.wav \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 128k -shortest scene.mp4

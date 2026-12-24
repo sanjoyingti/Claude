@@ -88,22 +88,16 @@ class ModelManager(context: Context) {
     }
 }
 
-/** Meta's 1,600+ language model (Omnilingual ASR). */
-object WorldModel {
-    private const val REPO =
-        "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/main"
-    private val FILES = listOf("model.int8.onnx" to 364_904_448L, "tokens.txt" to 200_000L)
+/** A speech model made of several files. */
+abstract class ModelPack(private val repo: String, private val folder: String, private val files: List<Pair<String, Long>>) {
     val progress = MutableStateFlow<Float?>(null)
     val error = MutableStateFlow<String?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
 
-    fun dir(ctx: Context) = File(ctx.applicationContext.filesDir, "models/omnilingual").apply { mkdirs() }
+    fun dir(ctx: Context) = File(ctx.applicationContext.filesDir, "models/$folder").apply { mkdirs() }
 
-    fun isReady(ctx: Context): Boolean {
-        val d = dir(ctx)
-        return File(d, "model.int8.onnx").length() > 300_000_000 && File(d, "tokens.txt").length() > 1000
-    }
+    fun isReady(ctx: Context): Boolean = dir(ctx).let { d -> files.all { (name, size) -> File(d, name).length() > size * 4 / 5 } }
 
     fun download(ctx: Context) {
         if (job?.isActive == true) return
@@ -112,12 +106,12 @@ object WorldModel {
             error.value = null
             progress.value = 0f
             try {
-                val total = FILES.sumOf { it.second }.toFloat()
+                val total = files.sumOf { it.second }.toFloat()
                 var before = 0L
-                for ((name, size) in FILES) {
+                for ((name, size) in files) {
                     val f = File(d, name)
-                    if (f.length() <= size / 2) {
-                        val done = fetch("$REPO/$name", f, size) { n, _ -> progress.value = ((before + n) / total).coerceAtMost(0.99f) }
+                    if (f.length() <= size * 4 / 5) {
+                        val done = fetch("$repo/$name", f, size) { n, _ -> progress.value = ((before + n) / total).coerceAtMost(0.99f) }
                         if (!done) return@launch
                     }
                     before += size
@@ -138,4 +132,18 @@ object WorldModel {
         cancel()
         dir(ctx).listFiles()?.forEach { it.delete() }
     }
+}
+
+/** Meta's 1,600+ language model (Omnilingual ASR). */
+object WorldModel : ModelPack(
+    "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/main",
+    "omnilingual", listOf("model.int8.onnx" to 364_904_448L, "tokens.txt" to 60_000L),
+)
+
+/** SenseVoice: writes a whole part down in one go instead of word by word, so it is many times faster than Whisper. */
+object FastModel : ModelPack(
+    "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main",
+    "fast", listOf("model.int8.onnx" to 239_233_841L, "tokens.txt" to 315_894L),
+) {
+    val LANGUAGES = setOf("JA", "ZH", "KO", "YUE", "EN")
 }

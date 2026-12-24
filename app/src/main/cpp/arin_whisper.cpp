@@ -73,6 +73,22 @@ Java_com_arin_player_engine_WhisperLib_initContext(JNIEnv *env, jobject, jstring
     return (jlong) ctx;
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_arin_player_engine_WhisperLib_language(JNIEnv *env, jobject, jlong ptr, jfloatArray samples) {
+    auto *ctx = (whisper_context *) ptr;
+    if (!whisper_is_multilingual(ctx)) return nullptr;
+    std::vector<float> pcm(std::min<jsize>(env->GetArrayLength(samples), 30 * WHISPER_SAMPLE_RATE));
+    env->GetFloatArrayRegion(samples, 0, (jsize) pcm.size(), pcm.data());
+    const int threads = usable_threads();
+    if (whisper_pcm_to_mel(ctx, pcm.data(), (int) pcm.size(), threads) != 0) return nullptr;
+    std::vector<float> probs(whisper_lang_max_id() + 1);
+    const int id = whisper_lang_auto_detect(ctx, 0, threads, probs.data());
+    if (id < 0) return nullptr;
+    char out[64];
+    snprintf(out, sizeof out, "%s\t%.3f", whisper_lang_str(id), probs[id]);
+    return env->NewStringUTF(out);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_arin_player_engine_WhisperLib_freeContext(JNIEnv *, jobject, jlong ptr) {
     whisper_free((whisper_context *) ptr);

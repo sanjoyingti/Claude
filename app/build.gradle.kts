@@ -19,8 +19,8 @@ android {
         applicationId = "com.arin.player2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.18"
+        versionCode = 19
+        versionName = "1.19"
         buildConfigField("String", "UPDATE_REPO", "\"sanjoyingti/Claude\"")
         buildConfigField("String", "UPDATE_TAG", "\"latest-arin-player\"")
         ndk { abiFilters += abis }
@@ -91,7 +91,26 @@ val fetchSherpa by tasks.registering {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(fetchSherpa) }
+// The sound model (CED, Apache 2.0) is too big for the repository.
+val soundAssets = layout.projectDirectory.dir("libs/assets")
+val fetchSounds by tasks.registering {
+    val target = soundAssets.file("sounds.int8.onnx").asFile
+    outputs.file(target)
+    doLast {
+        if (!target.exists()) {
+            target.parentFile.mkdirs()
+            val url = "https://huggingface.co/k2-fsa/sherpa-onnx-ced-small-audio-tagging-2024-04-19/resolve/main/model.int8.onnx"
+            URI(url).toURL().openStream().use { i -> target.outputStream().use { i.copyTo(it) } }
+        }
+        val sha = MessageDigest.getInstance("SHA-256").digest(target.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == "ccb9f661014c047e5878a140eda1d816b5579a9ac32a196f062240872e32f489") {
+            target.delete()
+            "sound model download is damaged, run the build again"
+        }
+    }
+}
+android.sourceSets["main"].assets.srcDir(soundAssets)
+tasks.named("preBuild") { dependsOn(fetchSherpa, fetchSounds) }
 
 dependencies {
     implementation(files(sherpaAar).builtBy(fetchSherpa))

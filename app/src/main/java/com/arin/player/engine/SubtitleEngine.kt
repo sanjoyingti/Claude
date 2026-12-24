@@ -43,6 +43,12 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val detector = SileroDetector(ctx)
     private val pipeline = Pipeline(this, detector, language)
+    private val soundModel = SoundModel(ctx)
+    private val sounds = SoundCaptions(
+        SoundCaptions.readKinds(ctx.assets.open("sounds.txt").bufferedReader().use { it.readText() }), soundModel, detector,
+    )
+    private val soundWake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var soundsBroken = false
 
     val cues = MutableStateFlow<List<Cue>>(emptyList())
     val status = MutableStateFlow("Waiting for video…")
@@ -106,6 +112,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         status.value = "Getting ready…"
         updateBusy()
         repeat(WORKERS) { scope.launch { work() } }
+        scope.launch { nameSounds() }
     }
 
     fun onPosition(ms: Long) {
@@ -127,6 +134,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         lastSuccess = System.currentTimeMillis()
         updateBusy()
         repeat(WORKERS) { wake.trySend(Unit) }
+        soundWake.trySend(Unit)
     }
 
     fun stop() {
@@ -140,6 +148,8 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
                 libVlc?.release()
             }
             detector.release()
+            soundModel.release()
+            FastTranscriber.release()
             LocalTranscriber.release()
         }
     }
@@ -197,6 +207,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         save()
         updateBusy()
         repeat(WORKERS) { wake.trySend(Unit) }
+        soundWake.trySend(Unit)
     }
 
     private fun cancelJobs(range: LongRange) {
@@ -299,6 +310,50 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         save()
     }
 
+    // ---- sounds ----
+
+    /** Runs beside the listening, so the words never wait for it. */
+    private suspend fun nameSounds() {
+        while (true) {
+            val next = synchronized(this) {
+                val s = store
+                val here = (positionMs / PIECE_MS).toInt().coerceIn(0, pieces - 1)
+                if (paused || s == null) null
+                else ((here until pieces) + (0 until here)).firstOrNull { !s.sounds[it] }?.let { it to s.generation }
+            }
+            if (next == null) {
+                updateBusy()
+                withTimeoutOrNull(5000) { soundWake.receive() }
+                continue
+            }
+            val (i, generation) = next
+            try {
+                val start = edge(i)
+                val end = if (i == pieces - 1) durationMs + 10_000 else edge(i + 1)
+                val made = soundsIn(start, end)
+                synchronized(this) { store?.commitSounds(i, start, if (i == pieces - 1) Long.MAX_VALUE else end, made, generation) }
+                publish()
+                save()
+                idleStatus()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                delay(10_000)
+            } catch (e: Throwable) {
+                // without the sound model the words still come
+                soundsBroken = true
+                updateBusy()
+                return
+            }
+        }
+    }
+
+    private suspend fun soundsIn(start: Long, end: Long): List<Cue> {
+        val from = maxOf(0, start - 1500)
+        val pcm = readAudio(from, end + 1500) ?: return emptyList()
+        return sounds.find(pcm).map { Cue(from + it.startMs, from + it.endMs, it.text, "") }.filter { it.midMs in start until end }
+    }
+
     private suspend fun runJob(job: RangeJob) {
         try {
             val r = job.range
@@ -317,8 +372,9 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
                 val pcm = readAudio(from, b + around)
                 if (pcm != null) {
                     val res = pipeline.run(pcm, from, a, b, job.attempt)
-                    val cues = toCues(res.lines, res.lang).filter { it.midMs in a..b }
-                    made += cues.size
+                    val words = toCues(res.lines, res.lang).filter { it.midMs in a..b }
+                    made += words.size
+                    val cues = words + if (soundsBroken) emptyList() else soundsIn(a, b)
                     synchronized(this) { if (!job.cancelled) store?.commitRange(a..b, cues) }
                     publish()
                 }
@@ -444,7 +500,11 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
                     add(CloudflareTranscriber(settings.cfAccountId, settings.cfToken))
                 }
             }
-            if (mode != EngineMode.CLOUD && local != null) add(local)
+            if (mode != EngineMode.CLOUD) {
+                val known = language.whisper?.uppercase()
+                if (FastModel.isReady(ctx) && (known == null || known in FastModel.LANGUAGES)) add(FastTranscriber(ctx, local, ::mainLanguage))
+                if (local != null) add(local)
+            }
         }
         check(all.isNotEmpty()) {
             when {
@@ -530,7 +590,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
 
     private fun updateBusy() {
         val s = store
-        busy.value = s != null && !paused && synchronized(this) { jobs.isNotEmpty() || s.doneCopy().any { !it } }
+        busy.value = s != null && !paused && synchronized(this) { jobs.isNotEmpty() || s.doneCopy().any { !it } || (!soundsBroken && s.sounds.any { !it }) }
     }
 
     private fun updateEta(s: SubtitleStore) {
@@ -556,6 +616,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         if (status.value.startsWith("⚠") && failed > 0) return
         if (jobs.isNotEmpty()) return
         when {
+            all && !soundsBroken && synchronized(this) { s.sounds.any { !it } } -> status.value = "✓ Words ready · adding sounds…"
             all -> if (!status.value.startsWith("✓ Made") && !status.value.startsWith("No speech")) status.value = READY
             failed > 0 -> status.value = "Retrying $failed part(s) shortly…"
         }

@@ -10,5 +10,7 @@ data class Cue(
     val lang: String,
     val words: List<Word> = emptyList(),
 ) {
+    /** "[screaming]": a sound, not words. */
+    val isSound: Boolean get() = lang.isEmpty() && text.startsWith("[")
     val midMs: Long get() = (startMs + endMs) / 2
 }

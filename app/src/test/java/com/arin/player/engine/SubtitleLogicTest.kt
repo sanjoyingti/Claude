@@ -90,14 +90,14 @@ class SubtitleLogicTest {
         assertTrue("One" in texts && "Thank you." !in texts && "[Music]" !in texts)
     }
 
-    @Test fun missingTranslationKeepsTheOriginalLine() {
+    @Test fun missingTranslationIsNeverShownInTheOriginalLanguage() {
         val t = object : Transcriber by Forgetful(scene, emptySet(), 0) {
             override suspend fun transcribe(pcm: FloatArray, how: Listen) = Forgetful(scene, emptySet(), 0).transcribe(pcm, how).copy(lang = "HI")
         }
         val tr = object : LineTranslator {
             override suspend fun toEnglish(lines: List<String>, language: String) = lines.map { if (it == "Four") "" else "en-$it" }
         }
-        assertEquals(listOf("en-One", "en-Yes", "en-Three", "Four", "en-Last"), run(Host(listOf(t), listOf(tr))).lines.map { it.text })
+        assertEquals(listOf("en-One", "en-Yes", "en-Three", "[speaking Hindi]", "en-Last"), run(Host(listOf(t), listOf(tr))).lines.map { it.text })
     }
 
     @Test fun wordsMissingFromTheWordListDontLoseTheSentence() {
@@ -266,6 +266,40 @@ class SubtitleLogicTest {
         assertEquals("fLaC", String(f, 0, 4))
         assertTrue(f.size < scene.pcm.size * 2)
         System.getenv("FLAC_OUT")?.let { java.io.File(it).writeBytes(f); java.io.File("$it.wav").writeBytes(Wav.encode(scene.pcm)) }
+    }
+
+    @Test fun wholeSentencesAreTranslatedAndStayWithTheVoice() {
+        val lines = listOf(Line(1000, 3000, "私は昨日"), Line(3300, 5000, "学校へ行きました。"), Line(9000, 10_000, "はい。"))
+        assertEquals(listOf(0..1, 2..2), English.sentences(lines, true))
+        val short = English.place("I went to school yesterday.", lines.take(2)).single()
+        assertEquals(1000L to 5000L, short.startMs to short.endMs)
+        val long = English.place("Yesterday I went to the school on the other side of the river because my friend asked me to.", lines.take(2))
+        assertEquals(2, long.size)
+        assertEquals(listOf(1000L, 3300L), long.map { it.startMs })
+        assertEquals(5000L, long.last().endMs)
+        assertNull(English.accept("学校へ行きました"))
+        assertEquals("I went to school", English.accept("I went to 学 school"))
+    }
+
+    @Test fun soundsAreNamedAtTheRightMoment() {
+        val pcm = FloatArray(16 * 30_000)
+        fun noise(from: Int, to: Int) { for (i in from * 16 until to * 16) pcm[i] = if (i % 3 == 0) 0.3f else -0.2f }
+        noise(10_300, 10_900)
+        noise(18_000, 22_000)
+        val kinds = SoundCaptions.readKinds("14\tscreaming\t0.14\te")
+        val r = SoundCaptions(kinds, { p -> if (rms(p) > 0.01f) listOf(14 to 0.6f, 0 to 0.9f) else emptyList() }, { p -> FloatArray(p.size / 512) }).find(pcm)
+        assertEquals(listOf("[screaming]", "[screaming]"), r.map { it.text })
+        assertTrue("$r", abs(r[0].startMs - 10_300) <= 100 && abs(r[1].startMs - 18_000) <= 100 && abs(r[1].endMs - 22_000) < 1200)
+    }
+
+    @Test fun soundsStayBesideTheWords() {
+        val s = SubtitleStore(1, null)
+        s.commitSounds(0, 0, 60_000, listOf(Cue(5000, 7000, "[door slams]", "")), 0)
+        s.commitPiece(0, 0, 60_000, listOf(cue(5200, "who is there"), cue(20_000, "me")), 0)
+        assertEquals(3, s.cues.size)
+        s.clear(4000L..8000L, "x")
+        s.commitSounds(0, 0, 60_000, listOf(Cue(5000, 7000, "[door slams]", "")), 0)
+        assertEquals("a part the user emptied stays empty", listOf("me"), s.cues.map { it.text })
     }
 
     @Test fun typedTimesAreRead() {

@@ -1,0 +1,499 @@
+# sound type of the model, caption, how sure it must be, e = event / c = goes on for a while
+8	shouting	0.14	e
+9	shouting	0.14	e
+10	cheering	0.14	e
+11	shouting	0.14	e
+12	shouting	0.14	e
+13	children shouting	0.14	e
+14	screaming	0.14	e
+15	whispering	0.3	e
+16	laughing	0.14	e
+17	baby laughing	0.2	e
+18	giggling	0.14	e
+19	laughing	0.14	e
+20	laughing	0.14	e
+21	laughing	0.14	e
+22	crying	0.14	e
+23	baby crying	0.14	e
+24	whimpering	0.14	e
+25	moaning	0.14	e
+26	sighing	0.14	e
+27	singing	0.25	c
+28	singing	0.25	c
+29	singing	0.25	c
+30	singing	0.25	c
+31	chanting	0.4	c
+32	singing	0.25	c
+33	singing	0.25	c
+34	singing	0.25	c
+35	singing	0.25	c
+36	rapping	0.3	c
+37	humming	0.2	e
+38	groaning	0.14	e
+39	grunting	0.14	e
+40	whistling	0.2	e
+41	heavy breathing	0.2	e
+42	wheezing	0.14	e
+43	snoring	0.145	e
+44	gasping	0.14	e
+45	panting	0.14	e
+46	snorting	0.2	e
+47	coughing	0.14	e
+48	clearing throat	0.2	e
+49	sneezing	0.14	e
+50	sniffling	0.14	e
+51	running footsteps	0.25	e
+52	shuffling	0.25	e
+53	footsteps	0.25	e
+54	chewing	0.25	e
+55	biting	0.25	e
+56	gargling	0.25	e
+57	stomach rumbling	0.25	e
+58	burping	0.25	e
+59	hiccup	0.25	e
+60	farting	0.35	e
+61	clapping	0.25	e
+62	snapping fingers	0.25	e
+63	clapping	0.25	e
+64	heartbeat	0.25	c
+65	heartbeat	0.25	c
+66	cheering	0.14	e
+67	clapping	0.25	e
+68	people talking	0.35	c
+69	people talking	0.35	c
+70	people talking	0.35	c
+71	children playing	0.25	c
+74	dog barking	0.25	e
+75	dog barking	0.25	e
+76	dog barking	0.25	e
+77	howling	0.2	e
+78	dog barking	0.25	e
+79	growling	0.2	e
+80	dog whimpering	0.2	e
+81	cat meowing	0.25	e
+82	purring	0.25	e
+83	cat meowing	0.25	e
+84	hissing	0.14	e
+85	cat meowing	0.25	e
+87	horse	0.3	e
+88	horse hooves	0.3	e
+89	horse neighing	0.25	e
+90	cow mooing	0.25	e
+91	cow mooing	0.25	e
+92	cowbell	0.25	e
+93	pig grunting	0.25	e
+94	pig grunting	0.25	e
+95	goat bleating	0.25	e
+96	goat bleating	0.25	e
+97	sheep bleating	0.25	e
+99	chickens clucking	0.25	e
+100	chickens clucking	0.25	e
+101	rooster crowing	0.25	e
+102	turkey gobbling	0.25	e
+103	turkey gobbling	0.25	e
+104	duck quacking	0.25	e
+105	duck quacking	0.25	e
+106	goose honking	0.25	e
+107	goose honking	0.25	e
+109	roaring	0.2	e
+110	roaring	0.2	e
+111	birds chirping	0.25	c
+112	birds chirping	0.25	c
+113	birds chirping	0.25	c
+114	birds chirping	0.25	c
+115	pigeon cooing	0.25	e
+116	pigeon cooing	0.25	e
+117	crow cawing	0.25	e
+118	crow cawing	0.25	e
+119	owl hooting	0.25	e
+120	owl hooting	0.25	e
+121	wings flapping	0.25	e
+122	dogs howling	0.3	e
+123	mouse squeaking	0.25	e
+124	mouse squeaking	0.25	e
+125	pattering	0.25	c
+126	insects buzzing	0.25	c
+127	crickets chirping	0.25	c
+128	insects buzzing	0.25	c
+129	insects buzzing	0.25	c
+130	insects buzzing	0.25	c
+131	insects buzzing	0.25	c
+132	frogs croaking	0.25	c
+133	frogs croaking	0.25	c
+134	hissing	0.2	e
+135	rattling	0.25	e
+136	whale calling	0.25	e
+137	music	0.4	c
+138	music	0.4	c
+139	music	0.4	c
+140	music	0.4	c
+141	music	0.4	c
+142	music	0.4	c
+143	music	0.4	c
+144	music	0.4	c
+145	music	0.4	c
+146	music	0.4	c
+147	music	0.4	c
+148	music	0.4	c
+149	music	0.4	c
+150	music	0.4	c
+151	music	0.4	c
+152	music	0.4	c
+153	music	0.4	c
+154	music	0.4	c
+155	music	0.4	c
+156	music	0.4	c
+157	music	0.4	c
+158	music	0.4	c
+159	music	0.4	c
+160	music	0.4	c
+161	music	0.4	c
+162	music	0.4	c
+163	music	0.4	c
+164	drumming	0.35	e
+165	music	0.4	c
+166	music	0.4	c
+167	drumming	0.35	e
+168	music	0.4	c
+169	music	0.4	c
+170	music	0.4	c
+171	music	0.4	c
+172	music	0.4	c
+173	music	0.4	c
+174	music	0.4	c
+175	music	0.4	c
+176	music	0.4	c
+177	music	0.4	c
+178	music	0.4	c
+179	music	0.4	c
+180	music	0.4	c
+181	music	0.4	c
+182	music	0.4	c
+183	music	0.4	c
+184	music	0.4	c
+185	music	0.4	c
+186	music	0.4	c
+187	music	0.4	c
+188	music	0.4	c
+189	music	0.4	c
+190	music	0.4	c
+191	music	0.4	c
+192	music	0.4	c
+193	music	0.4	c
+194	music	0.4	c
+195	music	0.4	c
+196	music	0.4	c
+197	music	0.4	c
+198	music	0.4	c
+199	music	0.4	c
+200	bell ringing	0.25	e
+201	bell ringing	0.25	e
+202	bells jingling	0.3	e
+203	bell ringing	0.25	e
+204	music	0.4	c
+205	chimes	0.25	e
+206	chimes	0.25	e
+207	music	0.4	c
+208	music	0.4	c
+209	music	0.4	c
+210	music	0.4	c
+211	music	0.4	c
+212	music	0.4	c
+213	music	0.4	c
+214	music	0.4	c
+215	music	0.4	c
+216	music	0.4	c
+217	music	0.4	c
+218	beatboxing	0.4	e
+219	music	0.4	c
+220	music	0.4	c
+221	music	0.4	c
+222	music	0.4	c
+223	music	0.4	c
+224	music	0.4	c
+225	music	0.4	c
+226	music	0.4	c
+227	music	0.4	c
+228	music	0.4	c
+229	music	0.4	c
+230	music	0.4	c
+231	music	0.4	c
+232	music	0.4	c
+233	music	0.4	c
+234	music	0.4	c
+235	music	0.4	c
+236	music	0.4	c
+237	music	0.4	c
+238	music	0.4	c
+239	music	0.4	c
+240	music	0.4	c
+241	music	0.4	c
+242	music	0.4	c
+243	music	0.4	c
+244	music	0.4	c
+245	music	0.4	c
+246	music	0.4	c
+247	music	0.4	c
+248	music	0.4	c
+249	music	0.4	c
+250	music	0.4	c
+251	music	0.4	c
+252	music	0.4	c
+253	music	0.4	c
+254	singing	0.3	c
+255	singing	0.3	c
+256	music	0.4	c
+257	music	0.4	c
+258	music	0.4	c
+259	music	0.4	c
+260	music	0.4	c
+261	music	0.4	c
+262	music	0.4	c
+263	music	0.4	c
+264	music	0.4	c
+265	music	0.4	c
+266	singing	0.3	c
+267	music	0.4	c
+268	music	0.4	c
+269	music	0.4	c
+270	music	0.4	c
+271	music	0.4	c
+272	music	0.4	c
+273	music	0.4	c
+274	music	0.4	c
+275	music	0.4	c
+276	music	0.4	c
+277	music	0.4	c
+278	music	0.4	c
+279	music	0.4	c
+280	music	0.4	c
+281	music	0.4	c
+282	music	0.4	c
+283	wind blowing	0.3	c
+284	leaves rustling	0.25	c
+285	wind blowing	0.3	c
+286	thunder	0.2	e
+287	thunder	0.2	e
+288	water	0.35	c
+289	rain	0.25	c
+290	rain	0.25	c
+291	rain	0.25	c
+292	stream flowing	0.25	c
+293	waterfall	0.3	c
+294	waves crashing	0.25	c
+295	waves crashing	0.25	c
+296	hissing	0.2	e
+297	gurgling	0.25	e
+298	fire crackling	0.2	c
+299	fire crackling	0.2	c
+300	vehicle passing	0.45	c
+301	boat	0.35	c
+302	boat	0.35	c
+303	boat	0.35	c
+304	boat	0.35	c
+305	boat	0.35	c
+306	vehicle passing	0.45	c
+307	vehicle passing	0.45	c
+308	horn honking	0.25	e
+309	horn honking	0.25	e
+310	car alarm	0.25	c
+311	car window	0.3	e
+312	tires screeching	0.2	e
+313	tires screeching	0.2	e
+314	vehicle passing	0.45	c
+315	race car	0.3	c
+316	vehicle passing	0.45	c
+317	air brakes	0.25	e
+318	horn honking	0.25	e
+319	reversing beeps	0.3	e
+320	ice cream truck	0.3	c
+321	vehicle passing	0.45	c
+322	siren wailing	0.25	c
+323	siren wailing	0.25	c
+324	siren wailing	0.25	c
+325	siren wailing	0.25	c
+326	motorcycle	0.3	c
+327	traffic	0.35	c
+328	train passing	0.3	c
+329	train passing	0.3	c
+330	train whistle	0.25	e
+331	train whistle	0.25	e
+332	train passing	0.3	c
+333	train wheels squealing	0.25	e
+334	train passing	0.3	c
+335	aircraft	0.35	c
+336	aircraft	0.35	c
+337	aircraft	0.35	c
+338	aircraft	0.35	c
+339	helicopter	0.3	c
+340	aircraft	0.35	c
+341	bicycle	0.3	e
+342	skateboard	0.25	e
+343	engine running	0.3	c
+344	engine running	0.3	c
+345	dental drill	0.3	e
+346	lawn mower	0.3	c
+347	chainsaw	0.3	c
+348	engine running	0.3	c
+349	engine running	0.3	c
+350	engine running	0.3	c
+351	engine starting	0.2	e
+352	engine running	0.3	c
+353	engine revving	0.25	e
+354	door	0.25	e
+355	doorbell	0.2	e
+356	doorbell	0.2	e
+357	door	0.25	e
+358	door slams	0.2	e
+359	knocking	0.2	e
+360	tapping	0.3	e
+361	squeaking	0.2	e
+362	cupboard door	0.25	e
+363	drawer	0.25	e
+364	dishes clattering	0.25	e
+365	dishes clattering	0.25	e
+366	chopping	0.25	e
+367	frying	0.25	c
+368	microwave	0.3	e
+369	blender	0.3	e
+370	water running	0.25	c
+371	water running	0.25	c
+372	water running	0.25	c
+373	hair dryer	0.3	c
+374	toilet flushing	0.25	e
+375	brushing teeth	0.25	e
+376	brushing teeth	0.25	e
+377	vacuum cleaner	0.3	c
+378	zipper	0.2	e
+379	keys jangling	0.2	e
+380	coins	0.25	e
+381	scissors	0.25	e
+382	electric shaver	0.3	c
+383	shuffling cards	0.25	e
+384	typing	0.25	c
+385	typing	0.25	c
+386	typing	0.25	c
+387	writing	0.25	e
+388	alarm ringing	0.25	c
+389	phone ringing	0.25	e
+390	phone ringing	0.25	e
+391	phone ringing	0.25	e
+392	dialing	0.25	e
+393	dial tone	0.25	e
+394	dial tone	0.25	e
+395	alarm ringing	0.25	c
+396	siren wailing	0.25	c
+397	siren wailing	0.25	c
+398	buzzer	0.25	e
+399	alarm ringing	0.25	c
+400	alarm ringing	0.25	c
+401	foghorn	0.25	e
+402	whistle blowing	0.25	e
+403	whistle blowing	0.25	e
+404	machine running	0.35	c
+405	ratchet clicking	0.25	e
+406	clock ticking	0.25	c
+407	clock ticking	0.25	c
+408	clock ticking	0.25	c
+409	machine running	0.35	c
+410	machine running	0.35	c
+411	sewing machine	0.25	c
+412	fan whirring	0.3	c
+413	fan whirring	0.3	c
+414	cash register	0.25	e
+415	printer	0.25	c
+416	camera clicks	0.2	e
+417	camera clicks	0.2	e
+418	tools	0.35	e
+419	hammering	0.25	e
+420	hammering	0.25	e
+421	sawing	0.25	e
+422	filing	0.25	e
+423	filing	0.25	e
+424	tools	0.35	e
+425	drilling	0.25	e
+426	explosion	0.35	e
+427	gunshots	0.25	e
+428	gunshots	0.25	e
+429	gunshots	0.25	e
+430	gunshots	0.25	e
+431	gunshots	0.25	e
+432	fireworks	0.25	e
+433	fireworks	0.25	e
+434	popping	0.25	e
+435	explosion	0.35	e
+436	explosion	0.35	e
+437	wood cracking	0.25	e
+438	chopping	0.25	e
+439	wood cracking	0.25	e
+440	wood cracking	0.25	e
+441	glass clinking	0.25	e
+442	glass clinking	0.25	e
+443	glass shattering	0.15	e
+444	splashing	0.25	e
+445	splashing	0.25	e
+446	splashing	0.25	e
+447	squelching	0.2	e
+448	dripping	0.2	c
+449	pouring	0.2	e
+450	trickling	0.2	e
+451	water gushing	0.2	e
+452	pouring	0.2	e
+453	hissing	0.2	e
+454	pump	0.25	e
+455	stirring	0.25	e
+456	boiling	0.25	c
+457	sonar ping	0.3	e
+458	arrow	0.25	e
+459	whooshing	0.2	e
+460	thud	0.2	e
+461	thud	0.2	e
+465	ball bouncing	0.25	e
+466	bang	0.2	e
+467	slapping	0.18	e
+468	hitting	0.2	e
+469	crashing	0.2	e
+470	breaking	0.2	e
+471	ball bouncing	0.25	e
+472	whip cracking	0.2	e
+473	flapping	0.2	e
+474	scratching	0.2	e
+475	scraping	0.2	e
+476	rubbing	0.2	e
+477	rolling	0.25	e
+478	crushing	0.2	e
+479	crumpling	0.2	e
+480	tearing	0.2	e
+481	beeping	0.25	e
+482	ping	0.25	e
+483	ding	0.25	e
+484	clanging	0.2	e
+485	squealing	0.18	e
+486	creaking	0.2	e
+487	rustling	0.2	e
+488	whirring	0.25	c
+489	clattering	0.2	e
+490	sizzling	0.2	c
+491	clicking	0.35	e
+492	clicking	0.35	e
+493	rumbling	0.25	c
+494	plop	0.25	e
+495	jingling	0.25	e
+496	humming sound	0.3	c
+497	zing	0.25	e
+498	boing	0.25	e
+499	crunching	0.2	e
+501	tone	0.4	c
+503	tone	0.4	c
+505	throbbing	0.3	c
+513	noise	0.35	c
+515	hissing	0.145	e
+516	humming sound	0.3	c
+517	noise	0.35	c
+519	noise	0.35	c
+520	hissing	0.145	e
+521	hissing	0.145	e
+522	throbbing	0.3	c
+523	vibrating	0.25	c
+524	television	0.4	c
+525	radio	0.4	c

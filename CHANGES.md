@@ -1,8 +1,7 @@
-Arin player 1.18
+Arin player 1.19
 
-- The open video stays open: when Android ends or refreshes the app in the background, it comes back with the same video at the same moment.
-- Making subtitles goes on by itself when Android has ended the app, from the last finished part.
-- The app no longer stops itself after 15 minutes of waiting for a free limit in the background.
-- Uses much less memory while making subtitles online.
-- Fixed a fault in the speech library that could end the whole app on very short sounds. Subtitle work also leaves more processor time for the video.
-- The end of Settings shows when and why the app was last interrupted, if it was.
+- New fast offline engine for Japanese, Chinese, Korean, Cantonese and English (Settings, Offline model, "Fast"). Many times faster than the Whisper models.
+- Sounds get subtitles too: [screaming], [hissing], [shouting], [laughing], [door slams], [music] and many more, always on the phone, also for videos that already have subtitles.
+- Subtitles are always in English. A line can no longer stay in the original language.
+- Offline translation works with whole sentences instead of single lines, so it is more accurate, and starts and ends with the voice.
+- Whisper models no longer find out the language again and again.

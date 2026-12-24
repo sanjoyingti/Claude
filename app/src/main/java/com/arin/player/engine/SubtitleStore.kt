@@ -10,6 +10,7 @@ import com.arin.player.data.UndoStep
  */
 class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
     val done = BooleanArray(pieces)
+    val sounds = BooleanArray(pieces)
     var cues: List<Cue> = saved?.cues.orEmpty()
         private set
     private var userOwned: List<LongRange> = saved?.deleted.orEmpty()
@@ -21,13 +22,20 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
 
     init {
         saved?.done?.forEach { if (it in done.indices) done[it] = true }
+        saved?.sounds?.forEach { if (it in done.indices) sounds[it] = true }
+        // older versions sometimes left a line in the original language: that piece is made again
+        val foreign = cues.filter { English.foreignShare(it.text) > 0.1f && !owned(it) }
+        if (foreign.isNotEmpty() && pieces > 0) {
+            foreign.forEach { done[(it.midMs / PIECE_MS).toInt().coerceIn(0, pieces - 1)] = false }
+            cues = cues - foreign.toSet()
+        }
     }
 
     @get:Synchronized
     val undoLabel: String? get() = undo.lastOrNull()?.label
 
     @Synchronized
-    fun snapshot() = SavedSubtitles(done.indices.filter { done[it] }.toSet(), cues, userOwned, undo.toList())
+    fun snapshot() = SavedSubtitles(done.indices.filter { done[it] }.toSet(), cues, userOwned, undo.toList(), sounds.indices.filter { sounds[it] }.toSet())
 
     @Synchronized
     fun doneCopy(): BooleanArray = done.copyOf()
@@ -40,7 +48,7 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
     fun commitPiece(i: Int, start: Long, end: Long, made: List<Cue>, generation: Int, redo: Boolean = false) {
         if (generation != this.generation) return
         val window = start until end
-        val old = cues.filter { window.has(it) && !owned(it) && !(it.startMs < start) }
+        val old = cues.filter { !it.isSound && window.has(it) && !owned(it) && !(it.startMs < start) }
         done[i] = true
         // a second look must never leave less than there was
         if (redo && spoken(made.filter { window.has(it) }) < spoken(old) * 0.8) return
@@ -49,10 +57,20 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
         put(keep + fresh)
     }
 
+    /** The sounds of a piece; they stand beside what is spoken. */
+    @Synchronized
+    fun commitSounds(i: Int, start: Long, end: Long, made: List<Cue>, generation: Int) {
+        if (generation != this.generation) return
+        val window = start until end
+        sounds[i] = true
+        put(cues.filterNot { it.isSound && window.has(it) && !owned(it) } + made.filter { window.has(it) && !owned(it) })
+    }
+
     private fun spoken(l: List<Cue>) = l.sumOf { it.text.count(Char::isLetterOrDigit) }.toDouble()
 
     /** Lines from two neighbouring pieces can be the same sentence heard twice. */
     private fun isThere(c: Cue, keep: List<Cue>, inOwnWindow: Boolean): Boolean = keep.any { k ->
+        if (k.isSound) return@any false
         val overlap = minOf(k.endMs, c.endMs) - maxOf(k.startMs, c.startMs)
         val shorter = minOf(k.endMs - k.startMs, c.endMs - c.startMs).coerceAtLeast(1)
         val near = overlap > -700
@@ -92,6 +110,7 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
         cues = emptyList()
         userOwned = emptyList()
         done.fill(false)
+        sounds.fill(false)
     }
 
     @Synchronized
@@ -100,7 +119,10 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
         val range = s.startMs..s.endMs
         if (s.done != null) {
             generation++
-            for (i in done.indices) done[i] = i in s.done
+            for (i in done.indices) {
+                done[i] = i in s.done
+                sounds[i] = done[i]
+            }
             cues = s.cues
         } else {
             put(cues.filterNot { range.has(it) } + s.cues)
@@ -111,6 +133,7 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
 
     private companion object {
         const val MAX_UNDO = 20
+        const val PIECE_MS = 60_000L
     }
 }
 

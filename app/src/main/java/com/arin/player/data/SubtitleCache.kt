@@ -22,6 +22,8 @@ data class SavedSubtitles(
     val cues: List<Cue>,
     val deleted: List<LongRange> = emptyList(),
     val undo: List<UndoStep> = emptyList(),
+    /** Pieces in which the sounds are named too. */
+    val sounds: Set<Int> = emptySet(),
 )
 
 /** Finished subtitles, one JSON file per video, so a video is never transcribed twice. */
@@ -49,6 +51,7 @@ class SubtitleCache(filesDir: File) {
                     )
                 }
             }.orEmpty(),
+            sounds = o.optJSONArray("sounds")?.let(::ints).orEmpty(),
         )
     }.getOrNull()
 
@@ -57,6 +60,7 @@ class SubtitleCache(filesDir: File) {
             .put("v", 2)
             .put("done", JSONArray(s.done.sorted()))
             .put("cues", json(s.cues))
+            .put("sounds", JSONArray(s.sounds.sorted()))
             .put("deleted", jsonRanges(s.deleted))
             .put("undo", JSONArray().also { a ->
                 s.undo.forEach { u ->

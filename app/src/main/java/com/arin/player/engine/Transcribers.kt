@@ -37,6 +37,9 @@ interface Transcriber {
     /** Longest audio this engine hears in one go; it then gets only the parts with voices. 0 = takes whole pieces. */
     val windowMs: Long get() = 0
 
+    /** Finds out the language of every sentence by itself; it need not be told. */
+    val mixed: Boolean get() = false
+
     /** Works over the internet, where every request counts against a limit. */
     val remote: Boolean get() = id.startsWith("cloud")
 
@@ -47,6 +50,9 @@ interface Transcriber {
 }
 
 interface LineTranslator {
+    /** Translates every text on its own, so it needs whole sentences instead of single lines. */
+    val wholeSentences: Boolean get() = false
+
     /** One English line per input line; an empty string where the translation is missing. */
     suspend fun toEnglish(lines: List<String>, language: String): List<String>
 }

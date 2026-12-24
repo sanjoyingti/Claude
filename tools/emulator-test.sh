@@ -111,6 +111,21 @@ control "Play/Pause"; sleep 3; shot 10-playing-again
 
 for s in 4-muted 6-back-in-app 10-playing-again; do say "picture in $s: $(python3 tools/picture.py report/$s.png)%"; done
 
+# the fast engine, the sounds and the translation, offline, on the second video
+adb shell am force-stop $P
+adb shell mkdir -p /data/data/$P/files/models/fast
+adb push fast-model.int8.onnx /data/data/$P/files/models/fast/model.int8.onnx > /dev/null
+adb push fast-tokens.txt /data/data/$P/files/models/fast/tokens.txt > /dev/null
+adb push scene.mp4 /data/data/$P/files/scene.mp4 > /dev/null
+adb shell "rm -f /data/data/$P/files/subs/*; chown -R $OWNER:$OWNER /data/data/$P/files; restorecon -R /data/data/$P/files"
+adb shell am start -W -n $P/com.arin.player.MainActivity -a android.intent.action.VIEW -d "file:///data/data/$P/files/scene.mp4" > /dev/null
+T1=$SECONDS
+for i in $(seq 1 100); do [ "$(subs | python3 tools/count.py done)" = 1 ] && break; sleep 1; done
+say "fast engine: words of the 45 s scene ready after $((SECONDS - T1)) s"
+sleep 12; shot 13-scene
+subs > report/scene.json
+subs | python3 tools/count.py scene | tee -a $R
+
 adb logcat -d > report/logcat.txt
 grep -E "FATAL EXCEPTION|signal 11|Fatal signal|ANR in $P" -A15 report/logcat.txt | head -60 >> $R
 if grep -qE "FATAL EXCEPTION|Fatal signal|ANR in $P" report/logcat.txt; then say "RESULT: FAIL crash"
@@ -120,6 +135,7 @@ elif [ "$MID" -ge "$LINES" ] || [ "$NOW" -le "$MID" ] || [ "$UNDONE" != "$LINES"
 elif [ "$PROBLEM" != shown ] || [ "${IN0% *}" = 0 ] || [ "${IN1% *}" != 0 ] || [ "${IN2% *}" = 0 ] || [ "${IN0#* }" != "${IN1#* }" ] || [ "${IN0#* }" != "${IN2#* }" ]; then say "RESULT: FAIL typed times"
 elif ! grep -q "mute: tapped" $R; then say "RESULT: FAIL mute"
 elif [ -z "$PID2" ] || [ "$KEPT" != yes ]; then say "RESULT: FAIL background end"
+elif ! grep -q "scene: OK" $R; then say "RESULT: FAIL second video"
 elif [ "$PLAYED" != yes ]; then say "RESULT: FAIL the video didn't start"
 elif grep -qE "picture in .*: [0-9]?%" $R; then say "RESULT: FAIL black picture"
 else say "RESULT: PASS"; fi
