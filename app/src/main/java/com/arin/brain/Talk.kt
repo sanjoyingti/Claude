@@ -301,6 +301,7 @@ object Talk {
                 if (state != "working") steps.forEach { if (it.state == "run") it.state = "ok" }
             }
             "step" -> m.lane(n).let { l ->
+                if (l.note == "Starting") l.note = "At work"
                 val id = e.optString("id"); val s = l.steps.firstOrNull { it.id == id } ?: Step(id, e.optString("kind"), e.optString("title")).also { l.steps += it }
                 if (e.optString("title").isNotEmpty()) s.title = e.optString("title"); if (e.has("state")) s.state = e.optString("state"); if (e.has("code") && !e.isNull("code")) s.code = e.optInt("code"); if (e.has("out")) s.out = e.optString("out"); if (e.has("diff")) s.diff = e.optString("diff"); if (e.has("secs")) s.secs = e.optDouble("secs")
             }

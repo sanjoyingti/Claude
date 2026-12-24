@@ -27,6 +27,10 @@ class Term:
         self.fd = master
         self.size(cols, rows)
         argv = ["bash", "-lc", cmd] if cmd else ["bash", "-l"]
+        try:  # Ubuntu's own start file asks for the names of Android's groups, which have none, and says so at every start
+            open(os.path.join(env.get("HOME") or "/root", ".hushlogin"), "a").close()
+        except OSError:
+            pass
 
         def mine():
             os.setsid()
