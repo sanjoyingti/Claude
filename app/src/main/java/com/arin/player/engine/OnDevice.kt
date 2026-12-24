@@ -131,9 +131,7 @@ internal fun parseWhisper(raw: String, english: Boolean): ChunkResult {
             cur.append(text)
         }
         flush(at + 250 + 60L * cur.length)
-        // ... unless they all fall on one moment
-        val usable = words.takeIf { s.text.length < 12 || at - it.firstOrNull().let { w -> w?.startMs ?: at } >= s.text.length * 20L }
-        LineBuilder.fromSegment(s.t0, s.t1, s.text, usable.orEmpty(), textLang, s.logProb, s.noSpeech)
+        LineBuilder.fromSegment(s.t0, s.t1, s.text, words, textLang, s.logProb, s.noSpeech)
             .map { if (english) it.copy(words = emptyList()) else it }
     }
     val conf = if (segs.isEmpty()) 0f else segs.map { it.logProb }.average().toFloat()

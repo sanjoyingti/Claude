@@ -286,7 +286,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
     private suspend fun runJob(job: RangeJob) {
         try {
             val r = job.range
-            val made = ArrayList<Cue>()
+            var made = 0
             // long parts are done in portions, cut where nobody speaks
             var a = r.first
             while (a < r.last && !job.cancelled) {
@@ -301,14 +301,16 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
                 val pcm = readAudio(from, b + around)
                 if (pcm != null) {
                     val res = pipeline.run(pcm, from, a, b, job.attempt)
-                    made += toCues(res.lines.filter { it.midMs in a..b }, res.lang)
+                    val cues = toCues(res.lines, res.lang).filter { it.midMs in a..b }
+                    made += cues.size
+                    synchronized(this) { if (!job.cancelled) store?.commitRange(a..b, cues) }
+                    publish()
                 }
                 a = b
             }
             synchronized(this) {
                 if (!job.cancelled) {
-                    store?.commitRange(r, made)
-                    status.value = if (made.isEmpty()) "No speech heard at ${times(r)}" else "✓ Made ${times(r)} again"
+                    status.value = if (made == 0) "No speech heard at ${times(r)}" else "✓ Made ${times(r)} again"
                 }
             }
             lastSuccess = System.currentTimeMillis()

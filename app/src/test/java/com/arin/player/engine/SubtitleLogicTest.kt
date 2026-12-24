@@ -179,6 +179,14 @@ class SubtitleLogicTest {
         assertEquals(listOf(100L, 700L, 1200L), r.lines.single().words.map { it.startMs })
     }
 
+    @Test fun bunchedWordsAreSharedOut() {
+        val w = listOf("Ask", "what", "you", "can", "do").map { Word(1000, 1080, it) } + Word(5000, 5300, "now.")
+        assertTrue(LineBuilder.bunched(w))
+        val s = LineBuilder.spread(w)
+        assertEquals(w.map { it.text }, s.map { it.text })
+        assertTrue(!LineBuilder.bunched(s) && s[4].endMs in 2000..5000 && s[5].startMs == 5000L)
+    }
+
     @Test fun cloudSpeaksWhisperAndChat() = runBlocking {
         val server = okhttp3.mockwebserver.MockWebServer()
         val body = JSONObject().put("ok", true).toString()

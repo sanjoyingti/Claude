@@ -27,8 +27,13 @@ data class ChunkResult(val lang: String, val lines: List<Line>, val confidence: 
 object LineBuilder {
     private const val MAX_LINE_MS = 5500
     private const val PAUSE_MS = 600
+    private const val BUNCH = 5
     private val NO_SPACE = setOf("JA", "ZH", "YUE", "TH", "LO", "MY", "KM", "BO")
     private val SENTENCE_END = Regex("[.?!。？！…।][\"'”’)」』]*$")
+
+    private val SHORT_FORM = Regex("(^|\\s)(Mr|Mrs|Ms|Dr|St|Prof|Sr|Jr|vs|\\p{Lu})\\.$")
+
+    private fun endsSentence(s: String) = SENTENCE_END.containsMatchIn(s) && !SHORT_FORM.containsMatchIn(s)
 
     fun isNoSpace(lang: String) = lang in NO_SPACE
 
@@ -53,9 +58,35 @@ object LineBuilder {
                 if (pause > PAUSE_MS || tooLong) flush()
             }
             cur += w
-            if (SENTENCE_END.containsMatchIn(w.text) && cur.last().endMs - cur.first().startMs > 700) flush()
+            if (endsSentence(w.text) && cur.last().endMs - cur.first().startMs > 700) flush()
         }
         flush()
+        return out
+    }
+
+    /** Many words on one moment: the model lost track of the time there. */
+    fun bunched(words: List<Word>) = words.windowed(BUNCH).any { it.last().startMs - it.first().startMs < 40L * BUNCH }
+
+    /** Shares bunched words out over the time it takes to say them, up to the next word with a time of its own. */
+    fun spread(words: List<Word>): List<Word> {
+        val out = words.toMutableList()
+        var i = 0
+        while (i < out.size) {
+            var j = i
+            while (j + 1 < out.size && out[j + 1].startMs - out[j].startMs < 40) j++
+            if (j - i + 1 >= 4) {
+                val letters = (i..j).sumOf { out[it].text.length + 1 }
+                val room = (out.getOrNull(j + 1)?.startMs ?: Long.MAX_VALUE) - out[i].startMs
+                val total = minOf(letters * 60L, room)
+                var t = out[i].startMs
+                for (k in i..j) {
+                    val d = maxOf(total * (out[k].text.length + 1) / letters, 20)
+                    out[k] = Word(t, t + d, out[k].text)
+                    t += d
+                }
+            }
+            i = j + 1
+        }
         return out
     }
 
@@ -67,7 +98,7 @@ object LineBuilder {
             val p = out.lastOrNull()
             val fits = p != null && p.words.isNotEmpty() && l.words.isNotEmpty() &&
                 (l.words.size <= 2 || p.words.size <= 2) && l.startMs - p.endMs <= PAUSE_MS &&
-                p.text.length + l.text.length < 80 && l.endMs - p.startMs <= 7000 && !SENTENCE_END.containsMatchIn(p.text)
+                p.text.length + l.text.length < 80 && l.endMs - p.startMs <= 7000 && !endsSentence(p.text)
             if (fits) {
                 val words = (p!!.words + l.words).sortedBy { it.startMs }
                 out[out.size - 1] = p.copy(endMs = maxOf(p.endMs, l.endMs), text = words.joinToString(" ") { it.text }, words = words)

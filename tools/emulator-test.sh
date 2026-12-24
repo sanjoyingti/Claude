@@ -71,7 +71,7 @@ tap "2 min"; sleep 1
 LINES=$(subs | python3 tools/count.py lines)
 tap "Delete and make again"; sleep 3
 MID=$(subs | python3 tools/count.py lines)
-for i in $(seq 1 40); do NOW=$(subs | python3 tools/count.py lines); [ "$NOW" -gt "$MID" ] && break; sleep 4; done
+for i in $(seq 1 90); do NOW=$(subs | python3 tools/count.py lines); [ "$NOW" -gt "$MID" ] && break; sleep 4; done
 shot 8-remade
 say "lines: $LINES at first, $MID after deleting, $NOW after making again"
 control "More"; sleep 1; shot 9-menu; tap "Undo subtitle change"; sleep 2

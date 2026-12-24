@@ -124,11 +124,18 @@ class Pipeline(
         val all = how.attempt > 0 && audio.durationMs() <= t.windowMs
         val windows = if (all) listOf(0L..audio.durationMs()) else map.windows(t.windowMs - 1000)
         val batches = Splice.batches(windows, t.windowMs)
-        suspend fun hear(batch: List<LongRange>, how: Listen): ChunkResult {
+        suspend fun hearOnce(batch: List<LongRange>, how: Listen): ChunkResult {
             val splice = Splice(audio, batch)
             val speech = batch.flatMapIndexed { i, w -> map.spans(w.first, w.last, 500).map { splice.toSplice(i, it) } }
             val r = t.transcribe(splice.pcm, how.copy(speech = speech))
             return r.copy(lines = splice.back(r.lines, r.lang))
+        }
+        suspend fun hear(batch: List<LongRange>, how: Listen): ChunkResult {
+            val r = hearOnce(batch, how)
+            if (batch.size == 1 || !LineBuilder.bunched(r.lines.flatMap { it.words })) return r
+            // it mixed the parts up: one at a time then
+            val each = batch.map { hearOnce(listOf(it), how.copy(forceLang = how.forceLang ?: r.lang)) }
+            return r.copy(lines = each.flatMap { it.lines })
         }
         if (batches.isEmpty()) return ChunkResult("", emptyList())
         val heard = batches.map { hear(it, how) }
@@ -141,7 +148,10 @@ class Pipeline(
         }
         val weight = same.sumOf { it.lines.size }.coerceAtLeast(1)
         val confidence = same.sumOf { it.confidence.toDouble() * it.lines.size } / weight
-        return ChunkResult(lang, same.flatMap { it.lines }.sortedBy { it.startMs }, confidence.toFloat())
+        val lines = same.flatMap { it.lines }.flatMap { l ->
+            if (LineBuilder.bunched(l.words)) LineBuilder.fromWords(LineBuilder.spread(l.words), lang, l.confidence, l.noSpeech) else listOf(l)
+        }
+        return ChunkResult(lang, lines.sortedBy { it.startMs }, confidence.toFloat())
     }
 
     /** More text than anyone can say in that time: the model lost track of the time. */

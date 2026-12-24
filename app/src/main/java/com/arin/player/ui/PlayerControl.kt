@@ -40,6 +40,7 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
     var onEnded: () -> Unit = {}
 
     private var released = false
+    private var repainting = false
     private var pfd: ParcelFileDescriptor? = null
     private var pendingSeek = -1L
     private var seekAt = 0L
@@ -75,7 +76,12 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         runCatching { pfd?.close() }
     }
 
-    fun togglePlay() = if (player.isPlaying) player.pause() else player.play()
+    fun togglePlay() = if (repainting) {
+        // Play was pressed during the short silent start: simply go on
+        repainting = false
+        if (!muted) player.setVolume(100)
+        Unit
+    } else if (player.isPlaying) player.pause() else player.play()
 
     fun setMute(on: Boolean) {
         muted = on
@@ -125,6 +131,10 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
     }
 
     fun seekTo(ms: Long) {
+        if (repainting) {
+            repainting = false
+            if (!muted) player.setVolume(100)
+        }
         val length = if (lenMs > 0) lenMs else player.length
         val t = ms.coerceIn(0, if (length > 2000) length - 1500 else Long.MAX_VALUE)
         posMs = t
@@ -136,10 +146,21 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         if (!player.isPlaying) player.play()
     }
 
-    /** A paused video has no picture after coming back to the app until it is asked for the same moment again. */
+    /** A paused video has no picture after coming back to the app until it plays for a moment, here without sound. */
     fun repaint() {
-        if (released || player.isPlaying || player.media == null || pendingSeek >= 0) return
-        if (source.isLocal && player.isSeekable) player.time = posMs
+        if (released || !source.isLocal || player.isPlaying || pendingSeek >= 0 || lenMs <= 0 || posMs >= lenMs - 1500) return
+        val at = posMs
+        repainting = true
+        player.setVolume(0)
+        player.play()
+        layout.postDelayed({
+            if (!released && repainting) {
+                player.pause()
+                player.time = at
+                layout.postDelayed({ if (!released && !muted) player.setVolume(100) }, 150)
+            }
+            repainting = false
+        }, 350)
     }
 
     private fun onEvent(e: MediaPlayer.Event) {
