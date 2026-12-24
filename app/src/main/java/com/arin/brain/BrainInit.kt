@@ -25,6 +25,7 @@ class BrainInit : ContentProvider() {
         val app = context?.applicationContext as? Application ?: return true
         Prefs.load(app)
         Themes.load()
+        wake()
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(a: Activity) {
                 if (a is MainActivity) Nav.activity = java.lang.ref.WeakReference(a)
@@ -39,6 +40,12 @@ class BrainInit : ContentProvider() {
         })
         return true
     }
+
+    /**
+     * Everything that keeps the state of the screens in one place is made here, before the first page is drawn. If one were made by
+     * the AI's thread while a page is being drawn, the page would meet a state that is newer than itself, and Android closes the app.
+     */
+    private fun wake() = listOf(Nav, Overlay, Engine, Hands, Talk, Terms, Runs, Editor, Diffs, Web, Files, Notes, Teams, Skills, Plugins, Slash, MiniApps, ThemeMaker, Vault, Dictate, Reader).size
 
     @Suppress("DEPRECATION")
     private fun keep(v: ComposeView) { v.consumeWindowInsets = false }
