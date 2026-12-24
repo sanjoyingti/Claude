@@ -45,7 +45,7 @@ class BrainInit : ContentProvider() {
      * Everything that keeps the state of the screens in one place is made here, before the first page is drawn. If one were made by
      * the AI's thread while a page is being drawn, the page would meet a state that is newer than itself, and Android closes the app.
      */
-    private fun wake() = listOf(Nav, Overlay, Engine, Hands, Talk, Terms, Runs, Editor, Diffs, Web, Files, Notes, Teams, Skills, Plugins, Slash, MiniApps, ThemeMaker, Vault, Dictate, Reader).size
+    private fun wake() = listOf(Nav, Overlay, Engine, Hands, Talk, Terms, Runs, Editor, Diffs, Web, Files, Notes, Teams, Skills, Plugins, Slash, MiniApps, ThemeMaker, Vault, Dictate, Reader, FloatService).size
 
     @Suppress("DEPRECATION")
     private fun keep(v: ComposeView) { v.consumeWindowInsets = false }

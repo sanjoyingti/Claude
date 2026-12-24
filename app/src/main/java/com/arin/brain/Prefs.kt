@@ -17,11 +17,14 @@ object Prefs {
     lateinit var app: Context
         private set
 
-    fun load(c: Context) { app = c.applicationContext; sp = app.getSharedPreferences("arin_brain", Context.MODE_PRIVATE) }
+    /** Every choice is read here, once and before the first page is drawn, so no page can meet one that is made while it is being drawn. */
+    fun load(c: Context) { app = c.applicationContext; sp = app.getSharedPreferences("arin_brain", Context.MODE_PRIVATE); all.forEach { it.st() } }
+    private val all = ArrayList<Pref<*>>()
 
     class Pref<T>(private val key: String, private val normal: T) {
+        init { all += this }
         private var state: MutableState<T>? = null
-        private fun st(): MutableState<T> = state ?: mutableStateOf(read()).also { state = it }
+        internal fun st(): MutableState<T> = state ?: mutableStateOf(read()).also { state = it }
         @Suppress("UNCHECKED_CAST")
         private fun read(): T = when (normal) {
             is String -> (sp.getString(key, normal) ?: normal) as T

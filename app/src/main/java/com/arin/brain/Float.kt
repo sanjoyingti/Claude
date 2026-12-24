@@ -37,12 +37,13 @@ class FloatService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewMod
     override fun onBind(i: Intent?): IBinder? = null
     override fun onCreate() { super.onCreate(); me = this; saved.performRestore(null); life.currentState = Lifecycle.State.RESUMED }
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int { Talk.load(); draw(); return START_STICKY }
-    override fun onDestroy() { listOf(bubble, panel, pet).forEach { v -> if (v != null) runCatching { wm.removeView(v) } }; life.currentState = Lifecycle.State.DESTROYED; if (me === this) me = null; super.onDestroy() }
+    override fun onDestroy() { listOf(bubble, panel, pet).forEach { v -> if (v != null) runCatching { wm.removeView(v) } }; life.currentState = Lifecycle.State.DESTROYED; if (me === this) me = null; petShown = false; super.onDestroy() }
 
     private fun draw() {
         if (!Droid.canDrawOverlays(this) || !Prefs.floating && !(Prefs.petOver && Prefs.pet != "none")) { stopSelf(); return }
         if (Prefs.floating && bubble == null) bubble = small("bubble", 58) { open() } else if (!Prefs.floating) { bubble?.let { runCatching { wm.removeView(it) } }; bubble = null }
         val wantPet = Prefs.petOver && Prefs.pet != "none"; if (wantPet && pet == null) pet = small("pet", 66) { if (Prefs.floating) open() else startActivity(DoorActivity.intent("chat", Talk.now.id)) } else if (!wantPet) { pet?.let { runCatching { wm.removeView(it) } }; pet = null }
+        petShown = pet != null
     }
     private fun view(c: @Composable () -> Unit) = ComposeView(this).apply { setViewTreeLifecycleOwner(this@FloatService); setViewTreeSavedStateRegistryOwner(this@FloatService); setViewTreeViewModelStoreOwner(this@FloatService); setContent { Dressed(rememberPal(), c) } }
 
@@ -50,9 +51,11 @@ class FloatService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewMod
     private fun small(what: String, dp: Int, tap: () -> Unit): View {
         val d = resources.displayMetrics; val s = (dp * d.density).toInt(); val lp = WindowManager.LayoutParams(s, s, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = Prefs.raw("float_${what}_x").toIntOrNull() ?: (d.widthPixels - s - 10); y = Prefs.raw("float_${what}_y").toIntOrNull() ?: (d.heightPixels / (if (what == "pet") 2 else 4)) }
         val v = view { if (what == "pet") PetView(Prefs.pet, Modifier.fillMaxSize()) else Box(Modifier.fillMaxSize().padding(4.dp).clip(CircleShape).background(pal.panel2).border(1.dp, pal.line2, CircleShape), Alignment.Center) { if (Talk.working.isNotEmpty()) Busy(28.dp) else ArinMark(26.dp, pal.accent, pal.second) } }
-        var x0 = 0f; var y0 = 0f; var x = 0; var y = 0; var moved = false
+        var x0 = 0f; var y0 = 0f; var x = 0; var y = 0; var moved = false; var held = false; val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+        fun away() { held = true; v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); if (what == "pet") choose("none") else set(false); android.widget.Toast.makeText(this, if (what == "pet") "The pet is put away. Settings, Pet brings it back." else "The floating chat is off. Settings, Floating chat brings it back.", android.widget.Toast.LENGTH_LONG).show() }
+        val hold = Runnable { if (!moved && what == "pet") away() }
         v.contentDescription = if (what == "pet") "Arin's pet" else "Open the floating chat"
-        v.setOnTouchListener { _, e -> when (e.action) { MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; x = lp.x; y = lp.y; moved = false }; MotionEvent.ACTION_MOVE -> { val a = e.rawX - x0; val b = e.rawY - y0; if (Math.abs(a) + Math.abs(b) > 14) moved = true; if (moved) { lp.x = x + a.toInt(); lp.y = y + b.toInt(); runCatching { wm.updateViewLayout(v, lp) } } }; MotionEvent.ACTION_UP -> if (moved) { if (what == "bubble" && lp.y > d.heightPixels - s * 2 && Math.abs(lp.x + s / 2 - d.widthPixels / 2) < s) set(false) else { Prefs.raw("float_${what}_x", "${lp.x}"); Prefs.raw("float_${what}_y", "${lp.y}") } } else tap() }; true }
+        v.setOnTouchListener { _, e -> when (e.action) { MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; x = lp.x; y = lp.y; moved = false; held = false; v.postDelayed(hold, 600) }; MotionEvent.ACTION_MOVE -> { val a = e.rawX - x0; val b = e.rawY - y0; if (!moved && Math.abs(a) + Math.abs(b) > slop) { moved = true; v.removeCallbacks(hold) }; if (moved && !held) { lp.x = x + a.toInt(); lp.y = y + b.toInt(); runCatching { wm.updateViewLayout(v, lp) } } }; MotionEvent.ACTION_CANCEL -> v.removeCallbacks(hold); MotionEvent.ACTION_UP -> if (held) v.removeCallbacks(hold) else if (moved) { if (lp.y > d.heightPixels - s * 2 && (what == "pet" || Math.abs(lp.x + s / 2 - d.widthPixels / 2) < s)) away() else { Prefs.raw("float_${what}_x", "${lp.x}"); Prefs.raw("float_${what}_y", "${lp.y}") } } else { v.removeCallbacks(hold); tap() } }; true }
         wm.addView(v, lp); return v
     }
 
@@ -67,6 +70,11 @@ class FloatService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewMod
         private var me: FloatService? = null
         private fun allowed(then: () -> Unit) { val c = Prefs.app; if (Droid.canDrawOverlays(c)) then() else Nav.confirm("Allow Arin over other apps?", "Android opens its list. Choose Arin and switch it on, then come back and tap again.", "Open the list") { Nav.open(Intent(Droid.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + c.packageName))) } }
         fun set(on: Boolean) = if (on) allowed { Prefs.floating = true; go() } else { Prefs.floating = false; go() }
+        /** True while the pet sits over other apps; Arin's own pages don't show a second one then. */
+        var petShown by mutableStateOf(false)
+            private set
+        /** Another pet, or none at all: then it goes away everywhere, at once. */
+        fun choose(kind: String) { Prefs.pet = kind; if (kind == "none") Prefs.petOver = false; go() }
         fun pet(on: Boolean) = if (on) allowed { if (Prefs.pet == "none") Prefs.pet = "fox"; Prefs.petOver = true; go() } else { Prefs.petOver = false; go() }
         private fun go() { val c = Prefs.app; if (me != null) me!!.draw() else if (Prefs.floating || Prefs.petOver) runCatching { c.startService(Intent(c, FloatService::class.java)) } }
         /** When Arin opens: what was switched on comes back. */

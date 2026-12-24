@@ -130,27 +130,28 @@ fun DrawScope.pet(kind: String, p: Pal, work: Boolean, t: Float, hop: Float) {
 
 @Composable
 fun PetView(kind: String, modifier: Modifier = Modifier) {
+    if (kind == "none") return
     val p = pal; val work = Talk.working.isNotEmpty(); val a = rememberInfiniteTransition(label = "pet"); val t by a.animateFloat(0f, 1f, infiniteRepeatable(tween(if (work) 900 else 3600, easing = LinearEasing)), label = "t"); val hop = remember { Animatable(0f) }
     LaunchedEffect(work) { if (!work) { repeat(2) { hop.animateTo(1f, tween(170)); hop.animateTo(0f, tween(190)) } } }
     Canvas(modifier) { pet(kind, p, work, t, hop.value) }
 }
 
-/** The pet on Arin's own pages. It can be dragged; a tap opens the chat that is at work. */
+/** The pet on Arin's own pages. It can be dragged; a tap opens the chat that is at work; holding it, or dragging it to the bottom, puts it away. */
 @Composable
 fun Pet() {
-    if (Prefs.pet == "none") return
+    if (Prefs.pet == "none" || FloatService.petShown) return
     var x by remember { mutableFloatStateOf(Prefs.raw("pet_x").toFloatOrNull() ?: .82f) }; var y by remember { mutableFloatStateOf(Prefs.raw("pet_y").toFloatOrNull() ?: .62f) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = with(LocalDensity.current) { (maxWidth - 64.dp).toPx() }; val h = with(LocalDensity.current) { (maxHeight - 64.dp).toPx() }
         PetView(Prefs.pet, Modifier.offset { IntOffset((x * w).roundToInt(), (y * h).roundToInt()) }.size(62.dp).semantics { contentDescription = "Pet" }
-            .pointerInput(Unit) { detectDragGestures(onDragEnd = { Prefs.raw("pet_x", "$x"); Prefs.raw("pet_y", "$y") }) { c, d -> c.consume(); x = (x + d.x / w).coerceIn(0f, 1f); y = (y + d.y / h).coerceIn(0f, 1f) } }
-            .pointerInput(Unit) { detectTapGestures { Talk.working.firstOrNull()?.let { Talk.show(it) } ?: Nav.say(listOf("Nothing to do. Shall we make something?", "I am here.", "All quiet.").random()) } })
+            .pointerInput(Unit) { detectDragGestures(onDragEnd = { if (y >= .99f) { y = .62f; FloatService.choose("none"); Nav.say("The pet is put away. Settings, Pet brings it back.") } else { Prefs.raw("pet_x", "$x"); Prefs.raw("pet_y", "$y") } }) { c, d -> c.consume(); x = (x + d.x / w).coerceIn(0f, 1f); y = (y + d.y / h).coerceIn(0f, 1f) } }
+            .pointerInput(Unit) { detectTapGestures(onLongPress = { Nav.confirm("Put the pet away?", "Settings, Pet brings it back.", "Put it away") { FloatService.choose("none") } }) { Talk.working.firstOrNull()?.let { Talk.show(it) } ?: Nav.say(listOf("Nothing to do. Shall we make something?", "I am here.", "All quiet.").random()) } })
     }
 }
 
 @Composable
 fun PetPage() = Page("Pet") {
-    Hint("It sleeps while nothing happens, wakes while the AI works, and hops when the work is done.")
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) { pets.forEach { (k, n) -> Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(pal.panel).border(1.dp, if (Prefs.pet == k) pal.accent else Color.Transparent, RoundedCornerShape(18.dp)).tap(n) { Prefs.pet = k }.padding(10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) { PetView(k, Modifier.size(56.dp)); T(n, 13f) } } }
-    Spacer(Modifier.height(12.dp)); Panel { RowItem("No pet", trail = { if (Prefs.pet == "none") Icon24(Ico.check, pal.accent) }) { Prefs.pet = "none" }; Line(16.dp); TogRow("Also over other apps", "Needs Android's permission to show over other apps", Prefs.petOver) { FloatService.pet(it) } }
+    Hint("It sleeps while nothing happens, wakes while the AI works, and hops when the work is done. Tap the one you have again, hold it on the screen, or drag it to the bottom, and it goes away.")
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) { pets.forEach { (k, n) -> Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(pal.panel).border(1.dp, if (Prefs.pet == k) pal.accent else Color.Transparent, RoundedCornerShape(18.dp)).tap(n) { FloatService.choose(if (Prefs.pet == k) "none" else k) }.padding(10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) { PetView(k, Modifier.size(56.dp)); T(n, 13f) } } }
+    Spacer(Modifier.height(12.dp)); Panel { RowItem("No pet", trail = { if (Prefs.pet == "none") Icon24(Ico.check, pal.accent) }) { FloatService.choose("none") }; Line(16.dp); TogRow("Also over other apps", "Needs Android's permission to show over other apps", Prefs.petOver) { FloatService.pet(it) } }
 }
