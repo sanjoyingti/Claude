@@ -292,7 +292,7 @@ object Talk {
         val s = com.arin.data.Settings(Prefs.app)
         val apis = Engine.apis(); val (api, model) = Engine.brain()
         val names = if (files.isEmpty()) "" else "\n(Attached, in the folder attached/: " + files.joinToString { it.name } + ")"
-        val saver = when (Prefs.saver) { "auto" -> if (c.way == "one") "full" else "shared"; else -> Prefs.saver }
+        val saver = when (Prefs.saver) { "auto" -> if (c.way == "one") "lean" else "shared"; else -> Prefs.saver }
         val team = Teams.find(c.team).takeIf { c.way == "team" }
         val skills = Skills.text(text)
         val use = if (team != null) team.members.map { it.hand }.distinct() else Hands.on.filter(Hands::installed).ifEmpty { listOf("arin") }

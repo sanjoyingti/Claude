@@ -45,6 +45,10 @@ Extras: `arin help` lists commands for the phone, the browser, notes and web sea
 
 FULL = "You run inside the Android app Arin, in its own Linux (Ubuntu, you are root). `arin help` lists extra commands for the phone, the browser, notes and web search."
 
+# A chat with one harness: as short as LEAN, but it talks while it works, and its answer may be as long as it needs.
+CHAT = """You are a coding agent and assistant in a Linux terminal (Ubuntu, you are root) inside the Android app Arin.
+Answer questions directly. For work, do all that is asked: before a step say in one short sentence what you do, read what you need, make the change, check it, and go on until it is finished. `arin help` lists extra commands for the phone, the browser, notes and web search."""
+
 LEAN = """You are a coding agent in a Linux terminal (Ubuntu, you are root) inside the Android app Arin.
 Do exactly what is asked and nothing else. Read only what you need, make the change, check it, and stop. No text between steps.
 End with at most 80 words, unless you are told to write more: what you did, then 'Next:' and one suggestion. `arin help` lists extra commands for the phone, the browser, notes and web search."""
@@ -390,11 +394,16 @@ class Line:
     def own(self, w, system, msgs, tools, opts):
         if self.mode != "full":
             keep = KEEP.get(self.hand, set())
-            system = LEAN + (PATCH_HELP if any(t["name"] == "apply_patch" for t in tools) else "") + "\n" + self.system
+            system = (CHAT if getattr(self, "talks", False) else LEAN) + (PATCH_HELP if any(t["name"] == "apply_patch" for t in tools) else "") + "\n" + self.system
             tools = [{**t, "description": first_sentence(t["description"]), "parameters": slim_schema(t["parameters"])}
                      for t in tools if t["name"] in keep or t["name"].startswith("mcp")]
             msgs = [{**m, "text": cap(without_reminders(m.get("text")) if m["role"] == "user" else m.get("text") or "") if m["role"] != "assistant" else m.get("text")} for m in msgs]
             msgs = [m for m in msgs if m["role"] != "user" or m["text"] or m.get("images")]
+            if sum(len(m.get("text") or "") for m in msgs) > 24_000:  # what tools gave in earlier turns goes along as a short piece; the words of the chat stay whole
+                now = max((i for i, m in enumerate(msgs) if m["role"] == "user"), default=0)
+                msgs = [{**m, "text": m["text"][:240] + "…(older output, cut; run it again if you need it)"} if i < now and m["role"] == "tool" and len(m.get("text") or "") > 400 else m for i, m in enumerate(msgs)]
+        elif self.system and self.system not in system:  # the owner's own words go along with the harness's long prompt
+            system = (system + "\n\n" + self.system).strip()
         msgs = [{**m, "text": (m.get("text") or "").replace(self.tag, "").strip()} if m["role"] == "user" else m for m in msgs]
         for m in msgs:
             s = self.open.pop(m.get("call_id"), None) if m["role"] == "tool" else None

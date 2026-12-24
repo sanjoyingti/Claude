@@ -247,7 +247,7 @@ class Run(threading.Thread):
         return have or ["arin"]
 
     def rules(self, h, mode, notes, extra=""):
-        s = saver.RULES if mode == "shared" else saver.FULL if mode == "full" else "" if not self.cfg(h)["login"] else saver.LEAN
+        s = saver.RULES if mode == "shared" else saver.FULL if mode == "full" else "" if not self.cfg(h)["login"] else saver.CHAT if self.r.get("way") == "one" else saver.LEAN
         ctx = self.standing()
         parts = [s, "THE OWNER'S STANDING INSTRUCTIONS\n" + ctx if ctx else "", "WHAT HAPPENED BEFORE IN THIS CHAT\n" + self.c.notes() if self.c.notes() else "", "PROJECT NOTES\n" + notes if notes else "", extra]
         return "\n\n".join(p for p in parts if p)
@@ -276,11 +276,11 @@ class Run(threading.Thread):
         if not c["login"] and not c["model"]:
             raise RuntimeError(f"Pick a model for {c['api'].get('name') or 'your API'} first.")
         tag = f"[arin job {self.id}-{n}]"
-        body = text.strip() if mode == "full" and not angle else ("JOB: " + text + (f"\nYOUR WAY: {angle}" if angle else "")).strip()
+        body = text.strip() if (mode == "full" or mode == "lean" and self.r.get("way") == "one") and not angle else ("JOB: " + text + (f"\nYOUR WAY: {angle}" if angle else "")).strip()
         name = who or NAMES[h]
         line = saver.Line(uuid.uuid4().hex, h, n, cwd, os.path.join(self.c.home, "run"), c["api"], c["model"], mode, self.rules(h, mode, notes, saver.SUMMARY if final else ""), body, self.c.emit,
                           lambda k, t, ref: self.c.ask(k, t, ref, body=name), tag, effort or c["effort"], gate, self.r.get("ask") or "never", self.r.get("timeout") or 900, self.c.always)
-        line.chat = self.c.id
+        line.chat, line.talks = self.c.id, self.r.get("way") == "one"
         self.lines.append(line)
         self.e.lines[line.key] = line
         self.c.emit({"t": "lane", "n": n, "hand": h, "who": name, "state": "working", "note": "Starting", "job": text[:300], "login": c["login"], "model": c["model"]})

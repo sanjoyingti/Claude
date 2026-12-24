@@ -184,7 +184,7 @@ private fun Answer(c: Chat, m: Msg) = Column(Modifier.fillMaxWidth(), Arrangemen
     val p = pal; val work = m.state == "working"; val many = m.way == "all" && m.tries.isNotEmpty() || m.by.startsWith("All at once")
     if (m.thought.isNotBlank()) Fold(if (work && m.text.isBlank() && m.lanes.isEmpty()) "Thinking" else "What the brain thought", m.thought, work && m.text.isBlank())
     if (m.said.isNotBlank() && m.said.trim() != m.text.trim()) Rich(m.said, project = c.folder)
-    if (m.way == "one" && m.lanes.none { it.n == 0 } && (m.flow.isNotEmpty() || m.lanes.none { it.steps.isNotEmpty() })) Flow(c, m)
+    if (m.way == "one" && (m.flow.isNotEmpty() || m.lanes.none { it.steps.isNotEmpty() })) Flow(c, m)
     else if (m.lanes.isNotEmpty()) { if (many) Tries(c, m) else Jobs(c, m) }
     m.notes.filter { it != "Stopped." }.forEach { Row(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(9.dp)) { Icon24(if (it.startsWith("You: ")) Ico.chat else Ico.info, p.muted, 17.dp, modifier = Modifier.padding(top = 2.dp)); T(it, 13.5f, p.muted) } }
     if (m.tests.isNotEmpty() && !many) TestCard(m)
@@ -211,7 +211,7 @@ private fun Answer(c: Chat, m: Msg) = Column(Modifier.fillMaxWidth(), Arrangemen
 private fun Flow(c: Chat, m: Msg) {
     val work = m.state == "working"; val parts = ArrayList<Any>()  // a Bit, or a list of steps
     m.flow.forEach { b -> if (b.kind == "step" && b.step != null) { val s = b.step; val l = parts.lastOrNull() as? Row1; if (l != null) l.steps += s else parts.add(Row1(arrayListOf(s))) } else if (b.text.isNotBlank()) parts.add(b) }
-    if (parts.isEmpty() && work) Row(Modifier.padding(4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Busy(16.dp); T(m.lanes.lastOrNull()?.note?.takeIf { it.isNotBlank() && it != "At work" } ?: "Thinking", 14f, pal.muted) }
+    if (parts.isEmpty() && work) Row(Modifier.padding(4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Busy(16.dp); T(m.lanes.lastOrNull()?.note?.takeIf { it.isNotBlank() && it != "At work" } ?: "Thinking", 14f, pal.muted, lines = 3) }
     parts.forEachIndexed { i, x ->
         val last = work && i == parts.lastIndex
         androidx.compose.runtime.key(i) {
@@ -447,8 +447,8 @@ private fun Composer(c: Chat) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(6.dp)) {
         c.queue.toList().forEach { q -> Panel { Row(Modifier.padding(start = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { T("Next up", 12.5f, p.muted); T(q.text.ifBlank { q.files.firstOrNull()?.name.orEmpty() }, 14f, lines = 1, modifier = Modifier.weight(1f).tap("Change it") { c.queue.remove(q); set(TextFieldValue(q.text, TextRange(q.text.length))); c.draftFiles += q.files }); T("Send now", 13.5f, p.accent, FontWeight.Medium, modifier = Modifier.tap { c.queue.remove(q); Talk.send(c, q.text) }.padding(8.dp)); IconBtn(Ico.x, "Remove from the row", p.muted, 17.dp, 42.dp) { c.queue.remove(q) } } } }
         if (c.busy) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Busy(19.dp); val w = c.last?.lanes?.filter { it.state == "working" && it.n > 0 }.orEmpty()
-            T(when { c.waiting != null -> "Waiting for your answer"; w.size > 1 -> w.joinToString { it.who.ifBlank { Hands.short(it.hand) } } + " at work"; w.size == 1 -> w[0].who.ifBlank { Hands.name(w[0].hand) } + ": " + w[0].note.ifBlank { "working" }; else -> "The brain is thinking" }, 13.5f, lines = 1, modifier = Modifier.weight(1f))
+            Busy(19.dp); val w = c.last?.lanes?.filter { it.state == "working" && (it.n > 0 || it.note.isNotBlank()) }.orEmpty()
+            T(when { c.waiting != null -> "Waiting for your answer"; w.size > 1 -> w.joinToString { it.who.ifBlank { Hands.short(it.hand) } } + " at work"; w.size == 1 -> w[0].who.ifBlank { Hands.name(w[0].hand) } + ": " + w[0].note.ifBlank { "working" }; c.way == "one" -> Hands.name(c.hand) + " is thinking"; else -> "The brain is thinking" }, 13.5f, lines = 1, modifier = Modifier.weight(1f))
             var now by remember { mutableStateOf(System.currentTimeMillis()) }; LaunchedEffect(c.since) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
             T(time((now - c.since).coerceAtLeast(0) / 1000.0), 13f, p.muted)
         }

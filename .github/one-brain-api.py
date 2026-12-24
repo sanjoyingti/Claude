@@ -56,7 +56,7 @@ def think(q):
     asked = "Summary — what I did" in system or "Summary — what I did" in last
     if "From the facts alone" in system:
         return "text", END.strip()
-    if "read the earlier picture" in last.lower():
+    if any("read the earlier picture" in u.lower() for u in users[-3:]):
         t = "\n".join(words(x.get("content")) for x in m); i = t.find("ALL TEXT IN THE PICTURE")
         return "text", "It says: " + (t[i + 24:i + 160] if i >= 0 else "nothing reached me")
     if "one complete small app" in system:
