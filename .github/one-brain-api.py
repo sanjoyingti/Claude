@@ -10,10 +10,7 @@ SHELLS = ["bash", "shell_command", "exec_command", "run_command", "run_shell_com
 PAGE = ('<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Weather</title><link rel="stylesheet" href="style.css"></head>\n<body><h1>Weather</h1><main id="days"></main><script src="app.js"></script></body>\n</html>\n')
 CSS = "body { margin: 0; padding: 24px; font: 18px system-ui; background: #e8f3ff; color: #12263a; }\nmain { display: grid; gap: 10px; }\narticle { background: white; border-radius: 16px; padding: 14px 18px; display: flex; justify-content: space-between; }\n"
 JS = 'const days = [\n  { name: "Mon", high: 19, low: 11 },\n  { name: "Tue", high: 21, low: 12 },\n  { name: "Wed", high: 18, low: 10 },\n  { name: "Thu", high: 17, low: 9 },\n  { name: "Fri", high: 20, low: 11 },\n  { name: "Sat", high: 23, low: 13 },\n  { name: "Sun", high: 22, low: 12 },\n];\nfor (const day of days) {\n  const card = document.createElement("article");\n  card.innerHTML = `<b>${day.name}</b><span>${day.high}° / ${day.low}°</span>`;\n  document.querySelector("#days").append(card);\n}\n'
-TEST = 'import re, unittest\n\n\nFAULTS = [0]
-
-
-class WeatherTest(unittest.TestCase):\n    def test_seven_days(self):\n        self.assertEqual(len(re.findall(r"name:", open("app.js").read())), 7)\n\n    def test_page_opens_on_a_phone(self):\n        self.assertIn("width=device-width", open("index.html").read())\n\n\nif __name__ == "__main__":\n    unittest.main()\n'
+TEST = 'import re, unittest\n\n\nclass WeatherTest(unittest.TestCase):\n    def test_seven_days(self):\n        self.assertEqual(len(re.findall(r"name:", open("app.js").read())), 7)\n\n    def test_page_opens_on_a_phone(self):\n        self.assertIn("width=device-width", open("index.html").read())\n\n\nif __name__ == "__main__":\n    unittest.main()\n'
 LOGIN = 'class Login:\n    def __init__(self):\n        self.password = ""\n\n    def turn(self):\n        self.__init__()\n'
 FIX = {"claude": [{"path": "login.py", "old": "        self.__init__()\n", "new": "        saved = self.password\n        self.__init__()\n        self.password = saved\n"}, {"path": "notes.md", "new": "The box was built again when the phone turned.\n"}, {"path": "state.py", "new": "KEEP = True\n"}],
        "codex": [{"path": "login.py", "old": "        self.__init__()\n", "new": "        pass\n"}], "opencode": [{"path": "login.py", "old": 'self.password = ""', "new": 'self.password = "x"'}],
@@ -116,6 +113,9 @@ def think(q):
         elif k in (sh["parameters"].get("required") or []):
             a[k] = v["enum"][0] if v.get("enum") else 10000 if t in ("integer", "number") else False if t == "boolean" else "step"
     return "tool", sh["name"], json.dumps(a)
+
+
+FAULTS = [0]
 
 
 class H(BaseHTTPRequestHandler):
