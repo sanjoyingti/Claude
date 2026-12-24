@@ -2,6 +2,8 @@
 #include <jni.h>
 
 #include <sched.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -23,7 +25,7 @@ static int usable_threads() {
     cpu_set_t set;
     CPU_ZERO(&set);
     int n = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : 4;
-    return std::max(1, std::min(6, n > 4 ? n - 2 : n));
+    return std::max(1, std::min(5, n > 4 ? n - 2 : n));
 }
 
 // Number of bytes at the end of s that are the start of an unfinished UTF-8 character.
@@ -109,7 +111,12 @@ Java_com_arin_player_engine_WhisperLib_transcribe(JNIEnv *env, jobject, jlong pt
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(180);
     p.abort_callback = [](void *d) { return std::chrono::steady_clock::now() > *(std::chrono::steady_clock::time_point *) d; };
     p.abort_callback_user_data = &deadline;
+    // the picture, the sound and the buttons go first
+    const int tid = gettid();
+    const int nice = getpriority(PRIO_PROCESS, tid);
+    setpriority(PRIO_PROCESS, tid, 8);
     int rc = whisper_full(ctx, p, pcm.data(), (int) pcm.size());
+    setpriority(PRIO_PROCESS, tid, nice);
     if (rc != 0) {
         LOGE("whisper_full failed: %d", rc);
         return nullptr;

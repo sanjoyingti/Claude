@@ -22,6 +22,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -364,6 +366,36 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
 
     /** Decoders and network streams can hang; then the part is tried again instead of blocking everything. */
     private suspend fun readAudio(from: Long, to: Long): FloatArray? {
+        if (to - from <= READ_MS + 10_000) return readPart(from, to)
+        // minute by minute, so a long part never needs much memory at once
+        val out = FloatArray(((to - from) * SAMPLES_PER_MS).toInt())
+        var end = 0
+        var a = from
+        while (a < to) {
+            val b = minOf(a + READ_MS, to)
+            val lead = if (a == from) 0 else 100L // hides the seam
+            val part = readPart(a - lead, b) ?: return null
+            val skip = (lead * SAMPLES_PER_MS).toInt()
+            if (part.size > skip) {
+                val at = ((a - from) * SAMPLES_PER_MS).toInt()
+                val n = minOf(part.size - skip, out.size - at)
+                part.copyInto(out, at, skip, skip + n)
+                end = at + n
+            }
+            if (part.size < skip + (b - a - 500) * SAMPLES_PER_MS) {
+                // the sound ends here, or has a hole; look on only when more should follow
+                if (b >= to || a >= durationMs) break
+            }
+            a = b
+        }
+        return out.copyOf(end)
+    }
+
+    private val readLock = Semaphore(2)
+
+    private suspend fun readPart(from: Long, to: Long): FloatArray? = readLock.withPermit { readTimed(from, to) }
+
+    private suspend fun readTimed(from: Long, to: Long): FloatArray? {
         val work = scope.async(Dispatchers.IO) { runCatching { readNow(from, to) } }
         if (useVlc) return work.await().getOrThrow() // has its own limit
         val r = withTimeoutOrNull(if (source.isLocal) 45_000L else 90_000L) { work.await() }
@@ -535,8 +567,9 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         private const val EDGE_SEARCH_MS = 4_000L
         private const val OVERLAP_MS = 2_000L
         private const val RETRY_MS = 10_000L
-        private const val GIVE_UP_MS = 15 * 60_000L
+        private const val GIVE_UP_MS = 3 * 60 * 60_000L
         private const val WORKERS = 3
         private const val TOGETHER = 3
+        private const val READ_MS = 60_000L
     }
 }

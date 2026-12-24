@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.arin.player.data.Session
 import com.arin.player.online.BrowserScreen
 import com.arin.player.online.OnlineResolver
 import com.arin.player.online.PlayRequest
@@ -34,7 +35,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        playRequest = uriFrom(intent)?.let { PlayRequest(it) }
+        val again = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        // a video that was just handed over wins; else the one that was open when Android ended or recreated the app
+        playRequest = (if (again) null else uriFrom(intent)?.let { PlayRequest(it) }) ?: Session(this).toRestore()
+        Session.watchCrashes(this)
         Updater.check(silent = true)
         OnlineResolver.updateInBackground(this)
         setContent {
@@ -45,15 +49,15 @@ class MainActivity : ComponentActivity() {
                     val request = playRequest
                     val site = browserUrl
                     // before the player, so its own Back handling (VR) comes first
-                    BackHandler(request != null && !settingsOpen) { playRequest = null }
+                    BackHandler(request != null && !settingsOpen) { closePlayer() }
                     if (request != null) {
                         key(request) {
                             PlayerScreen(
                                 request, settingsVersion, settingsOpen,
-                                onBack = { playRequest = null },
+                                onBack = { closePlayer() },
                                 onSettings = { settingsOpen = true },
                                 onFindInBrowser = {
-                                    playRequest = null
+                                    closePlayer()
                                     browserUrl = it
                                 },
                             )
@@ -78,6 +82,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun closePlayer() {
+        playRequest = null
+        Session(this).close()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =

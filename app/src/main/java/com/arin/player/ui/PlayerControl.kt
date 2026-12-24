@@ -21,7 +21,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 /** VLC playback of one video: opening, exact seeking, starting again when a stream breaks off, and mute. */
-class PlayerControl(private val ctx: Context, private val source: PlaybackSource) {
+class PlayerControl(private val ctx: Context, private val source: PlaybackSource, private val resumeAt: Long = 0) {
     private val libVlc = LibVLC(ctx, arrayListOf("--audio-time-stretch", "--avcodec-skiploopfilter=0"))
     val player = MediaPlayer(libVlc)
     val layout = VLCVideoLayout(ctx)
@@ -38,6 +38,10 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
     var muted by mutableStateOf(sessionMuted)
         private set
     var onEnded: () -> Unit = {}
+
+    /** The video is being brought back to where it was. */
+    var resuming = false
+        private set
 
     private var released = false
     private var repainting = false
@@ -59,7 +63,40 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         player.attachViews(layout, null, false, false)
         player.setEventListener(::onEvent)
         val media = newMedia()
-        if (media == null) error = "Can't open this file" else play(media)
+        if (media == null) {
+            error = "Can't open this file"
+            return
+        }
+        if (resumeAt > 1000) {
+            resuming = true
+            posMs = resumeAt
+            media.addOption(":start-time=${resumeAt / 1000}")
+            player.setVolume(0)
+        }
+        play(media)
+        if (resuming) waitForPicture(System.currentTimeMillis())
+    }
+
+    /** After Android ended the app: the video comes back at its moment, silent and paused, like the user left it. */
+    private fun waitForPicture(began: Long) {
+        layout.postDelayed({
+            if (released || !resuming) return@postDelayed
+            val waited = System.currentTimeMillis() - began
+            if (left || waited > 20_000 || (pictures > 0 && lenMs > 0 && player.time >= resumeAt - 1500)) {
+                if (!left) player.pause()
+                resuming = false
+                layout.postDelayed({ if (!released && !muted) player.setVolume(100) }, 200)
+            } else {
+                player.setVolume(0)
+                waitForPicture(began)
+            }
+        }, 100)
+    }
+
+    private fun goOn() {
+        if (!resuming) return
+        resuming = false
+        if (!muted) player.setVolume(100)
     }
 
     private fun play(media: Media) {
@@ -85,7 +122,9 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         if (!muted) player.setVolume(100)
     }
 
-    fun togglePlay() = if (repainting) {
+    fun togglePlay() = if (resuming) {
+        goOn()
+    } else if (repainting) {
         // Play was pressed during the short silent start: simply go on
         stopRepaint()
     } else if (player.isPlaying) player.pause() else player.play()
@@ -139,6 +178,7 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
 
     fun seekTo(ms: Long) {
         stopRepaint()
+        goOn()
         val length = if (lenMs > 0) lenMs else player.length
         val t = ms.coerceIn(0, if (length > 2000) length - 1500 else Long.MAX_VALUE)
         posMs = t
@@ -245,6 +285,10 @@ class PlayerControl(private val ctx: Context, private val source: PlaybackSource
         if (t != vlcTime) {
             vlcTime = t
             vlcTimeAt = now
+        }
+        if (resuming && t < resumeAt - 1500) {
+            if (lenMs <= 0 && player.length > 0) lenMs = player.length
+            return
         }
         val jumping = pendingSeek >= 0 && abs(t - pendingSeek) > 3000 && System.currentTimeMillis() - seekAt < 8000
         if (t >= 0 && !jumping) {

@@ -17,8 +17,14 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.arin.player.MainActivity
 import com.arin.player.R
+import com.arin.player.data.Languages
+import com.arin.player.data.Session
+import com.arin.player.data.Settings
 import com.arin.player.data.SpokenLanguage
 import com.arin.player.online.PlaybackSource
+import com.arin.player.online.StreamBooster
+import com.arin.player.online.sourceFor
+import com.arin.player.ui.displayName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -66,6 +72,31 @@ object SubtitleHub {
         return engine
     }
 
+    /** Back in the app: makes sure the background service really runs while there is work. */
+    fun keepAlive(context: Context) {
+        if (current.value?.busy?.value != true) return
+        val app = context.applicationContext
+        runCatching { ContextCompat.startForegroundService(app, Intent(app, GenerationService::class.java)) }
+    }
+
+    /** Android ended the app and started only the service again: go on with the last video, without a screen. */
+    suspend fun restore(context: Context): Boolean {
+        if (current.value != null) return true
+        val session = Session(context)
+        val request = session.request ?: return false
+        val length = session.lengthMs
+        if (length <= 0) return false
+        val source = runCatching { sourceFor(context.applicationContext, request) { displayName(context, it) } }.getOrNull() ?: return false
+        if (current.value != null) return true // the player was faster
+        val language = Languages.byCode(Settings(context).videoLanguage(source.cacheId))
+        val engine = open(context, language, source.cacheId) { StreamBooster.boost(source, background = true) }
+        engine.attached = false
+        engine.watched = false
+        engine.onPosition(session.positionMs)
+        engine.start(length)
+        return true
+    }
+
     /** The player was closed. Unfinished subtitles go on in the background; a finished engine frees its memory. */
     fun leave(engine: SubtitleEngine) {
         engine.attached = false
@@ -83,6 +114,7 @@ class GenerationService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var watching = false
+    private var lastStart = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -96,9 +128,11 @@ class GenerationService : Service() {
         val started = runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), type) }.isSuccess
         if (intent?.action == ACTION_STOP) {
             SubtitleHub.current.value?.pause()
+            lastStart = startId
             finish()
             return START_NOT_STICKY
         }
+        lastStart = startId
         if (!started) {
             stopSelf()
             return START_NOT_STICKY
@@ -107,23 +141,27 @@ class GenerationService : Service() {
             watching = true
             holdAwake()
             scope.launch {
+                SubtitleHub.restore(this@GenerationService)
                 while (SubtitleHub.busy.first()) {
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
                     delay(2000)
                 }
                 SubtitleHub.current.value?.let { if (!it.attached) SubtitleHub.leave(it) }
+                watching = false
                 finish()
             }
         }
-        return START_NOT_STICKY
+        // when Android has to end the app, it starts this service again
+        return START_STICKY
     }
 
     private fun finish() {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // not when there is already new work
+        if (stopSelfResult(lastStart)) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     }
 
     private fun holdAwake() {
+        if (wakeLock != null) return
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "arinplayer:subtitles").apply {
                 setReferenceCounted(false)

@@ -1,0 +1,55 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 1675f33a..bdf27650 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -7909,7 +7909,8 @@ int whisper_full_with_state(
+                 const int n_segments = state->result_all.size() - n_segments_before;
+                 if (ctx->params.dtw_token_timestamps && n_segments) {
+                     const int n_frames = std::min(std::min(WHISPER_CHUNK_SIZE * 100, seek_delta), seek_end - seek);
+-                    whisper_exp_compute_token_level_timestamps_dtw(
++                    // too short for the filter (7 steps of 20 ms): an assert would end the whole app
++                    if (n_frames >= 32) whisper_exp_compute_token_level_timestamps_dtw(
+                             ctx, state, params, result_all.size() - n_segments, n_segments, seek, n_frames, 7, params.n_threads);
+                     if (params.new_segment_callback) {
+                         for (int seg = (int) result_all.size() - n_segments; seg < n_segments; seg++) {
+@@ -9286,8 +9287,15 @@ static void whisper_exp_compute_token_level_timestamps_dtw(
+ 
+     // Place timestamps on segments
+     int32_t last_v = 0;
+-    auto seg_i = state->result_all.begin() + i_segment;
+-    auto tok_i = seg_i->tokens.begin();
++    std::vector<whisper_token_data *> text_tokens; // never reads behind the last segment
++    for (size_t i = i_segment; i < i_segment + n_segments; ++i) {
++        for (auto & t : state->result_all[i].tokens) {
++            if (t.id < whisper_token_eot(ctx)) {
++                text_tokens.push_back(&t);
++            }
++        }
++    }
++    size_t next = 0;
+     for (int i = 0; i < alignment->ne[1]; ++i) {
+         int32_t v = whisper_get_i32_nd(alignment, 0, i, 0, 0);
+         if (v != last_v) {
+@@ -9295,20 +9303,8 @@ static void whisper_exp_compute_token_level_timestamps_dtw(
+             int64_t timestamp = (time_index * 2) + seek; // Each index on DTW result = 20mS audio
+             last_v = v;
+ 
+-            // Skip non-text tokens
+-            while (!(tok_i->id < whisper_token_eot(ctx))) {
+-                ++tok_i;
+-                if (tok_i == seg_i->tokens.end()) {
+-                    ++seg_i;
+-                    tok_i = seg_i->tokens.begin();
+-                }
+-            }
+-
+-            tok_i->t_dtw = timestamp;
+-            ++tok_i;
+-            if (tok_i == seg_i->tokens.end()) {
+-                ++seg_i;
+-                tok_i = seg_i->tokens.begin();
++            if (next < text_tokens.size()) {
++                text_tokens[next++]->t_dtw = timestamp;
+             }
+         }
+     }

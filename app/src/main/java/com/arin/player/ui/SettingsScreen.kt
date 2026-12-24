@@ -51,6 +51,7 @@ import com.arin.player.data.CloudProvider
 import com.arin.player.data.EngineMode
 import com.arin.player.data.Languages
 import com.arin.player.data.LocalModel
+import com.arin.player.data.Session
 import com.arin.player.data.Settings
 import com.arin.player.engine.ModelManager
 import com.arin.player.engine.WorldModel
@@ -246,6 +247,7 @@ fun SettingsScreen(onClose: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Version ${Updater.currentName}")
+                    remember { Session.lastInterruption(ctx) }?.let { Hint("Last interruption: $it") }
                     Hint(
                         when (update) {
                             is UpdateState.Checking -> "Checking…"

@@ -123,7 +123,12 @@ class MediaCodecAudioSource(
                     isFloat = f.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                         f.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
                     if (newRate != rate) {
-                        out = resample(out, rate, newRate).copyOf(((endUs - startUs) * newRate / 1_000_000).toInt())
+                        // mostly the very first message, when there is nothing to convert yet
+                        val before = if (last > 0) resample(out.copyOf(last), rate, newRate) else null
+                        out = FloatArray(0) // free it before the new one is made
+                        out = FloatArray(((endUs - startUs) * newRate / 1_000_000).toInt())
+                        before?.copyInto(out, 0, 0, minOf(before.size, out.size))
+                        last = minOf(before?.size ?: 0, out.size)
                         rate = newRate
                         next = Long.MIN_VALUE
                     }

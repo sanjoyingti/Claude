@@ -90,6 +90,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.arin.player.data.Cue
 import com.arin.player.data.Languages
+import com.arin.player.data.Session
 import com.arin.player.data.Settings
 import com.arin.player.data.Srt
 import com.arin.player.engine.LineBuilder
@@ -100,11 +101,12 @@ import com.arin.player.online.OnlineResolver
 import com.arin.player.online.PlayRequest
 import com.arin.player.online.PlaybackSource
 import com.arin.player.online.StreamBooster
-import com.arin.player.online.isNetworkUri
+import com.arin.player.online.sourceFor
 import com.arin.player.vr.VrScreen
 import com.arin.player.vr.VrSetupDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 @Composable
 fun PlayerScreen(
@@ -121,25 +123,18 @@ fun PlayerScreen(
     val uri = request.uri
     val host = uri.host?.removePrefix("www.")?.removePrefix("m.") ?: "the website"
     LaunchedEffect(request) {
-        source = when {
-            !isNetworkUri(uri) -> PlaybackSource(uri, null, emptyMap(), displayName(ctx, uri), uri.toString())
-            request.direct || OnlineResolver.looksDirect(uri) ->
-                PlaybackSource(uri, null, request.headers, Uri.decode(uri.lastPathSegment ?: host), uri.toString())
-            else -> try {
-                val m = OnlineResolver.resolve(ctx, uri.toString())
-                val id = "${uri.buildUpon().clearQuery().build()}?${uri.getQueryParameter("v").orEmpty()}"
-                PlaybackSource(Uri.parse(m.videoUrl), m.audioUrl?.let(Uri::parse), m.headers, m.title ?: host, id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failure = OnlineResolver.friendlyError(e)
-                null
-            }
+        source = try {
+            sourceFor(ctx, request) { displayName(ctx, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = OnlineResolver.friendlyError(e)
+            null
         }
     }
     val s = source
     if (s != null) {
-        PlayerContent(s, settingsVersion, settingsOpen, onBack, onSettings)
+        PlayerContent(request, s, settingsVersion, settingsOpen, onBack, onSettings)
         return
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -172,13 +167,19 @@ private fun activeCues(cues: List<Cue>, pos: Long): List<Cue> =
 
 @Composable
 private fun PlayerContent(
-    source: PlaybackSource, settingsVersion: Int, settingsOpen: Boolean, onBack: () -> Unit, onSettings: () -> Unit,
+    request: PlayRequest, source: PlaybackSource, settingsVersion: Int, settingsOpen: Boolean, onBack: () -> Unit, onSettings: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val settings = remember(settingsVersion) { Settings(ctx) }
     val subtitleSize = remember(settingsVersion) { settings.subtitleSizeSp }
-    val control = remember { PlayerControl(ctx, StreamBooster.boost(source)) }
+    val session = remember { Session(ctx) }
+    val control = remember {
+        // the same video as before the app was ended or recreated: go on at that moment, paused
+        val resumeAt = if (session.open && session.request?.uri == request.uri) session.positionMs else 0
+        session.start(request)
+        PlayerControl(ctx, StreamBooster.boost(source), resumeAt)
+    }
     val player = control.player
     var language by remember { mutableStateOf(Languages.byCode(settings.videoLanguage(source.cacheId))) }
     val engine = remember(language) {
@@ -237,9 +238,14 @@ private fun PlayerContent(
         }
     }
     LaunchedEffect(control, engine) {
+        var saved = Long.MIN_VALUE / 2
         while (true) {
             control.tick()
             engine.onPosition(control.posMs)
+            if (control.lenMs > 0 && !control.resuming && abs(control.posMs - saved) > 3000) {
+                saved = control.posMs
+                session.at(saved, control.lenMs)
+            }
             delay(40)
         }
     }
@@ -254,11 +260,13 @@ private fun PlayerContent(
     DisposableEffect(lifecycle, engine) {
         val observer = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_STOP) {
+                if (control.lenMs > 0 && !control.resuming) session.at(control.posMs, control.lenMs)
                 if (vrNow) player.pause() else control.leave()
                 engine.watched = false
             } else if (e == Lifecycle.Event.ON_START) {
                 engine.watched = true
                 engine.resume()
+                SubtitleHub.keepAlive(ctx)
                 control.comeBack()
             }
         }

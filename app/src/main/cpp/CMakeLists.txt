@@ -25,6 +25,9 @@ include(FetchContent)
 FetchContent_Declare(whisper
     GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
     GIT_TAG d1be6fde11ac6e0407606b4e42fe72d34add8037
+    # very short sounds could end the whole app
+    PATCH_COMMAND git checkout -- src/whisper.cpp COMMAND git apply --ignore-whitespace ${CMAKE_CURRENT_SOURCE_DIR}/whisper.patch
+    UPDATE_DISCONNECTED ON
 )
 FetchContent_MakeAvailable(whisper)
 

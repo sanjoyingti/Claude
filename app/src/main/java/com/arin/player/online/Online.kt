@@ -37,6 +37,19 @@ data class PlaybackSource(
     val isLocal: Boolean get() = !isNetworkUri(uri)
 }
 
+/** What to open for a request; a web page link is looked up first, which can take some seconds. */
+suspend fun sourceFor(ctx: Context, request: PlayRequest, title: (Uri) -> String): PlaybackSource {
+    val uri = request.uri
+    val host = uri.host?.removePrefix("www.")?.removePrefix("m.") ?: "the website"
+    if (!isNetworkUri(uri)) return PlaybackSource(uri, null, emptyMap(), title(uri), uri.toString())
+    if (request.direct || OnlineResolver.looksDirect(uri)) {
+        return PlaybackSource(uri, null, request.headers, Uri.decode(uri.lastPathSegment ?: host), uri.toString())
+    }
+    val m = OnlineResolver.resolve(ctx, uri.toString())
+    val id = "${uri.buildUpon().clearQuery().build()}?${uri.getQueryParameter("v").orEmpty()}"
+    return PlaybackSource(Uri.parse(m.videoUrl), m.audioUrl?.let(Uri::parse), m.headers, m.title ?: host, id)
+}
+
 /** Turns web page links (YouTube and 1000+ sites) into streams with the bundled yt-dlp. */
 object OnlineResolver {
     private const val CACHE_MS = 2 * 60 * 60 * 1000L

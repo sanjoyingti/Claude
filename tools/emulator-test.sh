@@ -57,6 +57,12 @@ adb shell dumpsys activity services $P | grep -E "isForeground|foregroundId" | h
 adb shell cmd statusbar expand-notifications; sleep 2; shot 5-background; adb shell cmd statusbar collapse
 adb shell input keyevent KEYCODE_SLEEP
 T0=$SECONDS
+# Android ends the app in the middle of the work: it must go on by itself
+for i in $(seq 1 60); do [ "$(subs | python3 tools/count.py done)" -ge 1 ] && break; sleep 5; done
+PID=$(adb shell pidof $P); adb shell kill -9 $PID; sleep 15
+PID2=$(adb shell pidof $P)
+say "app ended (process $PID) after $(subs | python3 tools/count.py done) piece(s); running again as: ${PID2:-not running}"
+adb shell dumpsys activity services $P | grep -E "isForeground" | head -1 | tee -a $R
 for i in $(seq 1 80); do
   AFTER=$(subs | python3 tools/count.py done)
   [ "$AFTER" = 3 ] && break
@@ -69,7 +75,12 @@ subs | python3 tools/count.py check | tee -a $R
 
 adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; sleep 1
 adb shell am start -W -n $P/com.arin.player.MainActivity > /dev/null; sleep 3
-sleep 2; shot 6-back-in-app
+sleep 4; shot 6-back-in-app
+# dark mode, text size and screen density change while it is open
+adb shell cmd uimode night yes; adb shell settings put system font_scale 1.15; sleep 3
+adb shell cmd uimode night no; adb shell settings put system font_scale 1.0; sleep 3
+where "Open video" > /dev/null && KEPT=no || KEPT=yes
+say "video still open after ending the app and changing the display: $KEPT"
 control "Fix subtitles"; sleep 2; shot 7-fix
 tap "2 min"; sleep 1
 LINES=$(subs | python3 tools/count.py lines)
@@ -108,6 +119,7 @@ elif ! grep -q "speech covered: OK" $R; then say "RESULT: FAIL speech without su
 elif [ "$MID" -ge "$LINES" ] || [ "$NOW" -le "$MID" ] || [ "$UNDONE" != "$LINES" ]; then say "RESULT: FAIL delete / make again / undo"
 elif [ "$PROBLEM" != shown ] || [ "${IN0% *}" = 0 ] || [ "${IN1% *}" != 0 ] || [ "${IN2% *}" = 0 ] || [ "${IN0#* }" != "${IN1#* }" ] || [ "${IN0#* }" != "${IN2#* }" ]; then say "RESULT: FAIL typed times"
 elif ! grep -q "mute: tapped" $R; then say "RESULT: FAIL mute"
+elif [ -z "$PID2" ] || [ "$KEPT" != yes ]; then say "RESULT: FAIL background end"
 elif [ "$PLAYED" != yes ]; then say "RESULT: FAIL the video didn't start"
 elif grep -qE "picture in .*: [0-9]?%" $R; then say "RESULT: FAIL black picture"
 else say "RESULT: PASS"; fi

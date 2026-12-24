@@ -1,7 +1,8 @@
-Arin player 1.17
+Arin player 1.18
 
-- Subtitles are made faster and no longer get stuck at "Translating": when a free limit is used up, the next model, Cloudflare or the offline engine goes on at once.
-- Online: long silences are cut out, several minutes go in one request and the sound is sent compressed, so the free limits last much longer.
-- Offline: no double work, and the right number of processor cores while the app is minimised.
-- Everything has a time limit, so nothing can hang for ever. When all free limits are used up, the app says when it goes on.
-- Fix subtitles (since 1.16): type the start and end time yourself.
+- The open video stays open: when Android ends or refreshes the app in the background, it comes back with the same video at the same moment.
+- Making subtitles goes on by itself when Android has ended the app, from the last finished part.
+- The app no longer stops itself after 15 minutes of waiting for a free limit in the background.
+- Uses much less memory while making subtitles online.
+- Fixed a fault in the speech library that could end the whole app on very short sounds. Subtitle work also leaves more processor time for the video.
+- The end of Settings shows when and why the app was last interrupted, if it was.
