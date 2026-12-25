@@ -54,6 +54,8 @@ import com.arin.player.data.LocalModel
 import com.arin.player.data.Session
 import com.arin.player.data.Settings
 import com.arin.player.engine.FastModel
+import com.arin.player.engine.JapaneseModel
+import com.arin.player.engine.ModelPack
 import com.arin.player.engine.ModelManager
 import com.arin.player.engine.WorldModel
 import com.arin.player.online.OnlineResolver
@@ -88,9 +90,6 @@ fun SettingsScreen(onClose: () -> Unit) {
     val ytStatus by OnlineResolver.engineStatus.collectAsState()
     val worldProgress by WorldModel.progress.collectAsState()
     val worldError by WorldModel.error.collectAsState()
-    val fastProgress by FastModel.progress.collectAsState()
-    val fastError by FastModel.error.collectAsState()
-    val fastReady = remember(refresh, fastProgress) { FastModel.isReady(ctx) }
     val worldReady = remember(refresh, worldProgress) { WorldModel.isReady(ctx) }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -162,24 +161,14 @@ fun SettingsScreen(onClose: () -> Unit) {
             if (mode != EngineMode.CLOUD) {
                 Section("Offline model")
                 Hint("Runs on the phone, free and unlimited. Speech is translated with Google's free offline translator (each language's pack downloads once, ~30 MB, the first time it's heard).")
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Fast · 229 MB", fontWeight = FontWeight.SemiBold)
-                        Hint(
-                            fastError?.let { "Failed: $it" }
-                                ?: "Many times faster than the models below, and accurate. For Japanese, Chinese, Korean, Cantonese and English; used by itself for these. Other languages use the model chosen below.",
-                        )
-                    }
-                    when {
-                        fastProgress != null -> TextButton(onClick = { FastModel.cancel() }) { Text("Cancel") }
-                        fastReady -> TextButton(onClick = {
-                            FastModel.delete(ctx)
-                            refresh++
-                        }) { Text("Delete") }
-                        else -> TextButton(onClick = { FastModel.download(ctx) }) { Text("Download") }
-                    }
-                }
-                fastProgress?.let { p -> LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(end = 8.dp)) }
+                PackRow(
+                    FastModel, "Fast · 229 MB", refresh,
+                    "Many times faster than the models below. For Japanese, Chinese, Korean, Cantonese and English; used by itself for these. Other languages use the model chosen below.",
+                ) { refresh++ }
+                PackRow(
+                    JapaneseModel, "Japanese · 160 MB", refresh,
+                    "Together with Fast: writes down Japanese word by word much more exactly, and is just as quick.",
+                ) { refresh++ }
                 LocalModel.entries.forEach { m ->
                     val ready = remember(refresh, downloading) { models.isReady(m) }
                     val p = downloading[m]
@@ -336,4 +325,28 @@ private fun KeyLink(label: String, url: String) {
         },
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
     ) { Text(label) }
+}
+
+/** One download of several files, with its progress. */
+@Composable
+private fun PackRow(pack: ModelPack, title: String, refresh: Int, about: String, onDeleted: () -> Unit) {
+    val ctx = LocalContext.current
+    val progress by pack.progress.collectAsState()
+    val error by pack.error.collectAsState()
+    val ready = remember(refresh, progress) { pack.isReady(ctx) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Hint(error?.let { "Failed: $it" } ?: about)
+        }
+        when {
+            progress != null -> TextButton(onClick = { pack.cancel() }) { Text("Cancel") }
+            ready -> TextButton(onClick = {
+                pack.delete(ctx)
+                onDeleted()
+            }) { Text("Delete") }
+            else -> TextButton(onClick = { pack.download(ctx) }) { Text("Download") }
+        }
+    }
+    progress?.let { p -> LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(end = 8.dp)) }
 }

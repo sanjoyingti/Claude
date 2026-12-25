@@ -147,3 +147,16 @@ object FastModel : ModelPack(
 ) {
     val LANGUAGES = setOf("JA", "ZH", "KO", "YUE", "EN")
 }
+
+/** ReazonSpeech: Japanese only, learned from television, so it writes down everyday talk word by word. */
+object JapaneseModel : ModelPack(
+    "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main", "japanese",
+    listOf(
+        "encoder-epoch-99-avg-1.int8.onnx" to 154_670_139L, "decoder-epoch-99-avg-1.int8.onnx" to 2_959_337L,
+        "joiner-epoch-99-avg-1.int8.onnx" to 2_696_970L, "tokens.txt" to 45_754L,
+    ),
+) {
+    const val ENCODER = "encoder-epoch-99-avg-1.int8.onnx"
+    const val DECODER = "decoder-epoch-99-avg-1.int8.onnx"
+    const val JOINER = "joiner-epoch-99-avg-1.int8.onnx"
+}

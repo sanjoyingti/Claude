@@ -1,9 +1,5 @@
 package com.arin.player.engine
 
-import android.content.Context
-import com.k2fsa.sherpa.onnx.AudioTagging
-import com.k2fsa.sherpa.onnx.AudioTaggingConfig
-import com.k2fsa.sherpa.onnx.AudioTaggingModelConfig
 
 /** Recognises what a short piece of audio sounds like: type of sound to how sure (0..1). */
 fun interface SoundTagger {
@@ -18,16 +14,22 @@ data class SoundKind(val voice: String, val sure: Float)
  */
 class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: SoundTagger, private val detector: SpeechDetector?) {
 
-    /** Lines with times from the start of [raw]. */
-    fun find(raw: FloatArray): List<Line> {
+    /** [voices]: lines like "Ahhhhh!"; [talk]: where somebody is talking. */
+    class Found(val voices: List<Line>, val talk: List<LongRange>)
+
+    fun find(raw: FloatArray): List<Line> = listen(raw).voices
+
+    /** Everything with times from the start of [raw]. */
+    fun listen(raw: FloatArray): Found {
         val pcm = levelled(raw)
         val levels = frameLevels(pcm)
         val real = frameLevels(raw)
         val floor = real.sortedArray().let { if (it.isEmpty()) 0f else it[(it.size * 0.1).toInt()] }
         val end = pcm.durationMs()
-        if (levels.isEmpty() || end < 400) return emptyList()
+        if (levels.isEmpty() || end < 400) return Found(emptyList(), emptyList())
         val map = SpeechMap(pcm, detector)
         val heard = ArrayList<Pair<SoundKind, Long>>()
+        val talk = ArrayList<LongRange>()
         var t = 0L
         while (t == 0L || t + WINDOW - STEP < end) {
             val a = (t / 20).toInt()
@@ -37,6 +39,11 @@ class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: 
             if (top > 0.02f || (top > 0.002f && top > 2.5f * floor)) {
                 val speech = map.speechShare(t, minOf(t + WINDOW, end))
                 val tags = tagger.tag(pcm.slice(t, t + WINDOW))
+                if (tags.any { (type, p) -> type in TALK && p >= 0.5f }) {
+                    val r = t..minOf(t + WINDOW, end)
+                    val l = talk.lastOrNull()
+                    if (l != null && r.first <= l.last) talk[talk.size - 1] = l.first..r.last else talk += r
+                }
                 val best = HashMap<String, Pair<SoundKind, Float>>()
                 for ((type, p) in tags) {
                     val k = kinds[type] ?: continue
@@ -51,7 +58,8 @@ class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: 
             }
             t += STEP
         }
-        return heard.groupBy { it.first.voice }.flatMap { (_, l) -> lines(l.first().first, l.map { it.second }, levels, end) }.sortedBy { it.startMs }
+        val voices = heard.groupBy { it.first.voice }.flatMap { (_, l) -> lines(l.first().first, l.map { it.second }, levels, end) }.sortedBy { it.startMs }
+        return Found(voices, talk)
     }
 
     /**
@@ -63,8 +71,11 @@ class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: 
         val speech = tags.filter { it.first in SPEECH }.maxOfOrNull { it.second } ?: 0f
         val voice = tags.filter { it.first in kinds }.sumOf { it.second.toDouble() }.toFloat()
         val other = tags.filter { it.first in OTHERS }.maxOfOrNull { it.second } ?: 0f
-        return if (cry) maxOf(speech, voice) >= other else speech >= 0.1f || (speech * 2 >= other && speech * 2 >= voice)
+        return if (cry) maxOf(speech, voice) >= other else speech >= 0.35f || (speech >= voice && speech * 2 >= other)
     }
+
+    /** True when somebody clearly talks in [clip]. */
+    fun isTalk(clip: FloatArray): Boolean = tagger.tag(levelled(clip)).any { (type, p) -> type in TALK && p >= 0.4f }
 
     private fun lines(k: SoundKind, times: List<Long>, levels: FloatArray, end: Long): List<Line> {
         val runs = ArrayList<LongRange>()
@@ -115,6 +126,9 @@ class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: 
         private const val WINDOW = 2000L
         private const val STEP = 1000L
 
+        /** Speech, a man, a woman, a child speaking, a conversation. */
+        private val TALK = (0..4).toSet()
+
         /** Speech in all its forms, whispering and singing. */
         private val SPEECH = (0..7).toSet() + 15 + (27..36)
 
@@ -125,32 +139,5 @@ class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: 
             val p = it.trim().split('\t')
             p[0].toInt() to SoundKind(p[1], p[2].toFloat())
         }
-    }
-}
-
-/** The small sound model inside the app (CED, 527 types of sound). */
-class SoundModel(context: Context) : SoundTagger {
-    private val assets = context.applicationContext.assets
-    private var model: AudioTagging? = null
-
-    @Synchronized
-    override fun tag(pcm: FloatArray): List<Pair<Int, Float>> {
-        val m = model ?: AudioTagging(
-            assets,
-            AudioTaggingConfig(AudioTaggingModelConfig(ced = "sounds.int8.onnx", numThreads = 1), "sound_labels.csv", 20),
-        ).also { model = it }
-        val s = m.createStream()
-        try {
-            s.acceptWaveform(pcm, SAMPLE_RATE)
-            return m.compute(s, 20).map { it.index to it.prob }
-        } finally {
-            s.release()
-        }
-    }
-
-    @Synchronized
-    fun release() {
-        runCatching { model?.release() }
-        model = null
     }
 }

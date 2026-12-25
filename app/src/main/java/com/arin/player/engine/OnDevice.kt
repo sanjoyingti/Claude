@@ -8,14 +8,6 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
-import com.k2fsa.sherpa.onnx.OfflineModelConfig
-import com.k2fsa.sherpa.onnx.OfflineOmnilingualAsrCtcModelConfig
-import com.k2fsa.sherpa.onnx.OfflineRecognizer
-import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
-import com.k2fsa.sherpa.onnx.SileroVadModelConfig
-import com.k2fsa.sherpa.onnx.Vad
-import com.k2fsa.sherpa.onnx.VadModelConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,35 +35,19 @@ object WhisperLib {
 }
 
 /** Whisper on the phone. */
-class LocalTranscriber(context: Context, private val modelFile: File, private val model: LocalModel) : Transcriber {
+class LocalTranscriber(private val modelFile: File, private val model: LocalModel) : Transcriber {
     override val id = "local"
     override val label = "offline"
     // Whisper listens in windows of 30 s; long silences inside one make it lose track of the time
     override val windowMs = 27_000L
-    private val libraryDir = context.applicationInfo.nativeLibraryDir
 
-    private suspend fun <T> loaded(work: (Long) -> T): T =
-        withContext(Dispatchers.Default) {
-            lock.withLock {
-                if (loadedPath != modelFile.path || ctx == 0L) {
-                    if (ctx != 0L) WhisperLib.freeContext(ctx)
-                    WhisperLib.loadBackends(libraryDir)
-                    ctx = WhisperLib.initContext(modelFile.path, model.aheads)
-                    loadedPath = modelFile.path
-                    if (ctx == 0L) throw IOException("Couldn't load the offline model — try downloading it again")
-                }
-                work(ctx)
-            }
-        }
-
-    private suspend fun run(pcm: FloatArray, translate: Boolean, lang: String, attempt: Int): String = loaded {
-        val out = WhisperLib.transcribe(it, pcm, translate, lang, attempt) ?: throw IOException("The offline model failed on this part")
-        String(out, Charsets.UTF_8)
-    }
+    private suspend fun run(pcm: FloatArray, translate: Boolean, lang: String, attempt: Int): String =
+        withContext(Dispatchers.IO) { Speech.whisper(modelFile, model.aheads, pcm, translate, lang, attempt) }
 
     /** Which language is spoken, and how sure that is. */
-    suspend fun language(pcm: FloatArray): Pair<String, Float>? = loaded { WhisperLib.language(it, atLeast(pcm)) }
-        ?.split('\t')?.let { langCode(it[0]) to (it.getOrNull(1)?.toFloatOrNull() ?: 0f) }
+    suspend fun language(pcm: FloatArray): Pair<String, Float>? =
+        withContext(Dispatchers.IO) { Speech.whisperLanguage(modelFile, model.aheads, atLeast(pcm)) }
+            ?.split('\t')?.let { langCode(it[0]) to (it.getOrNull(1)?.toFloatOrNull() ?: 0f) }
 
     override suspend fun transcribe(pcm: FloatArray, how: Listen): ChunkResult {
         val raw = run(atLeast(pcm), false, how.forceLang?.lowercase(Locale.ROOT) ?: "auto", how.attempt)
@@ -82,18 +58,6 @@ class LocalTranscriber(context: Context, private val modelFile: File, private va
     /** The Turbo model can't translate. */
     override suspend fun audioToEnglish(pcm: FloatArray): ChunkResult? =
         if (model == LocalModel.LARGE_TURBO) null else parseWhisper(run(atLeast(pcm), true, "auto", 0), english = true)
-
-    companion object {
-        private val lock = Mutex()
-        private var ctx = 0L
-        private var loadedPath: String? = null
-
-        suspend fun release() = lock.withLock {
-            if (ctx != 0L) WhisperLib.freeContext(ctx)
-            ctx = 0L
-            loadedPath = null
-        }
-    }
 }
 
 /** Whisper ignores audio that is shorter than a moment, so short pieces get silence behind them. */
@@ -153,44 +117,19 @@ class WorldTranscriber(private val ctx: Context, private val languageCode: Strin
     override val id = "world"
     override val label = "world languages"
 
-    override suspend fun transcribe(pcm: FloatArray, how: Listen): ChunkResult = withContext(Dispatchers.Default) {
-        lock.withLock {
-            val r = recognizer ?: WorldModel.dir(ctx).let { d ->
-                OfflineRecognizer(
-                    config = OfflineRecognizerConfig(
-                        modelConfig = OfflineModelConfig(
-                            omnilingual = OfflineOmnilingualAsrCtcModelConfig(File(d, "model.int8.onnx").absolutePath),
-                            tokens = File(d, "tokens.txt").absolutePath,
-                            numThreads = 4,
-                            provider = "cpu",
-                        ),
-                        decodingMethod = "greedy_search",
-                    ),
-                )
-            }.also { recognizer = it }
-            val stream = r.createStream()
-            try {
-                stream.acceptWaveform(pcm, SAMPLE_RATE)
-                r.decode(stream)
-                val result = r.getResult(stream)
-                val lang = how.forceLang ?: languageCode ?: ""
-                val end = pcm.durationMs()
-                val words = toWords(result.tokens, result.timestamps, end)
-                val lines = if (words.isNotEmpty()) LineBuilder.fromWords(words, lang)
-                else listOfNotNull(result.text.trim().takeIf { it.isNotEmpty() }?.let { Line(0, end, it) })
-                ChunkResult(lang, lines)
-            } finally {
-                stream.release()
-            }
-        }
+    override suspend fun transcribe(pcm: FloatArray, how: Listen): ChunkResult = withContext(Dispatchers.IO) {
+        val result = Speech.world(WorldModel.dir(ctx), pcm)
+        val lang = how.forceLang ?: languageCode ?: ""
+        val end = pcm.durationMs()
+        val words = toWords(result.tokens, result.times, end)
+        val lines = if (words.isNotEmpty()) LineBuilder.fromWords(words, lang)
+        else listOfNotNull(result.text.trim().takeIf { it.isNotEmpty() }?.let { Line(0, end, it) })
+        ChunkResult(lang, lines)
     }
 
     override suspend fun audioToEnglish(pcm: FloatArray): ChunkResult? = null
 
     companion object {
-        private val lock = Mutex()
-        private var recognizer: OfflineRecognizer? = null
-
         internal fun toWords(tokens: Array<String>, times: FloatArray, endMs: Long): List<Word> {
             val out = ArrayList<Word>()
             val cur = StringBuilder()
@@ -224,90 +163,84 @@ class WorldTranscriber(private val ctx: Context, private val languageCode: Strin
 }
 
 /**
- * The fast offline engine for Japanese, Chinese, Korean, Cantonese and English. It takes everything for one of its five
- * languages, so [whisper] is asked once per video whether the language is right; [confirmed] keeps the answer.
+ * The fast offline engines, sentence by sentence. SenseVoice hears which of its five languages it is; Japanese is
+ * written down by the model that only knows Japanese, when it is there. SenseVoice takes everything for one of its
+ * languages, so [whisper] is asked once per video whether that is right; [confirmed] keeps the answer.
  */
-class FastTranscriber(private val ctx: Context, private val whisper: LocalTranscriber?, private val confirmed: MutableSet<String>) : Transcriber {
+class FastTranscriber(
+    private val whisper: LocalTranscriber?, private val confirmed: MutableSet<String>,
+    private val many: ((FloatArray) -> Tokens)?, private val japanese: ((FloatArray) -> Tokens)?,
+) : Transcriber {
     override val id = "fast"
     override val label = "fast offline"
     override val windowMs = 27_000L
-
     override val mixed = true
 
-    override suspend fun transcribe(pcm: FloatArray, how: Listen): ChunkResult {
+    private class Heard(val part: LongRange, val pcm: FloatArray, val lang: String, var lines: List<Line>)
+
+    override suspend fun transcribe(pcm: FloatArray, how: Listen): ChunkResult = withContext(Dispatchers.IO) {
         how.forceLang?.let { if (it !in FastModel.LANGUAGES) notMine(it) }
+        if (many == null) {
+            // only the Japanese model is there
+            val lines = FastParts.of(how.speech, pcm.durationMs()).flatMap { p ->
+                val clip = pcm.slice(p.first, p.last)
+                japaneseLines(clip).map { it.shifted(p.first).copy(lang = "JA") }
+            }
+            return@withContext ChunkResult("JA", lines)
+        }
         // sentence by sentence: exact borders, and each one may be in another language
-        val parts = FastParts.of(how.speech, pcm.durationMs())
-        val heard = parts.map { it to hear(pcm.slice(it.first, it.last), how.forceLang) }.toMutableList()
-        fun main() = heard.groupBy { it.second.lang }.maxByOrNull { (_, l) -> l.sumOf { (p, r) -> if (r.lines.isEmpty()) 0 else p.last - p.first } }?.key.orEmpty()
-        var lang = how.forceLang ?: main()
-        if (how.forceLang == null && whisper != null && lang !in confirmed && heard.any { it.second.lines.isNotEmpty() }) {
+        val heard = FastParts.of(how.speech, pcm.durationMs()).map { p ->
+            val clip = pcm.slice(p.first, p.last)
+            val t = many.invoke(clip)
+            val lang = t.lang.filter { it.isLetter() }.uppercase(Locale.ROOT).ifEmpty { "EN" }
+            Heard(p, clip, lang, LineBuilder.fromWords(words(t.tokens, t.times, lang, clip.durationMs()), lang))
+        }
+        var lang = how.forceLang ?: heard.groupBy { it.lang }
+            .maxByOrNull { (_, l) -> l.sumOf { if (it.lines.isEmpty()) 0 else it.part.last - it.part.first } }?.key.orEmpty()
+        if (how.forceLang == null && whisper != null && lang !in confirmed && heard.any { it.lines.isNotEmpty() }) {
             val (real, sure) = whisper.language(pcm) ?: (lang to 0f)
             if (real !in FastModel.LANGUAGES && sure > 0.5f) notMine(real)
             if (real in FastModel.LANGUAGES && sure > 0.6f) lang = real
             if (sure > 0.5f) confirmed += lang
         }
-        // the language of a word or two is easily mistaken
-        for ((k, h) in heard.withIndex()) {
-            val (p, r) = h
-            val english = r.lang == "EN" && r.lines.sumOf { it.text.length } >= 8 // hardly ever a mistake
-            if (r.lang != lang && !english && r.lines.isNotEmpty() && p.last - p.first < 2500) heard[k] = p to hear(pcm.slice(p.first, p.last), lang)
+        val lines = heard.flatMap { h ->
+            val english = h.lang == "EN" && h.lines.sumOf { it.text.length } >= 8 // hardly ever a mistake
+            // the language of a word or two is easily mistaken
+            val short = h.part.last - h.part.first < 2500
+            val isJapanese = h.lang == "JA" || (lang == "JA" && !english && short)
+            var mine = h.lines
+            var spoken = h.lang
+            if (isJapanese && japanese != null) {
+                val better = japaneseLines(h.pcm)
+                fun size(l: List<Line>) = l.sumOf { x -> x.text.count { it.isLetterOrDigit() } }
+                // it sometimes skips a sentence: then what the other one heard counts
+                if (size(better) >= size(mine) * 0.6 && better.isNotEmpty()) {
+                    mine = better
+                    spoken = "JA"
+                }
+            }
+            mine.map { it.shifted(h.part.first).copy(lang = spoken) }
         }
-        return ChunkResult(lang, heard.flatMap { (p, r) -> r.lines.map { it.shifted(p.first).copy(lang = r.lang) } }
-            // one single letter is a noise, not a word, unless it is an "ah"
-            .filter { l -> l.text.count { it.isLetterOrDigit() } > 1 || Voices.spoken(l.text, 500) != null })
+        // one single letter is a noise, not a word, unless it is an "ah"
+        ChunkResult(lang, lines.filter { l -> l.text.count { it.isLetterOrDigit() } > 1 || Voices.spoken(l.text, 500) != null })
+    }
+
+    /** The model wants a moment of silence around the voice. */
+    private fun japaneseLines(clip: FloatArray): List<Line> {
+        val lead = SAMPLE_RATE / 10
+        val room = FloatArray(clip.size + lead + SAMPLE_RATE * 2 / 5)
+        clip.copyInto(room, lead)
+        val t = japanese!!.invoke(room)
+        val times = FloatArray(t.times.size) { maxOf(0f, t.times[it] - 0.1f) }
+        return LineBuilder.fromWords(words(t.tokens, times, "JA", clip.durationMs()), "JA")
     }
 
     private fun notMine(lang: String): Nothing =
         error("${com.arin.player.data.Languages.nameOf(lang)} needs one of the Whisper offline models — download it in Settings")
 
-    private suspend fun hear(pcm: FloatArray, lang: String?): ChunkResult = withContext(Dispatchers.Default) {
-        lock.withLock {
-            val want = lang?.lowercase(Locale.ROOT) ?: "auto"
-            val r = recognizer?.takeIf { language == want } ?: run {
-                recognizer?.release()
-                recognizer = null
-                val d = FastModel.dir(ctx)
-                OfflineRecognizer(
-                    config = OfflineRecognizerConfig(
-                        modelConfig = OfflineModelConfig(
-                            senseVoice = OfflineSenseVoiceModelConfig(File(d, "model.int8.onnx").absolutePath, want, true),
-                            tokens = File(d, "tokens.txt").absolutePath,
-                            numThreads = 4,
-                            provider = "cpu",
-                        ),
-                        decodingMethod = "greedy_search",
-                    ),
-                ).also {
-                    recognizer = it
-                    language = want
-                }
-            }
-            val stream = r.createStream()
-            try {
-                stream.acceptWaveform(pcm, SAMPLE_RATE)
-                r.decode(stream)
-                val x = r.getResult(stream)
-                val heard = lang ?: x.lang.filter { it.isLetter() }.uppercase(Locale.ROOT).ifEmpty { "EN" }
-                ChunkResult(heard, LineBuilder.fromWords(words(x.tokens, x.timestamps, heard, pcm.durationMs()), heard))
-            } finally {
-                stream.release()
-            }
-        }
-    }
-
     override suspend fun audioToEnglish(pcm: FloatArray): ChunkResult? = whisper?.audioToEnglish(pcm)
 
     companion object {
-        private val lock = Mutex()
-        private var recognizer: OfflineRecognizer? = null
-        private var language = ""
-
-        suspend fun release() = lock.withLock {
-            recognizer?.release()
-            recognizer = null
-        }
-
         private fun isLatin(c: Char) = c.isLetter() && c.code < 0x250
 
         /** Every token has its own time. In languages without spaces each one is a "word", else a space starts a new one. */
@@ -356,7 +289,9 @@ internal object FastParts {
 class MlKitTranslator(private val langCode: String) : LineTranslator {
     override val wholeSentences = true
 
-    override suspend fun toEnglish(lines: List<String>, language: String): List<String> {
+    override fun canDo(lang: String) = source() != null
+
+    private fun source(): String? {
         val tag = when (langCode.uppercase(Locale.ROOT)) {
             "YUE" -> "zh"
             "NN" -> "no"
@@ -365,7 +300,11 @@ class MlKitTranslator(private val langCode: String) : LineTranslator {
             "NE", "SA", "BHO", "MAI", "MAG", "AWA", "BFY", "HNE", "BGC", "GBM", "XNR", "DGO", "SCK" -> "hi"
             else -> langCode.lowercase(Locale.ROOT)
         }
-        val source = TranslateLanguage.fromLanguageTag(tag) ?: throw IOException("No offline translator for $language")
+        return TranslateLanguage.fromLanguageTag(tag)
+    }
+
+    override suspend fun toEnglish(lines: List<String>, language: String): List<String> {
+        val source = source() ?: throw IOException("No offline translator for $language")
         val client = lock.withLock {
             clients.getOrPut(source) {
                 Translation.getClient(
@@ -396,28 +335,6 @@ class MlKitTranslator(private val langCode: String) : LineTranslator {
 }
 
 /** Finds speech with the small Silero model that ships inside the app. */
-class SileroDetector(context: Context) : SpeechDetector {
-    private val assets = context.applicationContext.assets
-    private var vad: Vad? = null
-    private var broken = false
-
-    @Synchronized
-    override fun probabilities(pcm: FloatArray): FloatArray? {
-        if (broken) return null
-        return runCatching {
-            val v = vad ?: Vad(
-                assets,
-                VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(model = "silero_vad.onnx"), sampleRate = SAMPLE_RATE),
-            ).also { vad = it }
-            v.reset()
-            val window = 512
-            FloatArray(pcm.size / window) { v.compute(pcm.copyOfRange(it * window, (it + 1) * window)) }
-        }.onFailure { broken = true }.getOrNull()
-    }
-
-    @Synchronized
-    fun release() {
-        runCatching { vad?.release() }
-        vad = null
-    }
+class SileroDetector : SpeechDetector {
+    override fun probabilities(pcm: FloatArray): FloatArray? = Speech.voice(pcm)
 }

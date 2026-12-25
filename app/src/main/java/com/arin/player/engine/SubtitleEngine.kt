@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.arin.player.data.Cue
 import com.arin.player.data.EngineMode
+import com.arin.player.data.Session
 import com.arin.player.data.Settings
 import com.arin.player.data.SpokenLanguage
 import com.arin.player.data.SubtitleCache
@@ -40,14 +41,16 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
     private val settings = Settings(ctx)
     private val models = ModelManager(ctx)
     private val cache = SubtitleCache(ctx.filesDir)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val detector = SileroDetector(ctx)
-    private val soundModel = SoundModel(ctx)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Session.survive(ctx))
+    private val detector = SileroDetector()
     private val sounds = SoundCaptions(
-        SoundCaptions.readKinds(ctx.assets.open("sounds.txt").bufferedReader().use { it.readText() }), soundModel, detector,
+        SoundCaptions.readKinds(ctx.assets.open("sounds.txt").bufferedReader().use { it.readText() }), Speech::tag, detector,
     )
     private val pipeline = Pipeline(this, detector, language, sounds = sounds)
     private val fastLanguages: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Where somebody talks, per piece, as the sound model hears it. */
+    private val talk = ConcurrentHashMap<Int, List<LongRange>>()
+    private val refused = ConcurrentHashMap<String, Int>()
     private val soundWake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var soundsBroken = false
 
@@ -114,6 +117,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         updateBusy()
         repeat(WORKERS) { scope.launch { work() } }
         scope.launch { nameSounds() }
+        scope.launch { translateWaiting() }
     }
 
     fun onPosition(ms: Long) {
@@ -148,10 +152,8 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
                 vlc?.close()
                 libVlc?.release()
             }
-            detector.release()
-            soundModel.release()
-            FastTranscriber.release()
-            LocalTranscriber.release()
+            // not when the next video already uses the models
+            if (SubtitleHub.current.value == null) Speech.release()
         }
     }
 
@@ -194,6 +196,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
 
     private fun forgetPieces() {
         failedAt.clear()
+        talk.clear()
         redo.clear()
         pieceLang.clear()
         pieceLines.clear()
@@ -309,13 +312,17 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         updateEta(s)
         publish()
         save()
+        translateWake.trySend(Unit)
+        soundWake.trySend(Unit)
     }
 
     // ---- sounds ----
 
     /** Runs beside the listening, so the words never wait for it. */
     private suspend fun nameSounds() {
+        var failures = 0
         while (true) {
+            if (lookForMissed()) continue
             val next = synchronized(this) {
                 val s = store
                 val here = (positionMs / PIECE_MS).toInt().coerceIn(0, pieces - 1)
@@ -333,30 +340,118 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
                 val end = if (i == pieces - 1) durationMs + 10_000 else edge(i + 1)
                 // an engine on the phone needs the whole processor: take turns instead of slowing each other down
                 val pcm = readAudio(maxOf(0, start - 1500), end + 1500)
-                val made = if (remoteFirst()) soundsIn(pcm, start, end) else phoneTurn.withLock { soundsIn(pcm, start, end) }
+                val made = if (remoteFirst()) soundsIn(pcm, start, end, i) else phoneTurn.withLock { soundsIn(pcm, start, end, i) }
+                failures = 0
                 synchronized(this) { store?.commitSounds(i, start, if (i == pieces - 1) Long.MAX_VALUE else end, made, generation) }
                 publish()
                 save()
                 idleStatus()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: java.io.IOException) {
-                delay(10_000)
             } catch (e: Throwable) {
                 // without the sound model the words still come
-                soundsBroken = true
-                updateBusy()
-                return
+                if (++failures >= 5) {
+                    soundsBroken = true
+                    updateBusy()
+                    return
+                }
+                delay(5000)
             }
         }
     }
 
+    /**
+     * The second pair of ears: where the sound model hears somebody talk but no line was made, that place is listened
+     * to again on its own. True when there was something to do.
+     */
+    private suspend fun lookForMissed(): Boolean {
+        val s = store ?: return false
+        val i = synchronized(this) { if (paused) null else talk.keys.firstOrNull { s.done[it] } } ?: return false
+        val ranges = talk.remove(i) ?: return false
+        val generation = s.generation
+        val words = s.cues.filter { !it.isSound }
+        for (r in ranges) {
+            // what is left of the talking when all lines around it are taken away
+            var open = listOf(r)
+            for (c in words) if (c.startMs < r.last && c.endMs > r.first) open = open.flatMap { o ->
+                listOf(o.first..minOf(o.last, c.startMs - 200), maxOf(o.first, c.endMs + 200)..o.last).filter { it.last - it.first > 0 }
+            }
+            for (o in open.filter { it.last - it.first >= MISSED_MS }) {
+                try {
+                    val from = maxOf(0, o.first - 1000)
+                    val pcm = readAudio(from, o.last + 1000) ?: continue
+                    val res = pipeline.run(pcm, from, o.first - 300, o.last + 300, 1)
+                    synchronized(this) { s.addMissed(toCues(res.lines, res.lang), generation) }
+                    publish()
+                    save()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // only a second look
+                }
+            }
+        }
+        idleStatus()
+        return true
+    }
+
+    /** Lines that no translator could do at first are never shown in the original; they are tried until it works. */
+    private suspend fun translateWaiting() {
+        while (true) {
+            val s = store
+            val waiting = if (paused || s == null) emptyList() else s.cues.filter { it.pending }
+            if (waiting.isEmpty()) {
+                withTimeoutOrNull(3000) { translateWake.receive() }
+                continue
+            }
+            // those next to the place that is being watched first
+            val near = waiting.minByOrNull { kotlin.math.abs(it.midMs - positionMs) }!!
+            val at = waiting.indexOf(near)
+            val group = waiting.subList(maxOf(0, at - 5), minOf(waiting.size, at + 35)).filter { it.lang == near.lang }
+            val from = near.lang.drop(1)
+            try {
+                val lines = group.map { Line(it.startMs, it.endMs, it.text) }
+                val r = pipeline.toEnglish(lines, lines.indices.toList(), from)
+                var made = 0
+                synchronized(this) {
+                    val ready = group.indices.filter { it !in r.missing }
+                    if (ready.isNotEmpty()) s!!.replace(ready.map { group[it] }, r.lines.map { Cue(it.startMs, it.endMs, it.text, from) })
+                    made += ready.size
+                    for (i in r.missing.filter { it in r.refused }) {
+                        // the translator works but doesn't know this one: after two tries it is spelled in our letters
+                        if (refused.merge(group[i].text, 1, Int::plus)!! < 2) continue
+                        val spelled = English.spell(group[i].text)
+                        s!!.replace(listOf(group[i]), listOfNotNull(spelled?.let { group[i].copy(text = it, lang = from) }))
+                        made++
+                    }
+                }
+                if (made > 0) {
+                    publish()
+                    save()
+                    updateBusy()
+                    idleStatus()
+                } else {
+                    status.value = "⚠ ${waiting.size} lines wait for the translator" + if (online) "" else " — connect to the internet once"
+                    delay(8000)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                delay(8000)
+            }
+        }
+    }
+
+    private val translateWake = Channel<Unit>(Channel.CONFLATED)
+
     private suspend fun soundsIn(start: Long, end: Long) = soundsIn(readAudio(maxOf(0, start - 1500), end + 1500), start, end)
 
-    private fun soundsIn(pcm: FloatArray?, start: Long, end: Long): List<Cue> {
+    private fun soundsIn(pcm: FloatArray?, start: Long, end: Long, piece: Int? = null): List<Cue> {
         if (pcm == null) return emptyList()
         val from = maxOf(0, start - 1500)
-        return sounds.find(pcm).map { Cue(from + it.startMs, from + it.endMs, it.text, Cue.VOICE) }.filter { it.midMs in start until end }
+        val found = sounds.listen(pcm)
+        if (piece != null) talk[piece] = found.talk.map { maxOf(start, from + it.first)..minOf(end, from + it.last) }
+        return found.voices.map { Cue(from + it.startMs, from + it.endMs, it.text, Cue.VOICE) }.filter { it.midMs in start until end }
     }
 
     private suspend fun runJob(job: RangeJob) {
@@ -497,7 +592,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         val mode = settings.mode
         val online = online
         val model = settings.localModel
-        val local = if (models.isReady(model)) LocalTranscriber(ctx, models.file(model), model) else null
+        val local = if (models.isReady(model)) LocalTranscriber(models.file(model), model) else null
         val all = buildList {
             if (mode != EngineMode.OFFLINE && online) {
                 settings.apiKey().takeIf { it.isNotBlank() }?.let { add(CloudTranscriber(settings.provider, it)) }
@@ -507,7 +602,10 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
             }
             if (mode != EngineMode.CLOUD) {
                 val known = language.whisper?.uppercase()
-                if (FastModel.isReady(ctx) && (known == null || known in FastModel.LANGUAGES)) add(FastTranscriber(ctx, local, fastLanguages))
+                val many: ((FloatArray) -> Tokens)? = if (FastModel.isReady(ctx)) { pcm -> Speech.fast(FastModel.dir(ctx), pcm) } else null
+                val japanese: ((FloatArray) -> Tokens)? = if (JapaneseModel.isReady(ctx)) { pcm -> Speech.japanese(JapaneseModel.dir(ctx), pcm) } else null
+                val fits = if (many != null) known == null || known in FastModel.LANGUAGES else japanese != null && known == "JA"
+                if (fits) add(FastTranscriber(local, fastLanguages, many, japanese))
                 if (local != null) add(local)
             }
         }
@@ -575,7 +673,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         val s = store ?: return
         val done: BooleanArray
         synchronized(this) {
-            cues.value = s.cues
+            cues.value = s.cues.filter { !it.pending }
             done = s.doneCopy()
             undoLabel.value = s.undoLabel
         }
@@ -595,7 +693,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
 
     private fun updateBusy() {
         val s = store
-        busy.value = s != null && !paused && synchronized(this) { jobs.isNotEmpty() || s.doneCopy().any { !it } || (!soundsBroken && s.sounds.any { !it }) }
+        busy.value = s != null && !paused && synchronized(this) { jobs.isNotEmpty() || s.doneCopy().any { !it } || (!soundsBroken && s.sounds.any { !it }) || talk.isNotEmpty() || s.cues.any { it.pending } }
     }
 
     private fun updateEta(s: SubtitleStore) {
@@ -620,7 +718,9 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         val (all, failed) = synchronized(this) { s.doneCopy().all { it } to failedAt.size }
         if (status.value.startsWith("⚠") && failed > 0) return
         if (jobs.isNotEmpty()) return
+        val waiting = synchronized(this) { s.cues.count { it.pending } }
         when {
+            all && waiting > 0 -> if (!status.value.startsWith("⚠")) status.value = "Translating the last $waiting lines…"
             all && !soundsBroken && synchronized(this) { s.sounds.any { !it } } -> status.value = "✓ Words ready · adding voices…"
             all -> if (!status.value.startsWith("✓ Made") && !status.value.startsWith("No speech")) status.value = READY
             failed > 0 -> status.value = "Retrying $failed part(s) shortly…"
@@ -632,6 +732,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         private const val PIECE_MS = 60_000L
         private const val EDGE_SEARCH_MS = 4_000L
         private const val OVERLAP_MS = 2_000L
+        private const val MISSED_MS = 1500L
         private const val RETRY_MS = 10_000L
         private const val GIVE_UP_MS = 3 * 60 * 60_000L
         private const val WORKERS = 3

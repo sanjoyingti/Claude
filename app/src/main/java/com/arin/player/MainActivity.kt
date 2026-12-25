@@ -23,6 +23,7 @@ import com.arin.player.online.OnlineResolver
 import com.arin.player.online.PlayRequest
 import com.arin.player.ui.ArinTheme
 import com.arin.player.ui.HomeScreen
+import com.arin.player.ui.InterruptionDialog
 import com.arin.player.ui.PlayerScreen
 import com.arin.player.ui.SettingsScreen
 import com.arin.player.update.UpdateDialog
@@ -45,6 +46,8 @@ class MainActivity : ComponentActivity() {
             ArinTheme {
                 var settingsOpen by remember { mutableStateOf(false) }
                 var settingsVersion by remember { mutableIntStateOf(0) }
+                var interruption by remember { mutableStateOf(Session.newInterruption(this@MainActivity)) }
+                interruption?.let { InterruptionDialog(it) { interruption = null } }
                 Box(Modifier.fillMaxSize()) {
                     val request = playRequest
                     val site = browserUrl

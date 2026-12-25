@@ -12,6 +12,8 @@ data class Cue(
 ) {
     /** A voice without words, like "Ahhhhh!", found by the sound model. */
     val isSound: Boolean get() = lang == VOICE
+    /** Still in the original language and not shown: waits for a translator. [lang] is then "?JA". */
+    val pending: Boolean get() = lang.startsWith("?")
     val midMs: Long get() = (startMs + endMs) / 2
 
     companion object {

@@ -116,6 +116,8 @@ adb shell am force-stop $P
 adb shell mkdir -p /data/data/$P/files/models/fast
 adb push fast-model.int8.onnx /data/data/$P/files/models/fast/model.int8.onnx > /dev/null
 adb push fast-tokens.txt /data/data/$P/files/models/fast/tokens.txt > /dev/null
+adb shell mkdir -p /data/data/$P/files/models/japanese
+for f in japanese/*; do adb push $f /data/data/$P/files/models/japanese/ > /dev/null; done
 adb push scene.mp4 /data/data/$P/files/scene.mp4 > /dev/null
 adb shell "rm -f /data/data/$P/files/subs/*; chown -R $OWNER:$OWNER /data/data/$P/files; restorecon -R /data/data/$P/files"
 adb shell am start -W -n $P/com.arin.player.MainActivity -a android.intent.action.VIEW -d "file:///data/data/$P/files/scene.mp4" > /dev/null
@@ -123,8 +125,17 @@ T1=$SECONDS
 LAST=
 seen() { local s; s=$(adb shell uiautomator dump /sdcard/u2.xml > /dev/null 2>&1; adb shell cat /sdcard/u2.xml | grep -oE "(Listening|Translating|Re-checking|Words ready|Subtitles ready)[^\"]*" | tail -1); [ "$s" != "$LAST" ] && say "    $((SECONDS - T1)) s: $s"; LAST="$s"; }
 adb shell input tap 160 430
+# the speech engine breaks down twice in the middle of the work: the player must not notice
+MAIN=$(adb shell pidof $P); KILLED=0
+for i in $(seq 1 40); do
+  E=$(adb shell pidof $P:speech) && [ -n "$E" ] && { sleep 2; adb shell kill -9 $E && KILLED=$((KILLED + 1)); sleep 3; }
+  [ $KILLED = 2 ] && break; sleep 0.5
+done
+STILL=$(adb shell pidof $P)
+say "speech engine ended $KILLED times; player process $MAIN is now $STILL"
 for i in $(seq 1 100); do [ "$(subs | python3 tools/count.py done)" = 1 ] && break; seen; sleep 0.5; done
 FAST=$((SECONDS - T1)); say "fast engine: words of the 55 s scene ready after $FAST s"
+for i in $(seq 1 60); do subs | grep -q '"l":"?' || break; sleep 1; done
 sleep 12; shot 13-scene
 subs > report/scene.json
 subs | python3 tools/count.py scene | tee -a $R
@@ -138,7 +149,8 @@ elif [ "$MID" -ge "$LINES" ] || [ "$NOW" -le "$MID" ] || [ "$UNDONE" != "$LINES"
 elif [ "$PROBLEM" != shown ] || [ "${IN0% *}" = 0 ] || [ "${IN1% *}" != 0 ] || [ "${IN2% *}" = 0 ] || [ "${IN0#* }" != "${IN1#* }" ] || [ "${IN0#* }" != "${IN2#* }" ]; then say "RESULT: FAIL typed times"
 elif ! grep -q "mute: tapped" $R; then say "RESULT: FAIL mute"
 elif [ -z "$PID2" ] || [ "$KEPT" != yes ]; then say "RESULT: FAIL background end"
-elif [ "${FAST:-999}" -gt 95 ]; then say "RESULT: FAIL fast engine is slow"
+elif [ "${FAST:-999}" -gt 130 ]; then say "RESULT: FAIL fast engine is slow"
+elif [ "$KILLED" != 2 ] || [ "$MAIN" != "$STILL" ]; then say "RESULT: FAIL the player closed with the speech engine"
 elif ! grep -q "scene: OK" $R; then say "RESULT: FAIL second video"
 elif [ "$PLAYED" != yes ]; then say "RESULT: FAIL the video didn't start"
 elif grep -qE "picture in .*: [0-9]?%" $R; then say "RESULT: FAIL black picture"

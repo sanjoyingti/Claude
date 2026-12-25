@@ -58,6 +58,13 @@ object English {
         }
     }
 
+    /** Last resort for a word no translator knows (mostly names): written in Latin letters. Null when that isn't possible. */
+    fun spell(text: String): String? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT < 29) return null
+        val t = android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII").transliterate(text)
+        accept(t)?.replaceFirstChar { it.uppercase() }
+    }.getOrNull()
+
     private val END = Regex("[.?!。？！…।][\"'”’)」』]*$")
 
     /** Neighbouring lines that are one sentence, as index ranges. Half a sentence can't be translated well. */

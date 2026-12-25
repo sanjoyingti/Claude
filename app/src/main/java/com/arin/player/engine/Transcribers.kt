@@ -53,6 +53,9 @@ interface LineTranslator {
     /** Translates every text on its own, so it needs whole sentences instead of single lines. */
     val wholeSentences: Boolean get() = false
 
+    /** Knows this language at all, even if it can't work right now. */
+    fun canDo(lang: String): Boolean = true
+
     /** One English line per input line; an empty string where the translation is missing. */
     suspend fun toEnglish(lines: List<String>, language: String): List<String>
 }
@@ -326,11 +329,13 @@ class ChatTranslator(private val provider: CloudProvider, private val apiKey: St
     }
 
     private suspend fun ask(lines: List<String>, language: String): List<String> {
-        val system = "You translate video subtitles into natural, fluent, everyday English. The input is JSON {\"lines\": [...]}: " +
+        val system = "You translate movie subtitles into English, faithfully and completely: every word the character says must be there, " +
+            "with the same meaning, tone and strength. Never shorten, soften, censor, explain or leave anything out. Repeat " +
+            "what is repeated, keep names, and keep unfinished sentences unfinished. Use natural spoken English. The input is JSON {\"lines\": [...]}: " +
             "a transcript of speech in $language (lines may mix languages; the transcript may be phonetic or contain " +
             "recognition errors — infer the most likely meaning). Reply with ONLY JSON {\"en\": [...]} containing exactly " +
             "${lines.size} strings: the English for each input line, same order, one-to-one. Never merge, split, skip or add " +
-            "lines. Keep lines short. Lines already in English stay as they are. Use the neighbouring lines as context."
+            "lines. Lines already in English stay as they are. Use the neighbouring lines as context."
         var last: CloudException? = null
         val now = System.currentTimeMillis()
         val open = provider.chatModels.filter { (usedUp[it] ?: 0) < now }

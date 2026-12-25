@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 
 /** Holds the engine of the video that was opened last. It belongs to the app, not to a screen. */
 object SubtitleHub {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + Session.survive(null))
     val current = MutableStateFlow<SubtitleEngine?>(null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -57,6 +57,7 @@ object SubtitleHub {
             e.stop()
         }
         val app = context.applicationContext
+        Speech.init(app)
         val engine = SubtitleEngine(app, source(), language)
         current.value = engine
         // the service is started while the app is still on the screen, then Android lets it run on
@@ -102,15 +103,15 @@ object SubtitleHub {
         engine.attached = false
         engine.watched = false
         if (current.value === engine && !engine.busy.value) {
-            engine.stop()
             current.value = null
+            engine.stop()
         }
     }
 }
 
 /** Keeps the app awake and shows a notification while subtitles are being made in the background. */
 class GenerationService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + Session.survive(null))
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var watching = false

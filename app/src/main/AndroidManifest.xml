@@ -106,6 +106,12 @@
                 android:value="Makes the subtitles of the opened video while the app is in the background" />
         </service>
 
+        <!-- The speech models, apart from the player: when they break down the video plays on. -->
+        <service
+            android:name=".engine.SpeechService"
+            android:exported="false"
+            android:process=":speech" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"

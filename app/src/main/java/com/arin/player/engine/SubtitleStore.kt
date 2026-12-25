@@ -23,12 +23,10 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
     init {
         saved?.done?.forEach { if (it in done.indices) done[it] = true }
         saved?.sounds?.forEach { if (it in done.indices) sounds[it] = true }
-        // older versions sometimes left a line in the original language: that piece is made again
-        val foreign = cues.filter { English.foreignShare(it.text) > 0.1f && !owned(it) }
-        if (foreign.isNotEmpty() && pieces > 0) {
-            foreign.forEach { done[(it.midMs / PIECE_MS).toInt().coerceIn(0, pieces - 1)] = false }
-            cues = cues - foreign.toSet()
-        }
+        // version 1.19 wrote "[speaking Japanese]" where the translation failed: those pieces are made again
+        val empty = cues.filter { it.text.startsWith("[speaking ") }
+        if (pieces > 0) empty.forEach { done[(it.midMs / PIECE_MS).toInt().coerceIn(0, pieces - 1)] = false }
+        put(cues - empty.toSet())
     }
 
     @get:Synchronized
@@ -84,10 +82,28 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
     private fun put(list: List<Cue>) {
         // recognised words say it better than the sound model
         val words = list.filter { !it.isSound }
-        cues = list.filterNot { s ->
+        // a line in foreign letters is never shown, wherever it came from: it waits for its translation
+        cues = list.map { if (!it.pending && !it.isSound && English.foreignShare(it.text) > 0.1f) it.copy(lang = "?" + (English.languageOf(it.text) ?: it.lang), words = emptyList()) else it }.filterNot { s ->
             s.isSound && s.endMs - s.startMs < 4000 &&
                 words.sumOf { (minOf(it.endMs, s.endMs) - maxOf(it.startMs, s.startMs)).coerceAtLeast(0) } > (s.endMs - s.startMs) * 0.6
         }.sortedBy { it.startMs }
+    }
+
+    /** Puts the translation in the place of lines that waited for it. */
+    @Synchronized
+    fun replace(old: List<Cue>, new: List<Cue>) {
+        val there = old.filter { it in cues }
+        if (there.size == old.size) put(cues - old.toSet() + new)
+    }
+
+    /** Lines heard at a second look at places that had none. */
+    @Synchronized
+    fun addMissed(made: List<Cue>, generation: Int): Int {
+        if (generation != this.generation) return 0
+        val words = cues.filter { !it.isSound }
+        val fresh = made.filter { !owned(it) && !isThere(it, words, true) }
+        put(cues + fresh)
+        return fresh.size
     }
 
     private fun remember(step: UndoStep) {
@@ -150,7 +166,7 @@ fun toCues(lines: List<Line>, lang: String): List<Cue> {
         val next = sorted.getOrNull(i + 1)?.startMs ?: Long.MAX_VALUE
         // stop before the next line, but only if this one was then on the screen long enough to be read
         val end = if (next - 40 - l.startMs >= MIN_READ_MS) minOf(wanted, next - 40) else wanted
-        Cue(l.startMs, end, l.text, lang, l.words)
+        Cue(l.startMs, end, l.text, if (l.lang.startsWith("?")) l.lang else lang, l.words)
     }
 }
 

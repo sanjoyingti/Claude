@@ -97,7 +97,10 @@ class SubtitleLogicTest {
         val tr = object : LineTranslator {
             override suspend fun toEnglish(lines: List<String>, language: String) = lines.map { if (it == "Four") "" else "en-$it" }
         }
-        assertEquals(listOf("en-One", "en-Yes", "en-Three", "[speaking Hindi]", "en-Last"), run(Host(listOf(t), listOf(tr))).lines.map { it.text })
+        val r = run(Host(listOf(t), listOf(tr))).lines
+        assertEquals(listOf("en-One", "en-Yes", "en-Three", "Four", "en-Last"), r.map { it.text })
+        // it waits for its translation, and is not shown until then
+        assertEquals(listOf("Four"), toCues(r, "HI").filter { it.pending }.map { it.text })
     }
 
     @Test fun wordsMissingFromTheWordListDontLoseTheSentence() {
@@ -254,11 +257,47 @@ class SubtitleLogicTest {
             override suspend fun toEnglish(lines: List<String>, language: String) = if (busy) throw CloudException(429, "x") else lines.map { "en-$it" }
         }
         val p = Pipeline(Host(listOf(t), listOf(tr)), scene.detector, Languages.AUTO)
-        assertTrue(runCatching { p.run(scene.pcm, 0, 0, 30_000) }.isFailure)
+        val first = p.run(scene.pcm, 0, 0, 30_000).lines
+        assertTrue(first.all { it.lang == "?HI" })
         val calls = ear.calls
         busy = false
-        assertEquals("en-One", p.run(scene.pcm, 0, 0, 30_000).lines.first().text)
+        val again = p.toEnglish(first, first.indices.toList(), "HI")
+        assertEquals("en-One", again.lines.first().text)
+        assertTrue(again.missing.isEmpty())
         assertEquals(calls, ear.calls)
+    }
+
+    @Test fun originalLettersAreNeverShown() {
+        val s = SubtitleStore(1, SavedSubtitles(setOf(0), listOf(Cue(1000, 2000, "助けて", "JA"), Cue(3000, 4000, "Help", "JA"), Cue(5000, 6000, "[speaking Japanese]", "JA"))))
+        assertEquals(listOf("Help"), s.cues.filter { !it.pending }.map { it.text })
+        assertTrue("the piece with the empty line is made again", !s.done[0])
+        val waiting = s.cues.single { it.pending }
+        assertEquals("?JA", waiting.lang)
+        s.replace(listOf(waiting), listOf(waiting.copy(text = "Help me", lang = "JA")))
+        assertEquals(listOf("Help me", "Help"), s.cues.map { it.text })
+    }
+
+    @Test fun japaneseModelWritesAndTheOtherOneFillsIn() = runBlocking {
+        fun chars(t: String) = Tokens("<|ja|>", t, Array(t.length) { t[it].toString() }, FloatArray(t.length) { it * 0.1f })
+        var m = 0
+        var n = 0
+        val f = FastTranscriber(null, HashSet(), { chars(listOf("これわてすと", "ちゃんときこえてる")[m++]) }, { if (n++ == 0) chars("これはテスト") else chars("") })
+        val r = f.transcribe(FloatArray(16 * 8000), Listen(null, 0, listOf(500L..2500L, 5000L..7000L)))
+        assertEquals(listOf("これはテスト", "ちゃんときこえてる"), r.lines.map { it.text })
+    }
+
+    @Test fun theSameWordsTwiceAreBothKept() {
+        val twice = Scene(20_000, listOf(Triple(3000L, 4000L, "Stop"), Triple(5200L, 6200L, "Stop")))
+        val ear = object : Transcriber by Forgetful(twice, emptySet(), 0, "fast") {
+            override val mixed = true
+            var n = 0
+            override suspend fun transcribe(pcm: FloatArray, how: Listen): ChunkResult {
+                val r = Forgetful(twice, emptySet(), 0).transcribe(pcm, how)
+                return if (n++ == 0) r.copy(lines = r.lines.take(1)) else r
+            }
+        }
+        val r = runBlocking { Pipeline(Host(listOf(ear)), twice.detector, Languages.AUTO).run(twice.pcm, 0, 0, 20_000) }
+        assertEquals(2, r.lines.size)
     }
 
     @Test fun flacHasTheRightFrame() {
