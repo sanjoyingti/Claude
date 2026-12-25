@@ -10,7 +10,11 @@ data class Cue(
     val lang: String,
     val words: List<Word> = emptyList(),
 ) {
-    /** "[screaming]": a sound, not words. */
-    val isSound: Boolean get() = lang.isEmpty() && text.startsWith("[")
+    /** A voice without words, like "Ahhhhh!", found by the sound model. */
+    val isSound: Boolean get() = lang == VOICE
     val midMs: Long get() = (startMs + endMs) / 2
+
+    companion object {
+        const val VOICE = "~"
+    }
 }

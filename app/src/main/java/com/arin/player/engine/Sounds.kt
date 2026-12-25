@@ -10,10 +10,12 @@ fun interface SoundTagger {
     fun tag(pcm: FloatArray): List<Pair<Int, Float>>
 }
 
-/** [goesOn]: music, rain, an engine: shown for a moment when it starts, not all the time. */
-data class SoundKind(val caption: String, val sure: Float, val goesOn: Boolean)
+data class SoundKind(val voice: String, val sure: Float)
 
-/** Finds everything that isn't speech and names it in English: [screaming], [door slams], [music]. */
+/**
+ * Finds voices without words (a scream, a laugh, a moan) and writes them as they sound: "Ahhhhh!". Animals, music,
+ * doors and all other sounds are left out.
+ */
 class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: SoundTagger, private val detector: SpeechDetector?) {
 
     /** Lines with times from the start of [raw]. */
@@ -34,28 +36,34 @@ class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: 
             for (i in a until b) top = maxOf(top, real[i])
             if (top > 0.02f || (top > 0.002f && top > 2.5f * floor)) {
                 val speech = map.speechShare(t, minOf(t + WINDOW, end))
-                val best = HashMap<SoundKind, Float>()
-                for ((type, p) in tagger.tag(pcm.slice(t, t + WINDOW))) {
+                val tags = tagger.tag(pcm.slice(t, t + WINDOW))
+                val best = HashMap<String, Pair<SoundKind, Float>>()
+                for ((type, p) in tags) {
                     val k = kinds[type] ?: continue
-                    val same = best.keys.firstOrNull { it.caption == k.caption } ?: k
-                    best[same] = maxOf(best[same] ?: 0f, p)
+                    // several names for one thing (crying, a baby crying) make it surer
+                    best[k.voice] = k to (best[k.voice]?.second ?: 0f) + p
                 }
-                fun need(k: SoundKind) = when {
-                    !map.exact || speech < 0.12f -> k.sure
-                    k.sure < 0.15f -> 0.25f // a voice, but no words
-                    else -> maxOf(k.sure * 1.7f, 0.4f)
-                }
-                val sure = best.filter { (k, p) -> p >= need(k) }.entries.sortedByDescending { it.value / need(it.key) }.let { l -> l.filterIndexed { n, e -> n == 0 || (n == 1 && e.value >= 0.35f) } }.map { it.key }
-                // a clear sound without a voice gets the most likely name, even when the model is less sure
-                val chosen = sure.ifEmpty {
-                    if (speech > 0.1f || top < 0.02f) emptyList()
-                    else listOfNotNull(best.maxByOrNull { it.value / it.key.sure }?.takeIf { it.value >= it.key.sure * 0.5f }?.key)
-                }
-                chosen.forEach { heard += it to t }
+                // a barking dog also sounds a little like a shout: what the model is surer of counts
+                val other = tags.filter { (type, _) -> type in OTHERS }.maxOfOrNull { it.second } ?: 0f
+                fun need(k: SoundKind) = if (!map.exact || speech < 0.12f) k.sure else maxOf(k.sure * 1.7f, 0.25f)
+                best.values.filter { (k, p) -> p >= need(k) && (p >= 0.4f || p > other) }
+                    .maxByOrNull { (k, p) -> p / need(k) }?.let { heard += it.first to t }
             }
             t += STEP
         }
-        return heard.groupBy { it.first.caption }.flatMap { (_, l) -> lines(l.first().first, l.map { it.second }, levels, end) }.sortedBy { it.startMs }
+        return heard.groupBy { it.first.voice }.flatMap { (_, l) -> lines(l.first().first, l.map { it.second }, levels, end) }.sortedBy { it.startMs }
+    }
+
+    /**
+     * Speech engines turn a bark or a laugh into a small word like "Yeah". True when somebody really says something
+     * in [clip]; for a [cry] ("Ahh") any human voice will do.
+     */
+    fun isSaid(clip: FloatArray, cry: Boolean): Boolean {
+        val tags = tagger.tag(levelled(clip))
+        val speech = tags.filter { it.first in SPEECH }.maxOfOrNull { it.second } ?: 0f
+        val voice = tags.filter { it.first in kinds }.sumOf { it.second.toDouble() }.toFloat()
+        val other = tags.filter { it.first in OTHERS }.maxOfOrNull { it.second } ?: 0f
+        return if (cry) maxOf(speech, voice) >= other else speech >= 0.1f || (speech * 2 >= other && speech * 2 >= voice)
     }
 
     private fun lines(k: SoundKind, times: List<Long>, levels: FloatArray, end: Long): List<Line> {
@@ -64,21 +72,24 @@ class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: 
             val r = runs.lastOrNull()
             if (r != null && t - r.last <= 2 * STEP) runs[runs.size - 1] = r.first..t else runs += t..t
         }
-        val out = ArrayList<Line>()
-        var goneSince = Long.MIN_VALUE / 2
-        for (r in runs) {
+        return runs.mapNotNull { r ->
             // the sound is inside every window that heard it
             val from = if (r.first == r.last) r.first else r.first + STEP
             val a = onset(levels, maxOf(0, from - 500), minOf(end, from + if (r.first == r.last) WINDOW else STEP))
-            val b = maxOf(a + 900, minOf(end, if (r.first == r.last) a + 1200 else r.last + STEP + 300))
-            if (k.goesOn) {
-                if (a - goneSince > QUIET_AGAIN) out += Line(a, minOf(b, a + SHOW_MS), "[${k.caption}]")
-                goneSince = b
-            } else {
-                out += Line(a, b, "[${k.caption}]")
-            }
+            val b = fade(levels, a, minOf(end, if (r.first == r.last) a + WINDOW else r.last + STEP + 800))
+            Voices.text(k.voice, b - a)?.let { Line(a, b, it) }
         }
-        return out
+    }
+
+    /** The moment from which on it stays quiet. */
+    private fun fade(levels: FloatArray, from: Long, to: Long): Long {
+        val a = (from / 20).toInt()
+        val b = minOf((to / 20).toInt(), levels.size)
+        var top = 0f
+        for (i in a until b) top = maxOf(top, levels[i])
+        var last = a
+        for (i in a until b) if (levels[i] > top * 0.2f) last = i
+        return maxOf(from + 300, (last + 1) * 20L)
     }
 
     /** The moment in which it gets louder most suddenly. */
@@ -103,12 +114,16 @@ class SoundCaptions(private val kinds: Map<Int, SoundKind>, private val tagger: 
     companion object {
         private const val WINDOW = 2000L
         private const val STEP = 1000L
-        private const val SHOW_MS = 4000L
-        private const val QUIET_AGAIN = 15_000L
+
+        /** Speech in all its forms, whispering and singing. */
+        private val SPEECH = (0..7).toSet() + 15 + (27..36)
+
+        /** Hands, animals, things and machines; not music, which often plays under a voice. */
+        private val OTHERS = (51..136).toSet() + (283..499).toSet() - setOf(58, 59)
 
         fun readKinds(text: String): Map<Int, SoundKind> = text.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.associate {
             val p = it.trim().split('\t')
-            p[0].toInt() to SoundKind(p[1], p[2].toFloat(), p[3] == "c")
+            p[0].toInt() to SoundKind(p[1], p[2].toFloat())
         }
     }
 }

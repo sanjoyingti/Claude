@@ -57,7 +57,7 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
         put(keep + fresh)
     }
 
-    /** The sounds of a piece; they stand beside what is spoken. */
+    /** The voices without words of a piece; they stand beside what is spoken. */
     @Synchronized
     fun commitSounds(i: Int, start: Long, end: Long, made: List<Cue>, generation: Int) {
         if (generation != this.generation) return
@@ -82,7 +82,12 @@ class SubtitleStore(pieces: Int, saved: SavedSubtitles?) {
     }
 
     private fun put(list: List<Cue>) {
-        cues = list.sortedBy { it.startMs }
+        // recognised words say it better than the sound model
+        val words = list.filter { !it.isSound }
+        cues = list.filterNot { s ->
+            s.isSound && s.endMs - s.startMs < 4000 &&
+                words.sumOf { (minOf(it.endMs, s.endMs) - maxOf(it.startMs, s.startMs)).coerceAtLeast(0) } > (s.endMs - s.startMs) * 0.6
+        }.sortedBy { it.startMs }
     }
 
     private fun remember(step: UndoStep) {

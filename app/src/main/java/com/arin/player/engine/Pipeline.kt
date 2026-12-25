@@ -32,6 +32,7 @@ class Pipeline(
     private val detector: SpeechDetector?,
     private val language: SpokenLanguage,
     private val auto: Boolean = language.code == Languages.AUTO.code,
+    private val sounds: SoundCaptions? = null,
 ) {
     private val known = ConcurrentHashMap<String, Triple<Transcriber, String, List<Line>>>()
     private val tries = ConcurrentHashMap<String, Int>()
@@ -83,7 +84,15 @@ class Pipeline(
                 lines = lines + recheck(audio, map, rest.take(MAX_SINGLE).sortedBy { it.first }, lines, other, lang, attempt + 1, together = other.remote)
             }
         }
-        return Triple(engine, lang, lines)
+        val check = sounds ?: return Triple(engine, lang, lines)
+        val said = lines.filter { l ->
+            val tiny = l.endMs - l.startMs < 1500 && l.text.count { it.isLetter() } <= if (LineBuilder.isNoSpace(l.lang.ifEmpty { lang })) 3 else 6
+            // when the sound model can't be used the line stays
+            !tiny || runCatching {
+                check.isSaid(audio.slice(maxOf(0, l.startMs - 400), maxOf(l.endMs, l.startMs + 700) + 400), Voices.spoken(l.text, 500) != null)
+            }.getOrDefault(true)
+        }
+        return Triple(engine, lang, said)
     }
 
     private fun others(engine: Transcriber): List<Transcriber> =
@@ -285,8 +294,12 @@ class Pipeline(
 
     /** Everything in English; null when no translator can work right now. */
     private suspend fun translate(
-        lines: List<Line>, lang: String, engine: Transcriber, audio: FloatArray, map: SpeechMap, times: String, last: Boolean,
+        heard: List<Line>, lang: String, engine: Transcriber, audio: FloatArray, map: SpeechMap, times: String, last: Boolean,
     ): List<Line>? {
+        // "ああ" isn't translated but written as it sounds
+        val lines = heard.map { l ->
+            Voices.spoken(l.text, l.endMs - l.startMs)?.let { l.copy(text = it, words = emptyList(), lang = "EN") } ?: l
+        }
         // the language of the whole part can be wrong for a line: its letters tell
         fun languageOf(l: Line) = if (l.lang.isNotEmpty()) l.lang else if (lang != "EN" && lang.isNotEmpty()) lang else English.languageOf(l.text) ?: lang
         val todo = lines.indices.filter { languageOf(lines[it]) != "EN" || English.foreignShare(lines[it].text) > 0.1f }

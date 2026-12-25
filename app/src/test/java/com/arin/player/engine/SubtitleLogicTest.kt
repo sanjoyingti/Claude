@@ -303,19 +303,44 @@ class SubtitleLogicTest {
         fun noise(from: Int, to: Int) { for (i in from * 16 until to * 16) pcm[i] = if (i % 3 == 0) 0.3f else -0.2f }
         noise(10_300, 10_900)
         noise(18_000, 22_000)
-        val kinds = SoundCaptions.readKinds("14\tscreaming\t0.14\te")
+        val kinds = SoundCaptions.readKinds("14\tscream\t0.14")
         val r = SoundCaptions(kinds, { p -> if (rms(p) > 0.01f) listOf(14 to 0.6f, 0 to 0.9f) else emptyList() }, { p -> FloatArray(p.size / 512) }).find(pcm)
-        assertEquals(listOf("[screaming]", "[screaming]"), r.map { it.text })
+        assertEquals(listOf("Ahhh!", "Ahhhhhhhhhh!"), r.map { it.text })
         assertTrue("$r", abs(r[0].startMs - 10_300) <= 100 && abs(r[1].startMs - 18_000) <= 100 && abs(r[1].endMs - 22_000) < 1200)
+    }
+
+    @Test fun otherSoundsAreLeftOut() {
+        val pcm = FloatArray(16 * 10_000) { if (it in 48_000..80_000) (if (it % 3 == 0) 0.3f else -0.2f) else 0f }
+        val kinds = SoundCaptions.readKinds("14\tscream\t0.14")
+        fun find(vararg tags: Pair<Int, Float>) = SoundCaptions(kinds, { p -> if (rms(p) > 0.01f) tags.toList() else emptyList() }, null).find(pcm)
+        assertTrue(find(75 to 0.9f).isEmpty())
+        assertTrue("a dog that sounds a bit like a scream", find(75 to 0.6f, 14 to 0.2f).isEmpty())
+        assertEquals(1, find(137 to 0.6f, 14 to 0.3f).size)
+    }
+
+    @Test fun voicesAreWrittenAsTheySound() {
+        assertEquals("Ahhhhh...", Voices.spoken("ああ…", 1000))
+        assertEquals("Ahhhhhhh!", Voices.spoken("ああああー！", 1700))
+        assertEquals("Ah, ah, ah...", Voices.spoken("あ、あ、あっ。", 1500))
+        assertEquals("Hahaha!", Voices.spoken("はははっ！", 1100))
+        assertEquals("Ohh...", Voices.spoken("Oh.", 400))
+        for (word in listOf("うん", "ええ", "はい", "いい", "いや", "は", "あの", "I", "a", "Okay.", "home")) assertNull(word, Voices.spoken(word, 800))
+    }
+
+    @Test fun wordsWinOverTheSameSound() {
+        val s = SubtitleStore(1, null)
+        s.commitSounds(0, 0, 60_000, listOf(Cue(5000, 6500, "Ahhhhh!", Cue.VOICE), Cue(20_000, 21_000, "Hahaha!", Cue.VOICE)), 0)
+        s.commitPiece(0, 0, 60_000, listOf(cue(5000, "Help me!").copy(endMs = 6500)), 0)
+        assertEquals(listOf("Help me!", "Hahaha!"), s.cues.map { it.text })
     }
 
     @Test fun soundsStayBesideTheWords() {
         val s = SubtitleStore(1, null)
-        s.commitSounds(0, 0, 60_000, listOf(Cue(5000, 7000, "[door slams]", "")), 0)
+        s.commitSounds(0, 0, 60_000, listOf(Cue(12_000, 14_000, "Ahhhhh!", Cue.VOICE)), 0)
         s.commitPiece(0, 0, 60_000, listOf(cue(5200, "who is there"), cue(20_000, "me")), 0)
         assertEquals(3, s.cues.size)
-        s.clear(4000L..8000L, "x")
-        s.commitSounds(0, 0, 60_000, listOf(Cue(5000, 7000, "[door slams]", "")), 0)
+        s.clear(4000L..15_000L, "x")
+        s.commitSounds(0, 0, 60_000, listOf(Cue(12_000, 14_000, "Ahhhhh!", Cue.VOICE)), 0)
         assertEquals("a part the user emptied stays empty", listOf("me"), s.cues.map { it.text })
     }
 

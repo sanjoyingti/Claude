@@ -42,11 +42,11 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
     private val cache = SubtitleCache(ctx.filesDir)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val detector = SileroDetector(ctx)
-    private val pipeline = Pipeline(this, detector, language)
     private val soundModel = SoundModel(ctx)
     private val sounds = SoundCaptions(
         SoundCaptions.readKinds(ctx.assets.open("sounds.txt").bufferedReader().use { it.readText() }), soundModel, detector,
     )
+    private val pipeline = Pipeline(this, detector, language, sounds = sounds)
     private val fastLanguages: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val soundWake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var soundsBroken = false
@@ -356,7 +356,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
     private fun soundsIn(pcm: FloatArray?, start: Long, end: Long): List<Cue> {
         if (pcm == null) return emptyList()
         val from = maxOf(0, start - 1500)
-        return sounds.find(pcm).map { Cue(from + it.startMs, from + it.endMs, it.text, "") }.filter { it.midMs in start until end }
+        return sounds.find(pcm).map { Cue(from + it.startMs, from + it.endMs, it.text, Cue.VOICE) }.filter { it.midMs in start until end }
     }
 
     private suspend fun runJob(job: RangeJob) {
@@ -579,7 +579,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
             done = s.doneCopy()
             undoLabel.value = s.undoLabel
         }
-        val count = cues.value.filter { it.lang.isNotBlank() }.groupingBy { it.lang }.eachCount()
+        val count = cues.value.filter { it.lang.isNotBlank() && !it.isSound }.groupingBy { it.lang }.eachCount()
         val total = count.values.sum().coerceAtLeast(1)
         languages.value = count.entries.filter { it.value >= 3 && it.value * 20 >= total }
             .sortedByDescending { it.value }.map { it.key }.take(4)
@@ -621,7 +621,7 @@ class SubtitleEngine(context: Context, val source: PlaybackSource, val language:
         if (status.value.startsWith("⚠") && failed > 0) return
         if (jobs.isNotEmpty()) return
         when {
-            all && !soundsBroken && synchronized(this) { s.sounds.any { !it } } -> status.value = "✓ Words ready · adding sounds…"
+            all && !soundsBroken && synchronized(this) { s.sounds.any { !it } } -> status.value = "✓ Words ready · adding voices…"
             all -> if (!status.value.startsWith("✓ Made") && !status.value.startsWith("No speech")) status.value = READY
             failed > 0 -> status.value = "Retrying $failed part(s) shortly…"
         }

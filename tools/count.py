@@ -10,13 +10,13 @@ what = sys.argv[1]
 if what == "done":
     print(len(data["done"]))
 elif what == "lines":
-    print(sum(not c["t"].startswith("[") for c in data["cues"]))
+    print(sum(c["l"] != "~" for c in data["cues"]))
 elif what == "scene":  # the second video: everything in English, sounds named, words where the voice is
     cues = data["cues"]
     for c in cues:
-        print(f"  {c['s'] / 1000:6.2f}-{c['e'] / 1000:6.2f} {c['l'] or 'sound':5} {c['t']}")
-    words = [c for c in cues if not c["t"].startswith("[")]
-    sounds = [c for c in cues if c["t"].startswith("[")]
+        print(f"  {c['s'] / 1000:6.2f}-{c['e'] / 1000:6.2f} {c['l']:5} {c['t']}")
+    words = [c for c in cues if c["l"] != "~"]
+    sounds = [c for c in cues if c["l"] == "~"]
     first = min((c["s"] for c in words), default=0) / 1000
     japanese = " ".join(c["t"] for c in words if c["s"] < 9000 or c["s"] > 31000).lower()
     checks = {
@@ -24,17 +24,20 @@ elif what == "scene":  # the second video: everything in English, sounds named, 
         "Japanese translated": any(w in japanese for w in ("school", "lunch", "bread", "bento")),
         "English kept": "fellow americans" in " ".join(c["t"] for c in words).lower().replace(",", ""),
         "starts with the voice": abs(first - 2.53) < 0.3,
-        "hiss named": any("hiss" in c["t"] and 11 <= c["s"] / 1000 <= 15 for c in sounds),
+        "hiss left out": not any(11 <= c["s"] / 1000 <= 16 for c in cues),
+        "laugh written as it sounds": any("haha" in c["t"].lower() and 41.5 <= c["s"] / 1000 <= 44.5 for c in cues),
+        "dog left out": not any(c["s"] / 1000 >= 48 for c in cues),
+        "no [captions]": not any("[" in c["t"] for c in cues),
     }
     for k, v in checks.items():
         print(f"  {k}: {'OK' if v else 'NO'}")
     print("scene:", "OK" if all(checks.values()) else "NOT OK")
 elif what == "between":  # lines inside and outside of a part, in seconds
     a, b = (float(x) * 1000 for x in sys.argv[2:4])
-    inside = sum(a <= (c["s"] + c["e"]) / 2 <= b and not c["t"].startswith("[") for c in data["cues"])
-    print(inside, sum(not c["t"].startswith("[") for c in data["cues"]) - inside)
+    inside = sum(a <= (c["s"] + c["e"]) / 2 <= b and c["l"] != "~" for c in data["cues"])
+    print(inside, sum(c["l"] != "~" for c in data["cues"]) - inside)
 else:
-    cues = [c for c in data["cues"] if not c["t"].startswith("[")]
+    cues = [c for c in data["cues"] if c["l"] != "~"]
     # where JFK speaks: (name, start, end) in seconds
     spoken = [("normal", 2, 13), ("very quiet", 25, 36), ("over the piece border", 54, 65), ("short clip", 85, 86.8),
               ("over a hum", 100, 111), ("half volume", 130, 141)]

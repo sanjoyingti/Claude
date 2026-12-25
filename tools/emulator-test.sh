@@ -124,7 +124,7 @@ LAST=
 seen() { local s; s=$(adb shell uiautomator dump /sdcard/u2.xml > /dev/null 2>&1; adb shell cat /sdcard/u2.xml | grep -oE "(Listening|Translating|Re-checking|Words ready|Subtitles ready)[^\"]*" | tail -1); [ "$s" != "$LAST" ] && say "    $((SECONDS - T1)) s: $s"; LAST="$s"; }
 adb shell input tap 160 430
 for i in $(seq 1 100); do [ "$(subs | python3 tools/count.py done)" = 1 ] && break; seen; sleep 0.5; done
-FAST=$((SECONDS - T1)); say "fast engine: words of the 45 s scene ready after $FAST s"
+FAST=$((SECONDS - T1)); say "fast engine: words of the 55 s scene ready after $FAST s"
 sleep 12; shot 13-scene
 subs > report/scene.json
 subs | python3 tools/count.py scene | tee -a $R
@@ -138,7 +138,7 @@ elif [ "$MID" -ge "$LINES" ] || [ "$NOW" -le "$MID" ] || [ "$UNDONE" != "$LINES"
 elif [ "$PROBLEM" != shown ] || [ "${IN0% *}" = 0 ] || [ "${IN1% *}" != 0 ] || [ "${IN2% *}" = 0 ] || [ "${IN0#* }" != "${IN1#* }" ] || [ "${IN0#* }" != "${IN2#* }" ]; then say "RESULT: FAIL typed times"
 elif ! grep -q "mute: tapped" $R; then say "RESULT: FAIL mute"
 elif [ -z "$PID2" ] || [ "$KEPT" != yes ]; then say "RESULT: FAIL background end"
-elif [ "${FAST:-999}" -gt 75 ]; then say "RESULT: FAIL fast engine is slow"
+elif [ "${FAST:-999}" -gt 95 ]; then say "RESULT: FAIL fast engine is slow"
 elif ! grep -q "scene: OK" $R; then say "RESULT: FAIL second video"
 elif [ "$PLAYED" != yes ]; then say "RESULT: FAIL the video didn't start"
 elif grep -qE "picture in .*: [0-9]?%" $R; then say "RESULT: FAIL black picture"

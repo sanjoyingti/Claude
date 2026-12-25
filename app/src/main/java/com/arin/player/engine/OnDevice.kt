@@ -254,8 +254,8 @@ class FastTranscriber(private val ctx: Context, private val whisper: LocalTransc
             if (r.lang != lang && !english && r.lines.isNotEmpty() && p.last - p.first < 2500) heard[k] = p to hear(pcm.slice(p.first, p.last), lang)
         }
         return ChunkResult(lang, heard.flatMap { (p, r) -> r.lines.map { it.shifted(p.first).copy(lang = r.lang) } }
-            // one single letter is a noise, not a word
-            .filter { l -> l.text.count { it.isLetterOrDigit() } > 1 })
+            // one single letter is a noise, not a word, unless it is an "ah"
+            .filter { l -> l.text.count { it.isLetterOrDigit() } > 1 || Voices.spoken(l.text, 500) != null })
     }
 
     private fun notMine(lang: String): Nothing =

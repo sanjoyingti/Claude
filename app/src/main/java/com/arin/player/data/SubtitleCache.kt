@@ -22,7 +22,7 @@ data class SavedSubtitles(
     val cues: List<Cue>,
     val deleted: List<LongRange> = emptyList(),
     val undo: List<UndoStep> = emptyList(),
-    /** Pieces in which the sounds are named too. */
+    /** Pieces in which voices without words are written down too. */
     val sounds: Set<Int> = emptySet(),
 )
 
@@ -51,7 +51,7 @@ class SubtitleCache(filesDir: File) {
                     )
                 }
             }.orEmpty(),
-            sounds = o.optJSONArray("sounds")?.let(::ints).orEmpty(),
+            sounds = o.optJSONArray("voices")?.let(::ints).orEmpty(),
         )
     }.getOrNull()
 
@@ -60,7 +60,7 @@ class SubtitleCache(filesDir: File) {
             .put("v", 2)
             .put("done", JSONArray(s.done.sorted()))
             .put("cues", json(s.cues))
-            .put("sounds", JSONArray(s.sounds.sorted()))
+            .put("voices", JSONArray(s.sounds.sorted()))
             .put("deleted", jsonRanges(s.deleted))
             .put("undo", JSONArray().also { a ->
                 s.undo.forEach { u ->
@@ -83,7 +83,10 @@ class SubtitleCache(filesDir: File) {
     private fun jsonRanges(l: List<LongRange>) =
         JSONArray().also { a -> l.forEach { a.put(JSONArray().put(it.first).put(it.last)) } }
 
-    private fun cues(a: JSONArray) = List(a.length()) { i ->
+    /** Without the "[dog barking]" lines of version 1.19. */
+    private fun cues(a: JSONArray) = allCues(a).filterNot { it.lang.isEmpty() && it.text.startsWith("[") }
+
+    private fun allCues(a: JSONArray) = List(a.length()) { i ->
         val c = a.getJSONObject(i)
         val w = c.optJSONArray("w")
         Cue(
