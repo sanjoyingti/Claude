@@ -287,7 +287,7 @@ object Speech {
         if ((broken[id] ?: 0) >= 2) return skipped
         val s = service()
         val dir = File(app.cacheDir, "speech").apply { mkdirs() }
-        val file = File.createTempFile("p", ".f32", dir)
+        val file = File.createTempFile("pcm", ".f32", dir)
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         var guard: java.util.concurrent.ScheduledFuture<*>? = null
