@@ -1,10 +1,13 @@
-// Arin's version number for this build. It stands here because app/build.gradle.kts stays exactly as it was in version 414.
+// Arin's version number for this build. It stands here so that app/build.gradle.kts stays exactly as its owner wrote it.
+// If app/build.gradle.kts has the same or a higher number, that one counts and nothing is changed here.
 // Use: ./gradlew -I gradle/one-brain.init.gradle assembleDebug   (or: bash build-one-brain.sh)
 allprojects { p ->
     p.plugins.withId('com.android.application') {
         p.extensions.getByName('androidComponents').finalizeDsl { ext ->
-            ext.defaultConfig.versionCode = 420
-            ext.defaultConfig.versionName = '1.94.1-one-brain'
+            if ((ext.defaultConfig.versionCode ?: 0) < 426) {
+                ext.defaultConfig.versionCode = 426
+                ext.defaultConfig.versionName = '1.94.8-one-brain'
+            }
         }
     }
 }

@@ -297,7 +297,7 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                     label = { Text("Wide 16:9") })
             }
             // Every model with its own switch and name tag (owner's request, 2026-12-13): only those switched on are used.
-            MovieModelSwitches(vm)
+            MovieModelSwitches(vm, fieldColors)
             if (vm.movieModelOn["kaggle_ltx23"] == true || vm.movieModelOn["kaggle_ltx23_lora"] == true || vm.movieModelOn["kaggle_ltx23_hdr"] == true || vm.movieModelOn["kaggle_ltx23_sfb"] == true || vm.movieModelOn["kaggle_ltx23_helper"] == true || vm.movieModelOn["kaggle_ltx23_motion"] == true) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     Text("LTX Rora (LTX-2.3 LoRA)", style = MaterialTheme.typography.titleSmall)
@@ -346,7 +346,7 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
                 TextButton(onClick = { com.arin.movie.Perchance.watch(true) }) { Text("Show Perchance page") }
             if (vm.movieKaggle) KaggleAccounts(vm, fieldColors)
             if (vm.movieKaggle || vm.movieServiceModal) ModalAccount(vm, fieldColors)
-            if (vm.movieKaggle || vm.movieServiceCustom || vm.movieCustomServiceUrl.isNotBlank()) CustomServiceAccount(vm, fieldColors)
+            if (!vm.movieServiceCustom && (vm.movieKaggle || vm.movieCustomServiceUrl.isNotBlank())) CustomServiceAccount(vm, fieldColors)
             // Hugging Face tokens stay reachable even when Hugging Face is off (owner's request, 2026-12-07):
             // they also check the Perchance pictures for distorted bodies. Folded under their own tab until tapped.
             var hfOpen by rememberSaveable { mutableStateOf(false) }
@@ -418,13 +418,16 @@ private fun MotionSettings(vm: ChatViewModel, fieldColors: androidx.compose.mate
  * never used.
  */
 @Composable
-private fun MovieModelSwitches(vm: ChatViewModel) {
+private fun MovieModelSwitches(vm: ChatViewModel, fieldColors: androidx.compose.material3.TextFieldColors) {
     val colors = MaterialTheme.colorScheme
     // Kaggle and Hugging Face on or off as a whole (owner's request, 2026-12-13): off = none of its models is used.
     listOf("Kaggle" to vm.movieServiceKaggle, "Modal" to vm.movieServiceModal, "Hugging Face" to vm.movieServiceHf, "Custom service" to vm.movieServiceCustom).forEach { (service, on) ->
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(service, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Switch(checked = on, onCheckedChange = { vm.setMovieService(service, it) })
+        }
+        if (service == "Custom service" && on) {
+            CustomServiceAccount(vm, fieldColors, startOpen = true)
         }
     }
     vm.movieModelSteps.forEach { (step, models) ->
@@ -601,22 +604,54 @@ private fun ModalAccount(vm: ChatViewModel, fieldColors: androidx.compose.materi
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CustomServiceAccount(vm: ChatViewModel, fieldColors: androidx.compose.material3.TextFieldColors) {
+private fun CustomServiceAccount(
+    vm: ChatViewModel,
+    fieldColors: androidx.compose.material3.TextFieldColors,
+    startOpen: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
-    var open by rememberSaveable { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(startOpen) }
+    var showManual by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf(vm.movieCustomServiceName) }
     var url by rememberSaveable { mutableStateOf(vm.movieCustomServiceUrl) }
     var key by rememberSaveable { mutableStateOf(vm.movieCustomServiceKey) }
     val saved = vm.movieCustomServiceUrl.isNotBlank()
-    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val yetaModels = listOf(
+        "seedance-2.0-mini", "seedance-2.0-fast", "seedance-2.0-pro", "seedance-2.5",
+        "koray-1.0", "seahorse-2.0",
+        "seedance-2.0-mini-uncensored", "seedance-2.0-fast-uncensored", "seedance-2.0-pro-uncensored",
+        "seedance-2.5-uncensored", "seedance-2.5-flash-uncensored",
+        "happywan-uncensored", "wan-3.0-uncensored",
+    )
+    var yetaModel by rememberSaveable {
+        mutableStateOf(
+            Regex("""[?&]model=([^&]+)""").find(vm.movieCustomServiceUrl)?.groupValues?.get(1)
+                ?: "seedance-2.0-fast"
+        )
+    }
+    var yetaRes by rememberSaveable {
+        mutableStateOf(
+            Regex("""[?&]resolution=([^&]+)""").find(vm.movieCustomServiceUrl)?.groupValues?.get(1)
+                ?: "720p"
+        )
+    }
+    var yetaSecs by rememberSaveable {
+        mutableStateOf(
+            Regex("""[?&]seconds=([^&]+)""").find(vm.movieCustomServiceUrl)?.groupValues?.get(1)
+                ?: "5"
+        )
+    }
+    val existingApiKey = vm.key(com.arin.llm.Provider.Custom).trim()
+    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
                 (vm.movieCustomServiceName.ifBlank { "Custom service" }) + if (saved) " (saved)" else "",
                 style = MaterialTheme.typography.titleSmall,
             )
             Text(
-                "RunPod, Beam, Vast.ai, or any HTTP video/GPU endpoint · used only when Custom service is on",
+                if (saved) vm.movieCustomServiceUrl.take(90) else "Tap to pick a Yeta video model or enter any HTTP video endpoint",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -624,42 +659,86 @@ private fun CustomServiceAccount(vm: ChatViewModel, fieldColors: androidx.compos
         Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
     }
     if (!open) return
-    if (saved) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "✓ ${vm.movieCustomServiceName.ifBlank { "Custom" }}: ${vm.movieCustomServiceUrl}",
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            TextButton(onClick = { vm.removeCustomService(); name = ""; url = ""; key = "" }) { Text("Remove") }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Quick setup: Yeta Video API", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                yetaModels.forEach { m ->
+                    androidx.compose.material3.FilterChip(
+                        selected = yetaModel == m,
+                        onClick = { yetaModel = m },
+                        label = { Text(m) },
+                    )
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("480p", "720p", "1080p").forEach { r ->
+                    androidx.compose.material3.FilterChip(
+                        selected = yetaRes == r,
+                        onClick = { yetaRes = r },
+                        label = { Text(r) },
+                    )
+                }
+                listOf("5", "8", "10").forEach { s ->
+                    androidx.compose.material3.FilterChip(
+                        selected = yetaSecs == s,
+                        onClick = { yetaSecs = s },
+                        label = { Text("${s}s") },
+                    )
+                }
+            }
+            val effectiveKey = key.trim().ifBlank { existingApiKey }
+            if (effectiveKey.isBlank()) {
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it },
+                    label = { Text("Yeta API key") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Text(
+                    "Using your saved API key automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = {
+                    val yUrl = "https://platform.yeta.ai/v1/videos?model=$yetaModel&resolution=$yetaRes&seconds=$yetaSecs"
+                    name = "Yeta"; url = yUrl
+                    vm.saveCustomService("Yeta", yUrl, effectiveKey)
+                }) { Text("Save & Use Yeta") }
+                if (saved) {
+                    TextButton(onClick = { vm.removeCustomService(); name = ""; url = ""; key = "" }) { Text("Remove") }
+                }
+                TextButton(onClick = { showManual = !showManual }) { Text(if (showManual) "Hide manual" else "Manual URL") }
+            }
+            if (showManual) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("Service name (e.g. RunPod, Beam, Yeta)") },
+                    singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = url, onValueChange = { url = it },
+                    label = { Text("Endpoint URL (https://…)") },
+                    singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it },
+                    label = { Text("API key / Bearer token (optional)") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = {
+                    if (url.isNotBlank()) vm.saveCustomService(name.trim().ifBlank { "Custom" }, url.trim(), key.trim())
+                }) { Text("Save manual endpoint") }
+            }
         }
-    } else {
-        OutlinedTextField(
-            value = name, onValueChange = { name = it },
-            label = { Text("Service name (e.g. RunPod, Beam, My GPU)") },
-            singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = url, onValueChange = { url = it },
-            label = { Text("Endpoint URL (https://…)") },
-            singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = key, onValueChange = { key = it },
-            label = { Text("API key / Bearer token (optional)") },
-            singleLine = true, visualTransformation = PasswordVisualTransformation(),
-            colors = fieldColors, modifier = Modifier.fillMaxWidth(),
-        )
-        Row {
-            TextButton(onClick = {
-                if (url.isNotBlank()) vm.saveCustomService(name.trim().ifBlank { "Custom" }, url.trim(), key.trim())
-            }) { Text("Save") }
-        }
-        Text(
-            "Supports RunPod Serverless endpoints, custom HTTP POST JSON endpoints returning video_url / video_base64 / MP4 bytes, and self-hosted GPU workers.",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-        )
     }
 }
 

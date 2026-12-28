@@ -12,6 +12,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * Talks to every provider. Free models, Gemini and ChatGPT share the OpenAI chat format;
@@ -70,6 +72,7 @@ object Llm {
             // ARIN-PROTECTED: claude-harness — one running Claude Code session per conversation (cached, low usage).
             Provider.ClaudeCode -> com.arin.claudecode.Harness.stream(model, effectiveSystem, turns, purpose = purpose)
             Provider.Custom -> (endpoint ?: CustomApi.current()).let { ep ->
+                if (isVideoModel(model)) return videoGenStream(ep.baseUrl, key, model, turns)
                 val direct0 = when (ep.format) {
                     ApiFormat.OpenAI -> lessThinking(boss && !hard || quick) { low -> withUsage(ep.chatUrl()) { u -> openAiStream(ep.chatUrl(), bearer(key), model, effectiveSystem, turns, maxTokens = maxTokens, lowReasoning = low, usage = u) } }
                     ApiFormat.Anthropic -> anthropicStream(ep.chatUrl(), customAnthropicHeaders(key), key, model, effectiveSystem, turns, maxTokens, cache)
@@ -512,4 +515,159 @@ object Llm {
             }
         }
     }
+
+    private val videoModelRx = Regex(
+        """(?i)^(seedance|happywan|koray|seahorse|wan-|sora|veo|kling|runway|luma|minimax-video)"""
+    )
+
+    /** True when [model] is an async video-generation model (uses /v1/videos instead of /v1/chat/completions). */
+    fun isVideoModel(model: String): Boolean = videoModelRx.containsMatchIn(model.trim())
+
+    private val videoHttpClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(5, java.util.concurrent.TimeUnit.MINUTES)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    private fun openWithSafeRedirects(req: okhttp3.Request): okhttp3.Response {
+        var cur = req
+        val origHost = cur.url.host.lowercase()
+        repeat(6) {
+            val resp = videoHttpClient.newCall(cur).execute()
+            if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                val loc = resp.header("Location")
+                if (!loc.isNullOrBlank()) {
+                    val nextUrl = cur.url.resolve(loc)
+                    resp.close()
+                    if (nextUrl != null) {
+                        val b = okhttp3.Request.Builder().url(nextUrl).get().header("User-Agent", "Arin/1.94 (compatible; curl/8.0)")
+                        if (nextUrl.host.lowercase() == origHost) {
+                            cur.header("Authorization")?.let { b.header("Authorization", it) }
+                        }
+                        cur = b.build()
+                        return@repeat
+                    }
+                }
+            }
+            return resp
+        }
+        return videoHttpClient.newCall(cur).execute()
+    }
+
+    private fun extractVideoUrl(obj: org.json.JSONObject?): String? {
+        if (obj == null) return null
+        for (k in listOf("video_url", "url", "download_url")) {
+            val v = obj.optString(k, "").trim()
+            if (v.startsWith("http://") || v.startsWith("https://")) return v
+        }
+        for (nest in listOf("output", "data", "video", "result")) {
+            extractVideoUrl(obj.optJSONObject(nest))?.let { return it }
+        }
+        return null
+    }
+
+    /** Calls POST /v1/videos, polls GET /v1/videos/{id}, downloads MP4, and streams progress + playable path into chat. */
+    private fun videoGenStream(baseUrl: String, key: String, model: String, turns: List<Turn>): Flow<Delta> =
+        kotlinx.coroutines.flow.flow {
+            val prompt = turns.lastOrNull { it.fromUser }?.text?.trim().orEmpty()
+            if (prompt.isBlank()) throw LlmException("Describe the video you want to generate.")
+            val trimmedBase = baseUrl.trim().trimEnd('/')
+            val videosUrl = when {
+                trimmedBase.endsWith("/videos", ignoreCase = true) -> trimmedBase
+                trimmedBase.endsWith("/v1", ignoreCase = true) -> "$trimmedBase/videos"
+                else -> "$trimmedBase/v1/videos"
+            }
+            val mLow = model.lowercase()
+            val parsedSecs = Regex("""(?i)\b(\d{1,2})\s*(?:s|sec|secs|second|seconds)\b""").find(prompt)?.groupValues?.get(1)?.toIntOrNull() ?: 5
+            val secs = when {
+                mLow.contains("seedance-2.0") -> parsedSecs.coerceIn(4, 15)
+                mLow.contains("seedance-2.5") -> parsedSecs.coerceIn(4, 30)
+                else -> parsedSecs.coerceIn(2, 30)
+            }
+            val parsedRes = Regex("""(?i)\b(480p|720p|1080p|4k)\b""").find(prompt)?.groupValues?.get(1)?.lowercase() ?: "720p"
+            val res = when {
+                listOf("seedance-2.0-mini", "seedance-2.0-fast", "seedance-2.5-flash").any { mLow.contains(it) } ->
+                    if (parsedRes in setOf("480p", "720p")) parsedRes else "720p"
+                listOf("happywan", "koray", "seahorse", "wan-").any { mLow.contains(it) } ->
+                    if (parsedRes in setOf("480p", "720p", "1080p")) parsedRes else "720p"
+                else -> parsedRes
+            }
+            val ratio = when {
+                Regex("""(?i)\b(9:16|vertical|portrait|reel|shorts|tiktok)\b""").containsMatchIn(prompt) -> "9:16"
+                Regex("""(?i)\b(1:1|square)\b""").containsMatchIn(prompt) -> "1:1"
+                else -> "16:9"
+            }
+            val auth = key.trim()
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            fun reqBuilder(url: String) = okhttp3.Request.Builder().url(url)
+                .header("User-Agent", "Arin/1.94 (compatible; curl/8.0)")
+                .apply { if (auth.isNotBlank()) header("Authorization", "Bearer $auth") }
+
+            emit(Delta.Thinking("Generating ${secs}s $res video with $model via $videosUrl…\n"))
+            val bodyJson = org.json.JSONObject()
+                .put("model", model)
+                .put("prompt", prompt)
+                .put("seconds", secs)
+                .put("resolution", res)
+                .put("metadata", org.json.JSONObject().put("ratio", ratio))
+
+            val submitObj = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                fun post(obj: org.json.JSONObject): Pair<Int, String> {
+                    val r = reqBuilder(videosUrl).post(obj.toString().toRequestBody(mediaType)).build()
+                    openWithSafeRedirects(r).use { resp ->
+                        return resp.code to (resp.body?.string().orEmpty())
+                    }
+                }
+                var (code, txt) = post(bodyJson)
+                if (code == 400 && listOf("metadata", "unknown field", "unexpected", "ratio").any { txt.contains(it, ignoreCase = true) }) {
+                    bodyJson.remove("metadata")
+                    val retry = post(bodyJson)
+                    code = retry.first; txt = retry.second
+                }
+                if (code !in 200..299) throw LlmException("Video API HTTP $code: ${txt.take(400)}")
+                runCatching { org.json.JSONObject(txt) }.getOrElse { throw LlmException("Invalid JSON from video API: ${txt.take(200)}") }
+            }
+
+            val taskId = submitObj.optString("id", "").ifBlank { submitObj.optJSONObject("data")?.optString("id", "").orEmpty() }
+            if (taskId.isBlank()) throw LlmException("Video API returned no task id: ${submitObj.toString().take(300)}")
+            val statusUrl = "$videosUrl/$taskId"
+            var curObj = submitObj
+            var status = curObj.optString("status", "queued").lowercase()
+            emit(Delta.Thinking("Task $taskId submitted ($status). Polling…\n"))
+
+            for (attempt in 1..180) {
+                if (status in setOf("completed", "succeeded", "done", "failed", "error", "cancelled", "canceled", "expired")) break
+                kotlinx.coroutines.delay(5_000L)
+                curObj = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    openWithSafeRedirects(reqBuilder(statusUrl).get().build()).use { resp ->
+                        val txt = resp.body?.string().orEmpty()
+                        if (resp.code !in 200..299) throw LlmException("Video poll HTTP ${resp.code}: ${txt.take(300)}")
+                        org.json.JSONObject(txt)
+                    }
+                }
+                status = curObj.optString("status", "").lowercase()
+                if (attempt % 3 == 0) emit(Delta.Thinking("Still rendering ($status)…\n"))
+            }
+            if (status !in setOf("completed", "succeeded", "done")) {
+                throw LlmException("Video generation $status: ${curObj.toString().take(350)}")
+            }
+
+            val dlUrl = extractVideoUrl(curObj) ?: "$statusUrl/content"
+            emit(Delta.Thinking("Downloading video…\n"))
+            val outFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val dir = java.io.File(com.arin.ArinApp.instance.filesDir, "videos").apply { mkdirs() }
+                val f = java.io.File(dir, "video_${System.currentTimeMillis()}.mp4")
+                openWithSafeRedirects(reqBuilder(dlUrl).get().build()).use { resp ->
+                    if (resp.code !in 200..299) throw LlmException("Video download HTTP ${resp.code}")
+                    resp.body?.byteStream()?.use { inp -> f.outputStream().use { out -> inp.copyTo(out) } }
+                        ?: throw LlmException("Empty video response")
+                }
+                if (f.length() < 1024L) throw LlmException("Downloaded video file was empty (${f.length()} bytes)")
+                f
+            }
+            emit(Delta.Text("Video ready ($model · ${secs}s · $res):\n${outFile.absolutePath}"))
+        }
 }

@@ -2334,6 +2334,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (movieUseHf) movieLogLine(if (tokens.isEmpty()) "Hugging Face: no token saved — skipped"
             else "${if (okTokens.isNotEmpty()) "✓" else "✗"} Hugging Face: ${okTokens.size} of ${tokens.size} token(s) working")
         if (movieKaggle && movieModalOn()) movieLogLine("✓ Modal: token saved — films its share on an L40S GPU")
+        if (movieCustomOn()) movieLogLine("✓ ${movieCustomServiceName.ifBlank { "Custom" }}: endpoint saved — films shots via Custom service")
         if (movieKaggle && movieServiceKaggle) movieLogLine(if (accounts.isEmpty()) "Kaggle: no account saved — skipped"
             else "${if (okAccounts.isNotEmpty()) "✓" else "✗"} Kaggle: ${okAccounts.size} of ${accounts.size} account(s) working")
         perchanceWorks = true
@@ -2807,8 +2808,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun movieModelReminder(@Suppress("UNUSED_PARAMETER") script: String, hasRefImages: Boolean = movieRefImages.isNotEmpty()): String? {
         val cloudServiceReady = (movieServiceKaggle && movieKaggleAccounts.isNotEmpty()) || movieModalOn() || (movieServiceHf && movieTokens().isNotEmpty()) || movieCustomOn()
         val anyCloudVideoOn = listOf("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_wan", "kaggle_fastwan", "kaggle_anyid", "kaggle_svd").any { movieUses(it) }
-        val hasI2vCloud = listOf("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_fastwan", "kaggle_wan", "kaggle_anyid", "kaggle_svd").any { movieUses(it) }
-        val hasT2vCloud = listOf("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_fastwan", "kaggle_wan", "kaggle_anyid").any { movieUses(it) }
+        if (com.arin.llm.Llm.isVideoModel(model)) {
+            return "Reminder: \"$model\" is a video model and cannot write a movie script as the Director. " +
+                "Pick a text model (like deepseek-v4.1-flash) as the Director, and put the video model in Custom service (https://platform.yeta.ai/v1/videos?model=$model)."
+        }
+        val hasI2vCloud = listOf("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_fastwan", "kaggle_wan", "kaggle_anyid", "kaggle_svd").any { movieUses(it) } || movieCustomOn()
+        val hasT2vCloud = listOf("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_fastwan", "kaggle_wan", "kaggle_anyid").any { movieUses(it) } || movieCustomOn()
         val hasNsfwLorasOn = movieUses("kaggle_wan21_ntm") || movieUses("kaggle_wan21_sexhelper")
         val hasWan21On = movieUses("kaggle_wan21")
         val hasWanA14bOn = movieUses("kaggle_wan_a14b")
@@ -3030,13 +3035,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val perchanceOnly = perchanceWorks && perchancePictures(app)
         if (perchanceStop) return false
         val start: suspend () -> Boolean = { com.arin.movie.MovieMaker.startRender(app, checkedTokens.joinToString("\n"), movieSpace, movieSubtitles, motion, movieTalk,
-                movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; (checkedKaggle.isNotEmpty() || (movieKaggle && (movieModalOn() || movieCustomOn()))) && (movieUses("kaggle_pic") || kaggleFromText()) -> "kaggle"; else -> "any" },
+                movieTalkSpace, pictures = when { perchanceOnly -> "perchance"; movieCustomOn() && !listOf("perchance", "pollinations", "wan_pic").any { movieUses(it) } -> "kaggle"; (checkedKaggle.isNotEmpty() || (movieKaggle && movieModalOn())) && (movieUses("kaggle_pic") || kaggleFromText()) -> "kaggle"; else -> "any" },
                 format = movieFormat, kaggleAccounts = if (movieServiceKaggle) checkedKaggle else emptyList(), use = movieModelOn.keys.filter { movieUses(it) }.toSet(),
                 modal = if (movieKaggle && movieModalOn()) movieModalTokenId to movieModalTokenSecret else null,
                 wan21SexLoraUrl = movieWan21SexLoraUrl,
                 ltxLora = movieLtxLora, ltxLoraWeight = movieLtxLoraWeight,
                 hfOn = movieServiceHf,
-                customService = if (movieKaggle && movieCustomOn()) Triple(movieCustomServiceName.ifBlank { "Custom" }, movieCustomServiceUrl, movieCustomServiceKey) else null) }
+                customService = if (movieCustomOn()) Triple(movieCustomServiceName.ifBlank { "Custom" }, movieCustomServiceUrl, movieCustomServiceKey) else null) }
         if (!start()) {
             movieFail("Couldn't start rendering.")
             return false

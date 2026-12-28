@@ -353,7 +353,7 @@ def get_image(i, s):
         return True
     if PICTURES == "perchance":
         return False   # Perchance only: Arin makes this picture again on Resume
-    if PICTURES == "kaggle" and os.path.exists(f"s{i}.raw.mp4"):
+    if (PICTURES == "kaggle" or CUSTOM) and os.path.exists(f"s{i}.raw.mp4"):
         # Kaggle made this shot from its description: its first frame is the picture.
         if run(["ffmpeg", "-y", "-i", f"s{i}.raw.mp4", "-frames:v", "1", "-q:v", "2", path], 60) and image_ok(path)[0]:
             pic_made(i, "kaggle")
@@ -581,7 +581,7 @@ def no_picture_shot(i, s):
             run(["ffmpeg", "-y", "-i", f"s{i}.raw.mp4", "-frames:v", "1", "-q:v", "2", f"s{i}.jpg"], 60)
             return os.path.exists(f"s{i}.jpg")
         return False
-    if (use("kaggle_ltx23") or use("kaggle_kandinsky6") or use("kaggle_wan_a14b") or use("kaggle_wan21") or use("kaggle_wan") or use("kaggle_fastwan") or use("kaggle_anyid")) and KAGGLE:
+    if (CUSTOM or use("kaggle_ltx23") or use("kaggle_kandinsky6") or use("kaggle_wan_a14b") or use("kaggle_wan21") or use("kaggle_wan") or use("kaggle_fastwan") or use("kaggle_anyid")) and KAGGLE:
         return False   # Wan 2.2 on Kaggle films it from the text: Resume sends it again
     say(f"Shot {i + 1}/{len(SHOTS)}: no picture model on — a plain background with the voice and subtitles")
     open(f"s{i}.card", "w").close()   # marks it: never used as a starting picture
@@ -1489,22 +1489,157 @@ def modal_run(jobs, resume=None):
 
 
 def custom_run(jobs):
-    """Films shots via a user-configured Custom HTTP/RunPod GPU service endpoint."""
-    import base64, urllib.request
+    """Films shots via a user-configured Custom HTTP / RunPod / Yeta / OpenAI-compatible /v1/videos endpoint."""
+    import base64, urllib.error, urllib.request
+    from urllib.parse import parse_qs, urlparse, urlunparse
     user = "custom"
     label = CUSTOM_NAME or "Custom"
-    hdrs = {"Content-Type": "application/json"}
+    hdrs = {
+        "Content-Type": "application/json",
+        "User-Agent": "Arin/1.94 (compatible; curl/8.0)",
+    }
     if CUSTOM_KEY:
         hdrs["Authorization"] = f"Bearer {CUSTOM_KEY}"
-    say(f"{label}: making {len(jobs)} moving shot(s) ({_active_model_label(jobs)}) via {CUSTOM_URL}")
+
+    class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            r = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if r is not None and urlparse(req.full_url).netloc.lower() != urlparse(newurl).netloc.lower():
+                for k in list(r.headers.keys()):
+                    if k.lower() == "authorization":
+                        r.headers.pop(k, None)
+                for k in list(r.unredirected_hdrs.keys()):
+                    if k.lower() == "authorization":
+                        r.unredirected_hdrs.pop(k, None)
+            return r
+
+    opener = urllib.request.build_opener(_SafeRedirect())
+    parsed_url = urlparse(CUSTOM_URL)
+    qparams = parse_qs(parsed_url.query)
+    clean_path = parsed_url.path.rstrip("/")
+    is_yeta_host = "yeta.ai" in parsed_url.netloc.lower()
+    if is_yeta_host and not clean_path.lower().endswith("/videos"):
+        clean_path = "/v1/videos" if clean_path in ("", "/v1") else (clean_path + "/videos")
+    clean_url = urlunparse(parsed_url._replace(path=clean_path, query="", fragment="")).rstrip("/")
+    is_runpod = "runpod.ai" in CUSTOM_URL.lower()
+    is_v1_videos = is_yeta_host or clean_path.lower().endswith("/v1/videos")
+    v_model = (qparams.get("model", ["seedance-2.0-fast"])[0] or "seedance-2.0-fast").strip()
+    m_low = v_model.lower()
+    req_res = (qparams.get("resolution", ["720p"])[0] or "720p").strip().lower()
+    if any(k in m_low for k in ("seedance-2.0-mini", "seedance-2.0-fast", "seedance-2.5-flash")):
+        v_res = req_res if req_res in ("480p", "720p") else "720p"
+    elif any(k in m_low for k in ("happywan", "koray", "seahorse", "wan-")):
+        v_res = req_res if req_res in ("480p", "720p", "1080p") else "720p"
+    else:
+        v_res = req_res if req_res in ("480p", "720p", "1080p", "4k") else "720p"
+    try:
+        raw_secs = int(qparams.get("seconds", ["5"])[0])
+    except Exception:
+        raw_secs = 5
+    if "seedance-2.0" in m_low:
+        v_secs = max(4, min(15, raw_secs))
+    elif "seedance-2.5" in m_low:
+        v_secs = max(4, min(30, raw_secs))
+    else:
+        v_secs = max(2, min(30, raw_secs))
+
+    say(f"{label}: making {len(jobs)} moving shot(s) ({v_model if is_v1_videos else _active_model_label(jobs)}) via {clean_url}")
     with _KPROG_LOCK:
         _KPROG[user] = [0, len(jobs), ""]
     got = 0
-    is_runpod = "runpod.ai" in CUSTOM_URL.lower()
+
+    def _extract_vurl(obj):
+        if not isinstance(obj, dict):
+            return None
+        for k in ("video_url", "url", "download_url"):
+            val = obj.get(k)
+            if isinstance(val, str) and val.startswith(("http://", "https://")):
+                return val
+        for nest in ("output", "data", "video", "result"):
+            sub = obj.get(nest)
+            if isinstance(sub, dict):
+                found = _extract_vurl(sub)
+                if found:
+                    return found
+        return None
+
     for idx, j in enumerate(jobs):
         shot_i = j["i"]
         out_mp4 = f"s{shot_i}.raw.mp4"
         say(f"{label}: filming shot {shot_i + 1} ({idx + 1}/{len(jobs)})…")
+        if is_v1_videos:
+            full_prompt = " ".join(p for p in [j.get("prompt", "").strip(), j.get("motion_prompt", "").strip()] if p)
+            body = {
+                "model": v_model,
+                "prompt": full_prompt,
+                "seconds": v_secs,
+                "resolution": v_res,
+                "metadata": {"ratio": "9:16" if j.get("vertical") else "16:9"},
+            }
+            try:
+                try:
+                    req_obj = urllib.request.Request(clean_url, data=json.dumps(body).encode("utf-8"), headers=hdrs, method="POST")
+                    with opener.open(req_obj, timeout=180) as resp:
+                        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                except urllib.error.HTTPError as he:
+                    err_txt = ""
+                    try:
+                        err_txt = he.read().decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+                    if he.code == 400 and any(k in err_txt.lower() for k in ("metadata", "unknown field", "unexpected", "ratio")):
+                        fallback_body = {"model": v_model, "prompt": full_prompt, "seconds": v_secs, "resolution": v_res}
+                        req_obj = urllib.request.Request(clean_url, data=json.dumps(fallback_body).encode("utf-8"), headers=hdrs, method="POST")
+                        with opener.open(req_obj, timeout=180) as resp:
+                            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    else:
+                        say(f"{label}: shot {shot_i + 1} failed — HTTP {he.code} {err_txt[:200] or he.reason}")
+                        data = None
+                if isinstance(data, dict):
+                    task_id = data.get("id") or (data.get("data", {}) if isinstance(data.get("data"), dict) else {}).get("id")
+                    if not task_id:
+                        say(f"{label}: shot {shot_i + 1} returned no task id — {str(data)[:180]}")
+                    else:
+                        status_url = f"{clean_url}/{task_id}"
+                        status = str(data.get("status") or "").lower()
+                        for _ in range(180):
+                            if status in ("completed", "succeeded", "done", "failed", "error", "cancelled", "canceled", "expired"):
+                                break
+                            time.sleep(6)
+                            sreq = urllib.request.Request(status_url, headers=hdrs, method="GET")
+                            with opener.open(sreq, timeout=60) as sresp:
+                                data = json.loads(sresp.read().decode("utf-8", errors="replace"))
+                            status = str(data.get("status") or "").lower()
+                        if status in ("completed", "succeeded", "done"):
+                            dl_url = _extract_vurl(data) or f"{status_url}/content"
+                            dl_hdrs = hdrs if (CUSTOM_KEY and urlparse(clean_url).netloc.lower() == urlparse(dl_url).netloc.lower()) else {"User-Agent": hdrs["User-Agent"]}
+                            vreq = urllib.request.Request(dl_url, headers=dl_hdrs, method="GET")
+                            with opener.open(vreq, timeout=600) as vresp:
+                                with open(out_mp4, "wb") as f:
+                                    f.write(vresp.read())
+                            if (probe(out_mp4) or (0, False))[1]:
+                                got += 1
+                                by = load("kaggle_motion_by.json", {})
+                                by[str(shot_i)] = label
+                                save("kaggle_motion_by.json", by)
+                            else:
+                                say(f"{label}: shot {shot_i + 1} returned no playable video")
+                        else:
+                            say(f"{label}: shot {shot_i + 1} {status or 'failed'} — {str(data)[:180]}")
+            except urllib.error.HTTPError as e:
+                err_txt = ""
+                try:
+                    err_txt = e.read().decode("utf-8", errors="replace")[:200]
+                except Exception:
+                    pass
+                say(f"{label}: shot {shot_i + 1} failed — HTTP {e.code} {err_txt or e.reason}")
+            except Exception as e:
+                say(f"{label}: shot {shot_i + 1} failed — {str(e)[:180]}")
+            finally:
+                with _KPROG_LOCK:
+                    _KPROG[user][0] = int(((idx + 1) * 100) / max(1, len(jobs)))
+                kaggle_progress_say(user)
+            continue
         payload = {
             "prompt": j.get("prompt", ""),
             "motion_prompt": j.get("motion_prompt", ""),
@@ -1996,7 +2131,7 @@ def main():
         if drop_off_picture(k):
             state.pop(str(k), None)
     save("state.json", state)
-    if use("kaggle_ltx23") or use("kaggle_kandinsky6") or use("kaggle_wan_a14b") or use("kaggle_wan21") or use("kaggle_wan") or use("kaggle_fastwan") or use("kaggle_anyid") or use("kaggle_svd"):
+    if CUSTOM or use("kaggle_ltx23") or use("kaggle_kandinsky6") or use("kaggle_wan_a14b") or use("kaggle_wan21") or use("kaggle_wan") or use("kaggle_fastwan") or use("kaggle_anyid") or use("kaggle_svd"):
         kaggle_pass(state)
 
     i = -1
@@ -2024,9 +2159,9 @@ def main():
             state.pop(key, None)
         rec = state.get(key, {})
         done = rec.get("status") in ("motion", "still", "talk") and (probe(f"s{i}.mp4") or (0, 0))[1]
-        if rec.get("status") == "still" and any(use(k) for k in ("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_wan", "kaggle_fastwan", "kaggle_anyid", "kaggle_svd", "hf_motion", "wan_motion")):
+        if rec.get("status") == "still" and (CUSTOM or any(use(k) for k in ("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_wan", "kaggle_fastwan", "kaggle_anyid", "kaggle_svd", "hf_motion", "wan_motion"))):
             done = False   # real motion only (owner's rule, 2026-12-13): an earlier still shot is made to move now
-        if done and not (MODE == "motion" and rec["status"] == "still" and ((use("hf_motion") and gpu_available()) or use("wan_motion") or use("kaggle_ltx23") or use("kaggle_kandinsky6") or use("kaggle_wan_a14b") or use("kaggle_wan21"))):
+        if done and not (MODE == "motion" and rec["status"] == "still" and (CUSTOM or (use("hf_motion") and gpu_available()) or use("wan_motion") or use("kaggle_ltx23") or use("kaggle_kandinsky6") or use("kaggle_wan_a14b") or use("kaggle_wan21"))):
             continue
 
         say(f"Shot {i + 1}/{n}: picture · by " + ("Perchance" if PICTURES == "perchance" else
@@ -2052,7 +2187,7 @@ def main():
         motion = bool((probe(f"s{i}.raw.mp4") or (0, False))[1])
         if motion:
             kby = load('kaggle_motion_by.json', {}).get(str(i))
-            say(f"Shot {i + 1}/{n}: real motion · by " + (f"Kaggle ({kby})" if kby else "Kaggle (Wan 2.1/2.2)" if KAGGLE and not (use("wan_motion"))
+            say(f"Shot {i + 1}/{n}: real motion · by " + ((kby if kby == CUSTOM_NAME else f"Kaggle ({kby})") if kby else "Kaggle (Wan 2.1/2.2)" if KAGGLE and not (use("wan_motion"))
                 else f"the phone ({PHONE_NAME})") + " — made earlier")
         fails = 0
         hf_video_ok = HF_ON and (use("hf_motion") or any(use(k) for k in ("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_wan", "kaggle_fastwan", "kaggle_anyid", "kaggle_svd")))
@@ -2085,7 +2220,7 @@ def main():
 
         # Real motion only (owner's rule, 2026-12-13): with a video model switched on, a shot no video model could move yet
         # is never put in the film as a still picture — it's kept for Resume, which tries the video models again.
-        if not motion and MODE != "motion" and any(use(k) for k in ("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_wan", "kaggle_fastwan", "kaggle_anyid", "kaggle_svd", "hf_motion", "wan_motion")):
+        if not motion and MODE != "motion" and (CUSTOM or any(use(k) for k in ("kaggle_ltx23", "kaggle_kandinsky6", "kaggle_wan_a14b", "kaggle_wan21", "kaggle_wan", "kaggle_fastwan", "kaggle_anyid", "kaggle_svd", "hf_motion", "wan_motion"))):
             state[key] = {"status": "failed", "reason": "no real motion yet"}
             save("state.json", state)
             say(f"Shot {i + 1}/{n}: no real motion yet — kept out of the film (never as a still picture); Resume tries the video models again")
