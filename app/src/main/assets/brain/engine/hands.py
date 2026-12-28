@@ -19,6 +19,8 @@ import threading
 import time
 import urllib.request
 
+import saver
+
 ORDER = ["claude", "codex", "opencode", "dsh", "agy"]
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "dsh": "DeepSeek Harness", "agy": "Antigravity"}
 TESTED = {"claude": "2.1.357", "codex": "0.180.0", "opencode": "1.19.6", "dsh": "0.3.0-rc.4", "agy": ""}  # the versions this engine was tested with
@@ -265,14 +267,14 @@ class Hands:
         if login:
             env["CLAUDE_CODE_OAUTH_TOKEN"] = open("/root/.cc_token").read().strip()
             a += ["--model", model or "sonnet"] + (["--effort", effort] if effort else [])
-            if mode == "full":
-                a += ["--append-system-prompt", system] if system else []
+            if mode in saver.WHOLE:
+                a += (["--append-system-prompt", system] if system else []) + (["--disallowedTools", ",".join(sorted(saver.UNFIT["claude"] - {"WebSearch"}))] if mode == "own" else [])
             else:  # Arin's short rules instead of the long built-in ones, and only the tools a job needs
                 a += ["--system-prompt", system or " ", "--tools", "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch", "--disable-slash-commands", "--setting-sources", ""]
         else:
             m = "arin"
             env.update(ANTHROPIC_BASE_URL=base, ANTHROPIC_AUTH_TOKEN=line.key, ANTHROPIC_MODEL=m, ANTHROPIC_SMALL_FAST_MODEL=m, ANTHROPIC_DEFAULT_OPUS_MODEL=m,
-                       ANTHROPIC_DEFAULT_SONNET_MODEL=m, ANTHROPIC_DEFAULT_HAIKU_MODEL=m, CLAUDE_CODE_SUBAGENT_MODEL=m)
+                       ANTHROPIC_DEFAULT_SONNET_MODEL=m, ANTHROPIC_DEFAULT_HAIKU_MODEL=m, CLAUDE_CODE_SUBAGENT_MODEL=m, CLAUDE_CODE_AUTO_COMPACT_WINDOW="170000")  # it writes its own summary of a long chat before a usual model is full
             if mode == "shared":
                 a += ["--system-prompt", "Arin", "--tools", "Bash", "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence"]
             elif mode == "lean":
@@ -281,14 +283,16 @@ class Hands:
 
     def _codex(self, exe, env, job, line, home, cwd, base, login, model, again, mode, system, mcp, effort):
         t = lambda s: json.dumps(s)  # a JSON text is a valid TOML text
-        c = ["-c", 'check_for_update_on_startup=false', "-c", 'analytics.enabled=false', "-c", 'web_search="disabled"' if mode != "full" else 'web_search="cached"']
-        if mode != "full":
+        c = ["-c", 'check_for_update_on_startup=false', "-c", 'analytics.enabled=false', "-c", 'web_search="disabled"' if mode not in saver.WHOLE or not login else 'web_search="live"']
+        if mode not in saver.WHOLE:
             f = os.path.join(line.dir, f"{line.n}-rules.md")
             with open(f, "w") as o:
                 o.write(system if login else "Arin")
             c += ["-c", f"model_instructions_file={t(f)}", "-c", "project_doc_max_bytes=0"]
             for x in self._codex_extras(exe):
                 c += ["--disable", x]
+        elif login and system:
+            c += ["-c", f"developer_instructions={t(system)}"]
         if login:
             env.update(HOME="/root", CODEX_HOME="/root/.codex")  # the login refreshes itself there, so it is never copied
             c += ["-c", f"model={t(model)}"] if model else []
@@ -297,7 +301,7 @@ class Hands:
             os.makedirs(env["CODEX_HOME"], exist_ok=True)
             env["ARIN_LINE"] = line.key
             c += ["-c", 'model="arin"', "-c", 'model_provider="arin"', "-c", 'model_providers.arin.name="Arin"', "-c", f"model_providers.arin.base_url={t(base + '/v1')}", "-c", 'model_providers.arin.env_key="ARIN_LINE"',
-                  "-c", 'model_providers.arin.wire_api="responses"', "-c", "model_providers.arin.stream_idle_timeout_ms=3600000", "-c", "model_context_window=400000"]
+                  "-c", 'model_providers.arin.wire_api="responses"', "-c", "model_providers.arin.stream_idle_timeout_ms=3600000", "-c", "model_context_window=170000"]
         if effort and login:
             c += ["-c", f"model_reasoning_effort={t(effort)}"]
         for k, v in mcp.items():
@@ -323,12 +327,17 @@ class Hands:
             for k, d in (("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"), ("XDG_STATE_HOME", ".local/state"), ("XDG_CACHE_HOME", ".cache")):
                 env[k] = os.path.join(home, d)
             cfg["provider"] = {"arin": {"npm": "@ai-sdk/openai-compatible", "name": "Arin", "options": {"baseURL": base + "/v1", "apiKey": line.key, "timeout": False},
-                                        "models": {"arin": {"name": "Arin", "tool_call": True, "limit": {"context": 400000, "output": 32000}}}}}
+                                        "models": {"arin": {"name": "Arin", "tool_call": True, "limit": {"context": 170000, "output": 32000}}}}}
             cfg["model"] = cfg["small_model"] = m = "arin/arin"
-        if mode != "full":
+        if mode not in saver.WHOLE:
             cfg["agent"] = {"build": {"prompt": system if login and system else "Arin", "tools": {x: False for x in ("webfetch", "task", "todowrite", "todoread", "skill", "question", "websearch", "codesearch", "lsp")}}}
             if mode == "shared" and not login:
                 cfg["agent"]["build"]["tools"].update({x: False for x in ("read", "edit", "write", "glob", "grep", "apply_patch")})
+        elif login and system:
+            f = os.path.join(line.dir, f"{line.n}-rules.md")
+            with open(f, "w") as o:
+                o.write(system)
+            cfg["instructions"] = [f]
         if mcp:
             cfg["mcp"] = {k: {"type": "remote", "url": v["url"], "enabled": True, "headers": v.get("headers", {})} if v.get("url") else {"type": "local", "command": [v.get("command", "")] + v.get("args", []), "enabled": True} for k, v in mcp.items()}
         env.update(OPENCODE_CONFIG_CONTENT=json.dumps(cfg), OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_DISABLE_LSP_DOWNLOAD="1", OPENCODE_DISABLE_DEFAULT_PLUGINS="1")
@@ -341,13 +350,15 @@ class Hands:
         env["ARIN_LINE"] = line.key
         with open(os.path.join(d, "cordis.patch.yml"), "w") as f:
             f.write("- id: llm-pi-ai\n  config:\n    providers:\n      arin:\n        apiKeyEnv: ARIN_LINE\n        api: openai-completions\n"
-                    f"        baseURL: {base}/v1\n        models:\n          - id: arin\n            contextWindow: 400000\n            maxTokens: 32000\n"
+                    f"        baseURL: {base}/v1\n        models:\n          - id: arin\n            contextWindow: 170000\n            maxTokens: 32000\n"
                     "- id: agent-default-model\n  config:\n    provider: arin\n    model: arin\n")
         s = os.path.join(home, "dsh-session")
         old = open(s).read().strip() if again and mode != "shared" and os.path.exists(s) else ""
         return [exe, "headless", "--json", "--permission-mode", "danger-full-access", "--approval-policy", "never"] + (["--session-id", old] if old else []) + [job]
 
     def _agy(self, exe, env, job, line, home, cwd, base, login, model, again, mode, system, mcp, effort):
+        if login and system and mode in saver.WHOLE and not again:  # it has no other way in for them
+            job = job + "\n\n(How the owner wants it)\n" + system
         a = [exe] + (["-c"] if again and mode != "shared" else []) + ["-p", job, "--dangerously-skip-permissions", "--no-server", "--output-format", "json", "--disable-slash-commands"]
         if login:
             env["HOME"] = "/root"
@@ -441,6 +452,14 @@ class Hands:
             line.finished = ("error", (e.get("message") if isinstance(e, dict) else None) or j.get("message") or "It stopped")
 
 
+def keep_session(p, home):
+    """DeepSeek Harness names its memory of a chat in its output. The next message of the chat goes on with it."""
+    m = re.search(r'"sessionId"\s*:\s*"([\w-]+)"', open(p.log, errors="replace").read(20_000))
+    if m:
+        with open(os.path.join(home, "dsh-session"), "w") as f:
+            f.write(m[1])
+
+
 def last_words(p):
     """The final answer in a harness's own output, for a login without a live reader (OpenCode, Antigravity)."""
     raw = open(p.log, errors="replace").read()
@@ -451,7 +470,7 @@ def last_words(p):
         except ValueError:
             continue
         if isinstance(j, dict):
-            v = (j.get("part") or {}).get("text") if j.get("type") == "text" else j.get("response") or j.get("text") if j.get("type") in (None, "final", "result") else None
+            v = (j.get("part") or {}).get("text") if j.get("type") == "text" else j.get("response") or j.get("result") or j.get("text") if j.get("type") in (None, "final", "result") else ((j.get("item") or {}).get("text") if j.get("type") == "item.completed" and (j.get("item") or {}).get("type") == "agent_message" else None)
             if isinstance(v, str) and v.strip():
                 text.append(v.strip())
     if text:

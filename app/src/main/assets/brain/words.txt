@@ -458,8 +458,10 @@ EEE H:mm
 EEE d
 EEE d MMM, H:mm
 ESC, CTRL, arrows and more
+Each harness keeps its main tools, with short rules. Cheap, but its answers are simpler.
 Each harness keeps its own tools, with short rules.
 Each harness sends everything it wants to. This uses many times more.
+Each harness sends everything it wants to. This uses the most.
 Ed.find('',false,false,false,'')
 Ed.go('all')
 Ed.go('comment')
@@ -1069,6 +1071,8 @@ One agent, One Brain or all at once
 One at a time
 One emoji or letter
 One harness
+One harness now works with its own instructions, tools and helpers, as in Arin's Claude tab, and with the same rules of yours. For the least credit, choose Lean under Credit saver.
+One harness works as its original, for the best answers. One Brain and all at once use the shortest.
 One harness: /one codex
 One line for each job. All harnesses of this chat read these lines, so none starts from zero. You can change them.
 One line instead of the whole list
@@ -1126,6 +1130,7 @@ Or use just one
 Or when Arin needs you
 Or write your answer
 Orchid
+Original
 Other computers (SSH)
 Other models get their job in the brain's words, never your own message.
 Other quick ways
@@ -1177,6 +1182,7 @@ Pine
 Plain text (.txt)
 Plugin developer
 Plugins
+Plugins are MCP servers: tools from elsewhere. The harnesses get them in every level of the credit saver but the shortest. In the shortest level they stay out, because their descriptions cost many tokens.
 Plugins are MCP servers: tools from elsewhere. The harnesses get them in the lean level of the token saver and without it. In the shortest level they stay out, because their descriptions cost many tokens.
 Plum
 Pods
@@ -1371,8 +1377,7 @@ Short instructions for one kind of work
 Short instructions for one kind of work. A skill only goes to the AI when your message is about it, so it costs little.
 Short sentences, plain words, active voice. The most important thing first. No empty phrases. Keep the writer's own voice. Numbers and names exactly as given.
 Shortest
-Shortest for One Brain and all at once, lean when you use one harness.
-Shortest, lean or off
+Shortest, lean, original or off
 Show
 Show Arin's files to other apps
 Show it
@@ -1564,6 +1569,8 @@ The model it starts with
 The new look could not open
 The next one
 The one before
+The original harness in the chat
+The original harness with its own instructions and tools, as in Arin's Claude tab. Only tools that cannot work on a phone stay out.
 The others need not go on using credit
 The owner sees the new colours now and can keep them
 The pet is put away. Settings, Pet brings it back.

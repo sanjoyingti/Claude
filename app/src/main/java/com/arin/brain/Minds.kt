@@ -40,7 +40,7 @@ object Slash {
             "stop" -> Talk.stop(c); "again" -> Talk.again(c); "undo" -> c.msgs.lastOrNull { it.from.isNotEmpty() && !it.undone }?.let { Talk.undo(c, it) } ?: Nav.say("There is nothing to undo")
             "note" -> { Notes.add(x); Nav.say("Kept in Notes") }; "todo" -> { Notes.add(x, true); Nav.say("On the list") }; "remember" -> { com.arin.data.MemoryStore(Prefs.app).add(x, c.id); Nav.say("Remembered in this chat") }
             "run" -> { Runs.start(x, c.folder, x); Nav.go("run", c.folder) }; "tests" -> { Runs.tests(c.folder); Nav.go("run", c.folder) }; "files" -> Nav.go("code", c.folder); "terminal" -> { Terms.wanted = "" to c.folder; Nav.go("term") }
-            "theme" -> { Nav.go("themes"); if (x.isNotEmpty()) ThemeMaker.make(x) }; "new" -> { Talk.new(); Nav.go("chat") }; "export" -> Out.shareText(c.title + ".md", Talk.markdown(c)); "saver" -> { if (x in setOf("auto", "shared", "lean", "full")) Prefs.saver = x; Nav.say("Token saver: ${Prefs.saver}") }
+            "theme" -> { Nav.go("themes"); if (x.isNotEmpty()) ThemeMaker.make(x) }; "new" -> { Talk.new(); Nav.go("chat") }; "export" -> Out.shareText(c.title + ".md", Talk.markdown(c)); "saver" -> { if (x in setOf("auto", "shared", "lean", "own", "full")) Prefs.saver = x; Nav.say("Token saver: ${Prefs.saver}") }
             "pet" -> Prefs.pet = if (Prefs.pet == "none") "fox" else "none"; "help" -> Nav.go("help")
             else -> { val o = own.firstOrNull { it.name == n } ?: return false; Talk.send(c, o.text + if (x.isEmpty()) "" else "\n$x") }
         }
@@ -126,7 +126,7 @@ object Skills {
     }
 }
 
-/** Plugins: MCP servers. Arin's own saved ones count too. They reach a harness only in the lean and full saver levels. */
+/** Plugins: MCP servers. Arin's own saved ones count too. The shortest saver level leaves them out. */
 object Plugins {
     class Plug(val id: String, var name: String, var url: String, var command: String, var key: String, var on: Boolean) { fun json() = json("id" to id, "name" to name, "url" to url, "command" to command, "key" to key, "on" to on) }
     val list = mutableStateListOf<Plug>().also { l -> l += rows("plugins").map { Plug(it.optString("id"), it.optString("name"), it.optString("url"), it.optString("command"), it.optString("key"), it.optBoolean("on", true)) } }

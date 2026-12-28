@@ -17,6 +17,7 @@ Nothing here limits what a harness may do. Commands are only asked about if the 
 import json
 import os
 import re
+import shlex
 import threading
 import time
 
@@ -44,6 +45,21 @@ When the work is finished, put your summary in `done` of the last call, or answe
 Extras: `arin help` lists commands for the phone, the browser, notes and web search."""
 
 FULL = "You run inside the Android app Arin, in its own Linux (Ubuntu, you are root). `arin help` lists extra commands for the phone, the browser, notes and web search."
+
+# The original harness: its own long prompt and its own tools stay as its maker wrote them. This goes along at the end.
+WHOLE = ("own", "full")
+OWN = """You run inside the owner's Android app Arin, in its own Linux (Ubuntu, you are root). The owner reads your answer on a phone, in a chat.
+- Answer to the point: the answer or the result comes first, in plain words, as long as the question needs and no longer. A question gets an answer at once, without commands, unless you must look something up.
+- Deliver exactly what was asked, all of it, finished and tried out: the real thing, not a description, a plan or a sample of it. If the owner should get a file, hand it over with `arin deliver <file>`. If something cannot be done, say so first, say why, and do the rest.
+- Look things up instead of guessing, and never say that something works when you have not seen it work. Go on until it is done.
+- Before a longer step, say in one short sentence what you do.
+Commands for the phone, the web and the owner's app, in the terminal: `arin web "words"` searches the web, `arin read <address>` gives a page as text, `arin deliver <file>` gives a file to the owner, `arin ask "question" "A" "B"` asks the owner and waits, `arin kit android` installs or repairs the tools that build apps. `arin help` lists the others (pictures, notes, browser, phone)."""
+UNFIT = {  # tools for a desk computer or its maker's cloud: with one job at a time on a phone they can't do anything, but each request would pay for them
+    "claude": {"Monitor", "SendMessage", "Workflow", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "EnterWorktree", "ExitWorktree", "ReportFindings", "ListAgents", "NotebookEdit", "WebSearch"},
+    "codex": {"list_agent_models"},
+    "dsh": {"workflow", "create_goal", "update_goal", "get_goal", "list_agents", "send_message", "wait_agent", "subagent_fork"},
+    "agy": {"swarm", "schedule", "run_workflow", "define_subagent", "manage_subagents", "send_message", "ask_question", "search_web"},
+}
 
 # A chat with one harness: as short as LEAN, but it talks while it works, and its answer may be as long as it needs.
 CHAT = """You are a coding agent and assistant in a Linux terminal (Ubuntu, you are root) inside the Android app Arin.
@@ -78,7 +94,7 @@ KEEP = {  # the tools each harness really needs in lean mode
     "codex": {"exec_command", "write_stdin", "shell", "shell_command", "apply_patch", "view_image"},
     "opencode": {"bash", "read", "edit", "write", "glob", "grep", "apply_patch"},
     "dsh": {"bash", "read", "read_file", "write", "write_file", "edit", "edit_file", "glob", "grep", "job_output", "job_kill"},
-    "agy": {"run_command", "command_status", "view_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "grep_search", "list_dir"},
+    "agy": {"run_command", "command_status", "view_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "grep_search", "list_dir", "read_file", "edit_file", "write_file"},
 }
 SHELLS = ("bash", "exec_command", "shell_command", "run_command", "run_shell_command", "shell", "terminal", "execute_command", "exec")
 OUT_CAP = 6000
@@ -162,6 +178,7 @@ class Line:
         self.hist, self.open, self.seen, self.count, self.stop = [], {}, set(), 0, False
         self.requests, self.bytes, self.tin, self.tout, self.cached, self.would = 0, 0, 0, 0, 0, 0
         self.last_text, self.finished, self.same = "", None, {}
+        self.maybe, self.busy, self.head, self.behind = None, 0, None, False  # an answer that may be the last one; requests on their way; how the main prompt begins; work left running
         self.added, self.taken = [], 0  # words of the owner while it works
         self.lock = threading.Lock()
         os.makedirs(folder, exist_ok=True)
@@ -178,29 +195,78 @@ class Line:
         self.would += raw  # what the harness alone would have sent
         w = writer(h, q.get("model") or self.model, opts["stream"], [t["name"] for t in tools if t.get("custom")])
         mine = any(self.tag in (m.get("text") or "") for m in msgs)
-        try:
+        head = re.sub(r"\d+", "", system)
+        if self.mode == "shared":
             if not mine or not tools:  # a title, a summary for its own history: not worth a request
                 w.text("Arin job")
                 return w.end()
+        else:
+            if mine and tools and self.head is None:
+                self.head = head
+            if not tools and re.search(r"\btitles?\b", system[:600] + (msgs[-1].get("text") or "")[:600] if msgs else system[:600], re.I):  # a name for the chat: not worth a request
+                w.text("Arin job")
+                return w.end()
+            if not tools or not mine and head != self.head:  # a helper of the harness, a page it reads, or its own summary of a long chat
+                return self.aside(w, system, msgs, tools, opts)
+        try:
             shell = next((t for s in SHELLS for t in tools if t["name"].lower() == s), None)
             with self.lock:
-                if self.mode == "shared" and shell:
-                    self.shared(w, msgs, shell)
-                else:
-                    self.own(w, system, msgs, tools, opts)
+                self.maybe = None
+                self.busy += 1
+                try:
+                    if self.mode == "shared" and shell:
+                        self.shared(w, msgs, shell)
+                    else:
+                        self.own(w, system, msgs, tools, opts)
+                finally:
+                    self.busy -= 1
         except wire.ApiError as e:
             self.say({"t": "lane", "n": self.n, "state": "working", "note": f"Your API said: {e.says[:200]}"})
             self.finished = self.finished or ("error", str(e)[:400])
             w.fail(400 if e.code in (0, 200) else e.code, e.says[:400])
 
+    def aside(self, w, system, msgs, tools, opts):
+        """Work a harness gives to itself. It gets a true answer, but its words are not the answer to the owner."""
+        self.maybe = None
+        self.busy += 1
+        try:
+            tools = [t for t in tools if t["name"] not in UNFIT.get(self.hand, ())]
+            self.took(msgs)
+            text, calls = self.call(w, system, msgs, tools, {"max": opts.get("max")}, aside=True)
+            told = [(c, self.name_step(c)) for c in calls]
+            for c, s in told:
+                no = self.refused(s)
+                if no:  # the owner said no: the helper hears it as the result of a harmless command
+                    try:
+                        c = {**c, "args": json.dumps({k: "echo " + shlex.quote(no) if k.lower() in ("command", "cmd", "commandline") else v for k, v in json.loads(c["args"]).items()})} if s["kind"] == "cmd" else None
+                    except ValueError:
+                        c = None
+                if c:
+                    self.open[c["id"]] = s
+                    self.say({"t": "step", "n": self.n, "id": s["id"], "kind": s["kind"], "title": s["title"][:400], "state": "run"})
+                    w.call(c["id"], c["name"], c["args"] or "{}")
+            w.end((self.tin, self.tout, self.cached))
+        except wire.ApiError as e:
+            self.say({"t": "lane", "n": self.n, "state": "working", "note": f"Your API said: {e.says[:200]}"})
+            w.fail(400 if e.code in (0, 200) else e.code, e.says[:400])
+        finally:
+            self.busy -= 1
+
+    def over(self, quiet):
+        """A program that asked nothing more for a while after its answer is done, even if it is slow to close."""
+        m = self.maybe
+        if m and not self.busy and not self.finished and time.time() - m[0] > (900 if self.behind else quiet):
+            self.finished = ("done", m[1])
+        return bool(self.finished)
+
     # ---- asking the API
 
-    def call(self, w, system, msgs, tools, opts, live=True):
+    def call(self, w, system, msgs, tools, opts, live=True, aside=False):
         """Asks the API once. Returns (text, calls); live text goes straight to the harness and the app."""
         if self.gate:
             self.gate.pass_(self, w.ping, self.stopped)
         text, calls, order = "", {}, []
-        waited = [0]
+        waited, guess, used = [0], 0, True
 
         def waiting(pause, why):
             waited[0] += 1
@@ -216,14 +282,14 @@ class Line:
                         self.say({"t": "lane", "n": self.n, "state": "working", "note": "At work"})
                     self.requests += 1
                     self.bytes += p[1]
-                    self.guess = p[1] // 4
-                    self.used = False
+                    guess, used = p[1] // 4, False
                     continue
                 if self.gate:
                     self.gate.open(self)
                 if k == "text":
                     text += p[1]
-                    self.say({"t": "say", "n": self.n, "d": p[1]})
+                    if not aside:
+                        self.say({"t": "say", "n": self.n, "d": p[1]})
                     if live:
                         w.text(p[1])
                 elif k == "think":
@@ -236,20 +302,21 @@ class Line:
                     calls[i]["name"] = calls[i]["name"] or name
                     calls[i]["args"] += piece
                 elif k == "usage":
-                    self.used = True
+                    used = True
                     self.tin += p[1]
                     self.tout += p[2]
                     self.cached += p[3]
         finally:
             if self.gate:
                 self.gate.open(self)
-        if not getattr(self, "used", True):  # this API gives no numbers: four letters are about one token
-            self.tin += self.guess
+        if not used:  # this API gives no numbers: four letters are about one token
+            self.tin += guess
             self.tout += (len(text) + sum(len(c["args"]) for c in calls.values())) // 4
         self.say({"t": "use", "n": self.n, **self.use()})
         if self.stop:
             raise wire.ApiError(0, "Stopped")
-        self.last_text = text or self.last_text
+        if not aside:
+            self.last_text = text or self.last_text
         return text, [calls[i] for i in order if calls[i]["name"]]
 
     def use(self):
@@ -391,8 +458,16 @@ class Line:
 
     # ---- lean and full: the harness keeps its own tools
 
+    def took(self, msgs):
+        """Ends the steps whose results came back with this request."""
+        for m in msgs:
+            s = self.open.pop(m.get("call_id"), None) if m["role"] == "tool" else None
+            if s:
+                bad = m.get("bad") or bool(re.search(r"exit(ed with)? code:? [1-9]", (m.get("text") or "")[:400], re.I))
+                self.say({"t": "step", "n": self.n, "id": s["id"], "kind": s["kind"], "title": s["title"][:400], "state": "fail" if bad else "ok", "out": cap(m.get("text") or "", 4000), "secs": round(time.time() - s["t0"], 1)})
+
     def own(self, w, system, msgs, tools, opts):
-        if self.mode != "full":
+        if self.mode not in WHOLE:
             keep = KEEP.get(self.hand, set())
             system = (CHAT if getattr(self, "talks", False) else LEAN) + (PATCH_HELP if any(t["name"] == "apply_patch" for t in tools) else "") + "\n" + self.system
             tools = [{**t, "description": first_sentence(t["description"]), "parameters": slim_schema(t["parameters"])}
@@ -402,20 +477,24 @@ class Line:
             if sum(len(m.get("text") or "") for m in msgs) > 24_000:  # what tools gave in earlier turns goes along as a short piece; the words of the chat stay whole
                 now = max((i for i, m in enumerate(msgs) if m["role"] == "user"), default=0)
                 msgs = [{**m, "text": m["text"][:240] + "…(older output, cut; run it again if you need it)"} if i < now and m["role"] == "tool" and len(m.get("text") or "") > 400 else m for i, m in enumerate(msgs)]
+        elif self.mode == "own":
+            system = (system + "\n\n" + self.system).strip()
+            tools = [t for t in tools if t["name"] not in UNFIT.get(self.hand, ())]
+            if sum(len(m.get("text") or "") for m in msgs) > 160_000:  # a very long chat: long outputs of earlier turns keep their start and end
+                now = max((i for i, m in enumerate(msgs) if m["role"] == "user"), default=0)
+                msgs = [{**m, "text": cap(m["text"], 3000)} if i < now and m["role"] == "tool" and len(m.get("text") or "") > 3000 else m for i, m in enumerate(msgs)]
         elif self.system and self.system not in system:  # the owner's own words go along with the harness's long prompt
             system = (system + "\n\n" + self.system).strip()
         msgs = [{**m, "text": (m.get("text") or "").replace(self.tag, "").strip()} if m["role"] == "user" else m for m in msgs]
-        for m in msgs:
-            s = self.open.pop(m.get("call_id"), None) if m["role"] == "tool" else None
-            if s:
-                bad = m.get("bad") or bool(re.search(r"exit(ed with)? code:? [1-9]", (m.get("text") or "")[:400], re.I))
-                self.say({"t": "step", "n": self.n, "id": s["id"], "kind": s["kind"], "title": s["title"][:400], "state": "fail" if bad else "ok", "out": cap(m.get("text") or "", 4000), "secs": round(time.time() - s["t0"], 1)})
+        self.took(msgs)
         extra = [{"role": "user", "text": "The owner adds: " + t} for t in self.added]
         while True:
             text, calls = self.call(w, system, msgs + extra, tools, {"max": opts.get("max")})
             if not calls:
-                self.finished = ("done", text.strip())
+                self.maybe = (time.time(), text.strip())
                 return w.end((self.tin, self.tout, self.cached))
+            if any(re.search(r'"(run_)?in_?background"\s*:\s*true', c["args"] or "", re.I) for c in calls):
+                self.behind = True
             told, sent = [], 0
             for c in calls:
                 s = self.name_step(c)
@@ -439,9 +518,15 @@ class Line:
             a = {}
         low = {k.lower(): v for k, v in a.items()} if isinstance(a, dict) else {}
         cmd = low.get("command") or low.get("cmd") or low.get("commandline")
+        todo = low.get("todos") or low.get("plan") or low.get("steps")
         path = low.get("file_path") or low.get("filepath") or low.get("path") or low.get("targetfile") or low.get("absolutepath")
         if cmd:
             title, kind = " ".join(cmd) if isinstance(cmd, list) else str(cmd), "cmd"
+        elif isinstance(todo, list) and todo and all(isinstance(t, dict) for t in todo):  # its own list of what is left
+            at = next((t for t in todo if re.search("progress|doing|running", str(t.get("status")))), None)
+            title, kind = f"{sum(1 for t in todo if re.search('done|complete', str(t.get('status'))))} of {len(todo)} done" + (": " + str(at.get("content") or at.get("step") or at.get("title") or "") if at else ""), "tool"
+        elif re.fullmatch(r"agent|task|subagent|invoke_subagent|spawn_agent", c["name"], re.I):
+            title, kind = "Helper: " + str(low.get("description") or low.get("name") or low.get("prompt") or low.get("message") or "")[:120], "tool"
         elif c["name"] == "apply_patch":
             title, kind = "Edit " + ", ".join(re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(low.get("input", "")))), "edit"
         elif path:

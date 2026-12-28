@@ -191,7 +191,7 @@ class Run(threading.Thread):
         except (RuntimeError, OSError, AttributeError):
             pass
         if self.text and ok:
-            c.state["turns"] = (c.state["turns"] + [{"u": self.text[:1500], "a": saver.recall(answer)[:2400]}])[-10:]
+            c.state["turns"] = (c.state["turns"] + [{"n": (c.state["turns"][-1].get("n", len(c.state["turns"])) if c.state["turns"] else 0) + 1, "u": self.text[:1500], "a": saver.recall(answer)[:2400]}])[-10:]
         c.save()
         c.emit({"t": "answer", "text": answer, "ok": ok})
         c.emit({"t": "end", "ok": ok, "secs": round(time.time() - self.t0, 1)})
@@ -247,9 +247,15 @@ class Run(threading.Thread):
         return have or ["arin"]
 
     def rules(self, h, mode, notes, extra=""):
-        s = saver.RULES if mode == "shared" else saver.FULL if mode == "full" else "" if not self.cfg(h)["login"] else saver.CHAT if self.r.get("way") == "one" else saver.LEAN
+        s = saver.RULES if mode == "shared" else saver.OWN if mode in saver.WHOLE else "" if not self.cfg(h)["login"] else saver.CHAT if self.r.get("way") == "one" else saver.LEAN
         ctx = self.standing()
-        parts = [s, "THE OWNER'S STANDING INSTRUCTIONS\n" + ctx if ctx else "", "WHAT HAPPENED BEFORE IN THIS CHAT\n" + self.c.notes() if self.c.notes() else "", "PROJECT NOTES\n" + notes if notes else "", extra]
+        before = self.c.notes()
+        if mode in saver.WHOLE:
+            s += "\n\n" + (self.r.get("rules") or saver.SUMMARY).strip()
+            extra = "" if extra == saver.SUMMARY else extra
+            if getattr(self, "whole", False) or not self.c.state["turns"]:  # it remembers this chat by itself; a text that never changes is also cheaper
+                before = ""
+        parts = [s, "THE OWNER'S STANDING INSTRUCTIONS\n" + ctx if ctx else "", "WHAT HAPPENED BEFORE IN THIS CHAT\n" + before if before else "", "PROJECT NOTES\n" + notes if notes else "", extra]
         return "\n\n".join(p for p in parts if p)
 
     def standing(self):
@@ -276,7 +282,7 @@ class Run(threading.Thread):
         if not c["login"] and not c["model"]:
             raise RuntimeError(f"Pick a model for {c['api'].get('name') or 'your API'} first.")
         tag = f"[arin job {self.id}-{n}]"
-        body = text.strip() if (mode == "full" or mode == "lean" and self.r.get("way") == "one") and not angle else ("JOB: " + text + (f"\nYOUR WAY: {angle}" if angle else "")).strip()
+        body = text.strip() if (mode in saver.WHOLE or mode == "lean" and self.r.get("way") == "one") and not angle else ("JOB: " + text + (f"\nYOUR WAY: {angle}" if angle else "")).strip()
         name = who or NAMES[h]
         line = saver.Line(uuid.uuid4().hex, h, n, cwd, os.path.join(self.c.home, "run"), c["api"], c["model"], mode, self.rules(h, mode, notes, saver.SUMMARY if final else ""), body, self.c.emit,
                           lambda k, t, ref: self.c.ask(k, t, ref, body=name), tag, effort or c["effort"], gate, self.r.get("ask") or "never", self.r.get("timeout") or 900, self.c.always)
@@ -289,15 +295,16 @@ class Run(threading.Thread):
             if h == "arin":
                 self.alone(line, pictures)
             else:
-                own = "\n\n".join(x for x in (saver.FULL, self.standing(), saver.SUMMARY if final else "") if x)
                 for turn in range(3):
                     p = self.e.hands.start(h, tag + "\n" + (body if mode != "shared" or c["login"] else text), line, os.path.join(self.c.home, "homes", h), cwd, c["login"], c["model"], again, mode,
-                                           line.system if mode != "full" else own, self.r.get("mcp") if mode != "shared" else None, effort or c["effort"])
+                                           line.system, self.r.get("mcp") if mode != "shared" else None, effort or c["effort"])
                     self.procs[n] = p
                     if c["login"] and h in ("claude", "codex"):
                         threading.Thread(target=self.e.hands.follow, args=(p, line, self.c.emit), daemon=True).start()
                     self.watch(p, line, c["login"])
-                    silent = not c["login"] and not line.requests and p.poll() is not None  # it closed without a single word to the API
+                    if h == "dsh" and mode != "shared":
+                        H.keep_session(p, os.path.join(self.c.home, "homes", h))
+                    silent = not c["login"] and not line.requests and not line.maybe and p.poll() is not None  # it closed without a single word to the API
                     if turn == 2 or self.stop or line.stop or line.finished or not (silent or H.crashed(p)):
                         break
                     self.c.emit({"t": "lane", "n": n, "state": "working", "note": "The program crashed. Starting it again"})
@@ -305,7 +312,9 @@ class Run(threading.Thread):
             if line.stop:
                 self.c.emit({"t": "lane", "n": n, "hand": h, "who": name, "state": "stopped", "note": "Stopped", "secs": round(time.time() - t0, 1)})
                 return {"ok": False, "text": "stopped", "n": n, "hand": h, "line": line, "stopped": True}
-            if p and c["login"] and not line.finished:
+            if line.maybe and not line.finished:
+                line.finished = ("done", line.maybe[1])
+            if p and not line.finished and (c["login"] or p.returncode == 0 and line.requests):
                 line.finished = ("done" if p.returncode == 0 else "error", H.last_words(p))
             if not line.finished:
                 tail = open(p.log, errors="replace").read()[-600:].strip() if p else ""
@@ -333,7 +342,7 @@ class Run(threading.Thread):
                 line.stop = True
                 H.end(p)
                 return
-            if line.finished and not login:
+            if not login and line.over(12):
                 return
             if line.mode == "shared" and line.open and not line.lock.locked():
                 late = [s for s in list(line.open.values()) if os.path.exists(s["base"] + ".rc") and time.time() - os.path.getmtime(s["base"] + ".rc") > 12]
@@ -508,7 +517,7 @@ class Run(threading.Thread):
         trouble, r = "", None
         for m in order:
             before = self.sp.point("before " + m["name"])
-            notes = space.notes(self.project, j["job"] + " " + trouble, 9000) if (self.r.get("saver") or "lean") != "full" else ""
+            notes = space.notes(self.project, j["job"] + " " + trouble, 9000) if (self.r.get("saver") or "lean") not in saver.WHOLE else ""
             r = self.job(m["hand"], j["job"] + (f"\nWhat was tried already and did not work: {trouble}" if trouble else ""), notes=notes, who=m["name"], angle=m["way"], pictures=self.pictures(), final=final)
             self.check()
             r["changed"] = self.sp.changed(before)
@@ -568,13 +577,18 @@ class Run(threading.Thread):
             raise RuntimeError(f"{NAMES[h]} is not installed yet. Open Harnesses and tap Install.")
         mode = self.r.get("saver") or "lean"
         text, c = self.text, self.cfg(h)
-        used = self.c.state["used"].get(h)
-        if mode == "shared" or h == "arin":  # its program starts fresh each time, so it gets the last words of the chat with it
+        turns, knows = self.c.state["turns"], self.c.state.setdefault("knows", {})
+        now = turns[-1]["n"] if turns and "n" in turns[-1] else len(turns)
+        used = h in knows if turns and "n" in turns[-1] else self.c.state["used"].get(h)
+        self.whole = bool(used) and knows.get(h) == now  # its own memory holds all of this chat
+        if mode == "shared" or h == "arin" or turns and not self.whole:  # it starts fresh, or others worked in between: it gets the last words of the chat
             old = "\n".join(f"Owner: {saver.cap(t['u'], 300)}\nYou: {saver.cap(t['a'], 1200)}" for t in self.c.state["turns"][-3:])
             text = (f"(Earlier in this chat)\n{old}\n(Now)\n" if old else "") + text
         notes = space.notes(self.project, self.text, 9000) if mode == "shared" or h == "arin" else ""
         r = self.job(h, text, mode=mode, notes=notes, again=bool(used), pictures=self.pictures(), final=True)
         self.c.state["used"][h] = True
+        if mode != "shared" and h != "arin":
+            knows[h] = now + 1
         if not r["ok"] and not r.get("stopped"):
             raise RuntimeError(r["text"])
         self.check()
@@ -586,8 +600,8 @@ class Run(threading.Thread):
         team = self.team()
         if self.r.get("share") == "split" and len(team) > 1:
             return self.parts(team)
-        mode = "full" if self.r.get("saver") == "full" else "shared" if (self.r.get("saver") or "shared") == "shared" else "lean"
-        notes = space.notes(self.project, self.text, 12_000) if mode != "full" else ""
+        mode = self.r["saver"] if self.r.get("saver") in saver.WHOLE else "shared" if (self.r.get("saver") or "shared") == "shared" else "lean"
+        notes = space.notes(self.project, self.text, 12_000) if mode not in saver.WHOLE else ""
         # Only the main model sees the owner's words: other models get the job in the brain's words, once for all of them.
         text = self.text
         b = self.r.get("brain") or {}
@@ -731,7 +745,7 @@ class Run(threading.Thread):
         self.c.emit({"t": "plan", "jobs": [{"to": NAMES[h], "job": j[:300]} for h, j in given]})
         gate, res = saver.Gate(), {}
         whole = "The whole job is divided. Other agents make the other parts right now, so make only yours:\n" + "\n".join(f"{NAMES[h]}: {j[:200]}" for h, j in given)
-        mode = "full" if self.r.get("saver") == "full" else "shared"
+        mode = self.r["saver"] if self.r.get("saver") in saver.WHOLE else "shared"
 
         def one(h, j, d):
             try:

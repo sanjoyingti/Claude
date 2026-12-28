@@ -102,7 +102,7 @@ object Prefs {
     var hand by Pref("hand", "claude")
     var share by Pref("share", "same")               // same | split
     var second by Pref("second_look", "big")         // never | big | always
-    var saver by Pref("saver", "auto")               // auto | shared | lean | full
+    var saver by Pref("saver", "auto")               // auto | shared | lean | own | full
     var firstWins by Pref("first_wins", true)
     var ask by Pref("ask", "never")                  // never | risky | always
     var apply by Pref("apply", "auto")               // auto | ask

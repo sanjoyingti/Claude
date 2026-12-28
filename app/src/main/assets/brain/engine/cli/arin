@@ -14,6 +14,8 @@ arin battery | arin toast "text" | arin notify "title" "text" | arin vibrate | a
 arin ask "question" "A" "B" ask the owner and wait      arin remember "fact"     keep it for every chat
 arin recall                 the remembered facts        arin theme '<json>'      try new colours
 arin deliver <file>         give the owner a file
+arin pictures "words"       find pictures and show them   arin videos "words"      find videos, gives their addresses
+arin kit android            install or repair the tools that build apps and work on APKs (kit full or kit 3d: more of them)
 arin harness <who> "job"    a job for claude, codex, opencode, dsh, agy, brain (picks one) or all"""
 
 args = sys.argv[1:]

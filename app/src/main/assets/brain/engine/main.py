@@ -86,7 +86,7 @@ class Engine:
         with self.app_cv:
             self.app.append({"id": i, "args": args, "chat": getattr(line, "chat", ""), "cwd": cwd})
             self.app_cv.notify_all()
-            end = time.time() + (6 * 3600 if args and args[0] == "harness" else 180)
+            end = time.time() + (6 * 3600 if args and args[0] in ("harness", "kit") else 180)
             while i not in self.app_done and time.time() < end:
                 self.app_cv.wait(1)
             return self.app_done.pop(i, {"text": "Arin's screen did not answer. Open Arin and try again.", "bad": True})

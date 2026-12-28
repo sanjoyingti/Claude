@@ -109,6 +109,23 @@ object AppTools {
                 t.last?.full.orEmpty().ifBlank { "It ended without an answer" }
             }
             "deliver" -> { val f = find(x, cwd); val m = Talk.find(chat)?.last; if (m != null) withContext(Dispatchers.Main) { m.files += FileIn(f.name, f.path, Out.mime(f), f.length()) }; if (m == null) Out.download(f) else "Given to the owner in the chat" }
+            "kit" -> {
+                val l = com.arin.terminal.Linux; val m = Talk.find(chat)?.last; val say: (String) -> Unit = { t -> bg.launch(Dispatchers.Main) { m?.lanes?.lastOrNull()?.note = t.take(120) } }
+                l.ensureToolsFor(c, "arin-build", say)?.let { throw BrainError(it) }
+                if (x == "full" || x == "all") l.installBuildKit(c, l.buildKitReady(c), say)
+                if (x == "3d" || x == "all") l.installThreeDKit(c, l.threeDKitReady(c), say)
+                "Ready: " + listOfNotNull("tools that build Android apps".takeIf { l.androidBuildReady(c) }, "APK tools".takeIf { l.apkToolkitReady(c) }, "full kit".takeIf { l.buildKitReady(c) }, "3D kit".takeIf { l.threeDKitReady(c) }).joinToString().ifBlank { "nothing yet" } + ". `arin-tools` lists them."
+            }
+            "pictures" -> {
+                val d = File(Engine.file(cwd), "pictures").apply { mkdirs() }; val got = ArrayList<FileIn>()
+                for ((i, p) in com.arin.media.MediaSearch.images(rest).withIndex()) { if (got.size >= 4) break; runCatching {
+                    val u = java.net.URL(p.url).openConnection().apply { connectTimeout = 12_000; readTimeout = 20_000; setRequestProperty("User-Agent", "Mozilla/5.0") }; val raw = u.getInputStream().use { it.readBytes() }
+                    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, o)
+                    if (o.outWidth > 0) { val f = File(d, "picture-${i + 1}." + (o.outMimeType ?: "image/jpeg").substringAfter('/').replace("jpeg", "jpg")); f.writeBytes(raw); got += FileIn(f.name, f.path, o.outMimeType ?: "image/jpeg", f.length()) } } }
+                if (got.isEmpty()) throw BrainError("No pictures were found"); val m = Talk.find(chat)?.last; if (m != null) withContext(Dispatchers.Main) { m.files += got }
+                "The owner sees ${got.size} pictures under your answer. They are in the folder pictures/: " + got.joinToString { it.name }
+            }
+            "videos" -> com.arin.media.MediaSearch.videos(rest).joinToString("\n") { "${it.title}: ${it.url}" }.ifBlank { "Nothing was found" }
             "remember" -> { MemoryStore(c).add(rest, chat); "I will remember that in this chat. For every chat, the owner adds it under Memory." }
             "recall" -> MemoryStore(c).list().filter { it.visibleIn(chat) }.joinToString("\n") { "- " + it.text }.ifBlank { "Nothing is remembered yet" }
             "theme" -> { val p = Themes.of(JSONObject(rest)); withContext(Dispatchers.Main) { Themes.keep(p); Themes.trying = p }; "The owner sees the new colours now and can keep them" }
