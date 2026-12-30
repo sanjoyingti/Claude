@@ -43,7 +43,8 @@ object Made {
         // an app is often built in another folder: the chat's own words and steps say where
         val words = c.msgs.toList().takeLast(24).filter { !it.mine }.joinToString("\n") { m -> m.text + "\n" + m.flow.toList().joinToString("\n") { it.text } + "\n" + m.lanes.toList().flatMap { it.steps.toList() }.joinToString("\n") { it.title + "\n" + it.out } }
         NAMED.findAll(words).map { it.value.replaceFirst("~", "/root") }.distinct().toList().takeLast(80).forEach { p -> if ("/attached/" !in p && "/intermediates/" !in p) add(Engine.file(if (p.startsWith("/")) p else c.folder + "/" + p)) }
-        val l = out.values.sortedByDescending { it.lastModified() }
+        val brought = File(top, "attached").listFiles().orEmpty().filter { it.extension.lowercase() in kinds }.map { it.length() }.toSet() // what the owner put in himself is not a result
+        val l = out.values.filter { it.length() !in brought }.sortedByDescending { it.lastModified() }
         return l.filterNot { f -> Regex("unsigned|unaligned", RegexOption.IGNORE_CASE).containsMatchIn(f.name) && l.any { it !== f && it.extension == f.extension && it.lastModified() >= f.lastModified() - 600_000 && !Regex("unsigned|unaligned", RegexOption.IGNORE_CASE).containsMatchIn(it.name) } }
     }
 

@@ -105,37 +105,61 @@ RISKY = re.compile(r"""\brm\s+-\w*[rf]|\bmkfs|\bdd\s+if=|\bgit\s+(push|reset\s+-
 SILENT = "The model only thought and sent no answer, although Arin asked it three times. Nothing is lost: the files are as the last step left them. Send the message again, or choose another model or a lower Thinking level."
 
 
-def lighter(msgs, tag, room=60_000):
-    """What earlier turns of a long chat did goes along short: the newest of it with its start and end, the older as a line. The words of the chat stay whole."""
+OWN_SUMMARY = re.compile(r"(create|write|provide|produce|generate|update|rewrite|make)\b.{0,80}\bsummary|summari[sz]e (the|this|our)|compaction|merge newer information|handoff summary", re.I | re.S)
+
+
+def lighter(msgs, tag, room=60_000, rest=40_000):
+    """
+    What earlier turns of a long chat did goes along short: the newest of it with its start and end, older steps as a line, and the oldest not at all.
+    So it can never be more than a fixed size. The words of the chat stay whole, and so does all work on the message of now.
+    """
     users = [i for i, m in enumerate(msgs) if m["role"] == "user"]
-    now = next((i for i in users if tag in (msgs[i].get("text") or "")), None)  # where the work of this message starts: all from there on stays whole
+    now = next((i for i in users if tag and tag in (msgs[i].get("text") or "")), None)  # where the work of this message starts
     if now is None:
-        return msgs
-    out = list(msgs)
+        now = len(msgs)
+    out, gone, given = list(msgs), set(), {}
+    for i, m in enumerate(msgs[:now]):
+        if m["role"] == "tool":
+            given.setdefault(m.get("call_id"), []).append(i)
 
     def short(t):
-        nonlocal room
-        if len(t) <= 300:
-            return t
-        t = cap(t, 3000 if room > 0 else 300)
-        room -= len(t)
+        nonlocal room, rest
+        if room > 0:
+            t = cap(t, 3000)
+            room -= len(t)
+        else:
+            t = cap(t, 300)
+            rest -= len(t)
         return t
 
     for i in range(now - 1, -1, -1):
         m = msgs[i]
-        if m["role"] == "tool":
-            out[i] = {**m, "text": short(m.get("text") or "")}
-        elif m["role"] == "assistant" and m.get("calls"):
-            new = []
-            for c in m["calls"]:
-                try:
-                    a = json.loads(c["args"] or "{}")
-                    c = {**c, "args": json.dumps({k: short(v) if isinstance(v, str) else v for k, v in a.items()}, ensure_ascii=False)} if isinstance(a, dict) and len(c["args"] or "") > 300 else c
-                except ValueError:
-                    pass
-                new.append(c)
-            out[i] = {**m, "calls": new}
-    return out
+        if m["role"] != "assistant" or not m.get("calls"):
+            continue
+        its = [k for c in m["calls"] for k in given.get(c["id"], [])]
+        if room <= 0 and rest <= 0:  # the oldest steps
+            gone.update(its)
+            if (m.get("text") or "").strip():
+                out[i] = {**m, "calls": []}
+            else:
+                gone.add(i)
+            continue
+        for k in its:
+            out[k] = {**msgs[k], "text": short(msgs[k].get("text") or ""), **({"images": []} if msgs[k].get("images") else {})}
+        new = []
+        for c in m["calls"]:
+            try:
+                a = json.loads(c["args"] or "{}")
+                c = {**c, "args": json.dumps({k: short(v) if isinstance(v, str) else v for k, v in a.items()}, ensure_ascii=False)} if isinstance(a, dict) else c
+            except ValueError:
+                pass
+            new.append(c)
+        out[i] = {**m, "calls": new}
+    return [m for i, m in enumerate(out) if i not in gone]
+
+
+def size(msgs):
+    return sum(len(m.get("text") or "") + sum(len(c["args"] or "") for c in m.get("calls") or []) for m in msgs)
 
 
 def cap(text, limit=OUT_CAP, where=None):
@@ -242,6 +266,9 @@ class Line:
             if not tools and re.search(r"\btitles?\b", system[:600] + (msgs[-1].get("text") or "")[:600] if msgs else system[:600], re.I):  # a name for the chat: not worth a request
                 w.text("Arin job")
                 return w.end()
+            asks = msgs[-1].get("text") or "" if msgs and msgs[-1]["role"] == "user" else ""
+            if mine and asks and self.tag not in asks and OWN_SUMMARY.search(asks[:6000] + asks[-1500:]):  # the harness sums up a long chat for itself: not an answer to the owner
+                return self.sum_up(w, msgs, asks)
             if not tools or not mine and head != self.head:  # a helper of the harness, a page it reads, or its own summary of a long chat
                 return self.aside(w, system, msgs, tools, opts)
         try:
@@ -281,9 +308,47 @@ class Line:
                     self.open[c["id"]] = s
                     self.say({"t": "step", "n": self.n, "id": s["id"], "kind": s["kind"], "title": s["title"][:400], "state": "run"})
                     w.call(c["id"], c["name"], c["args"] or "{}")
-            w.end((self.tin, self.tout, self.cached))
+            w.end(getattr(w, "size", None) or (0, 0, 0))
         except wire.ApiError as e:
             self.say({"t": "lane", "n": self.n, "state": "working", "note": f"Your API said: {e.says[:200]}"})
+            w.fail(400 if e.code in (0, 200) else e.code, e.says[:400])
+        finally:
+            self.busy -= 1
+
+    def sum_up(self, w, msgs, asks):
+        """
+        The harness wants its long chat written down short. The model gets the chat as plain text, already lightened and without tools. If it sends
+        nothing, Arin writes the summary itself: a summary that fails would be asked for again at every step, each time with the whole chat.
+        """
+        self.maybe = None
+        self.busy += 1
+        self.say({"t": "lane", "n": self.n, "state": "working", "note": "The chat is long, making it shorter"})
+        try:
+            rows = []
+            for m in lighter(msgs[:-1], ""):
+                t = without_reminders(m.get("text") or "").replace(self.tag, "").strip()
+                if t:
+                    rows.append({"user": "OWNER: ", "assistant": "YOU: "}.get(m["role"], "RESULT: ") + t)
+                rows += [f"YOU USED {c['name']}: {c['args']}" for c in m.get("calls") or []]
+            talk, text = "\n\n".join(rows), ""
+            try:
+                text, _ = self.call(w, "You write down short what happened in a chat, so that the work can go on from your text alone. You only write text.",
+                                    [{"role": "user", "text": "THE CHAT\n" + cap(talk, 160_000) + "\n\nTHE TASK\n" + asks}], [], {"max": 8000}, live=False, aside=True)
+            except wire.ApiError:
+                if self.stop:
+                    raise
+            if not text.strip() or text == SILENT:
+                own = [cap(r[7:], 1500) for r in rows if r.startswith("OWNER: ")]
+                did = [cap(r, 260) for r in rows if r.startswith("YOU USED ")]
+                last = [cap(r[5:], 3000) for r in rows if r.startswith("YOU: ")]
+                text = ("<summary>\nWhat the owner asked, oldest first:\n- " + "\n- ".join(own[-12:]) + "\n\nThe last steps:\n- " + "\n- ".join(did[-25:])
+                        + "\n\nWhat was said last:\n" + "\n".join(last[-3:]) + "\n\nThe files are as these steps left them. Look at them again where something is unclear.\n</summary>")
+            now = f"\n\nThe message of the owner that is being worked on now, go on with it until it is done:\n{self.tag}\n{cap(self.job, 6000)}\n"
+            i = text.rfind("</summary>")
+            text = text[:i] + now + text[i:] if i >= 0 else text + now
+            w.text(text)
+            w.end(w.size if getattr(w, "size", None) else (0, 0, 0))
+        except wire.ApiError as e:
             w.fail(400 if e.code in (0, 200) else e.code, e.says[:400])
         finally:
             self.busy -= 1
@@ -304,7 +369,8 @@ class Line:
         """
         more, whole = [], ""
         for n in range(6):
-            text, calls, stop, thought = self.once(w, system, msgs + more, tools, opts if n < 2 or whole else {**opts, "effort": "low"}, live, aside)
+            last = n >= 2 and not whole  # the last try: without long thinking, and with as little old work as possible
+            text, calls, stop, thought = self.once(w, system, (lighter(msgs, self.tag, 10_000, 5_000) if last and self.mode in WHOLE else msgs) + more, tools, {**opts, "effort": "none"} if last else opts, live, aside)
             if calls or not text.strip():
                 found = [] if calls else wire.spilled(thought, tools)
             else:
@@ -323,12 +389,13 @@ class Line:
             else:
                 self.say({"t": "lane", "n": self.n, "state": "working", "note": "The model sent no words. Asking it again"})
                 more = [{"role": "user", "text": "Your last message arrived empty: only thoughts, no words and no tool call. If work is left, call the next tool now. If not, write your answer to the owner now, in plain words."}]
-        if not whole.strip() and not aside:
-            whole = SILENT
-            self.say({"t": "say", "n": self.n, "d": whole})
+        if not whole.strip():
+            whole = thought.strip() if thought.strip() and aside else SILENT
+            if not aside:
+                self.say({"t": "say", "n": self.n, "d": whole})
+                self.last_text = whole
             if live:
                 w.text(whole)
-            self.last_text = whole
         return whole, []
 
     def once(self, w, system, msgs, tools, opts, live=True, aside=False):
@@ -376,6 +443,7 @@ class Line:
                     calls[i]["args"] += piece
                 elif k == "usage":
                     used = True
+                    w.size = (p[1], p[2], p[3])  # what this one request held: from it the harness knows how full the chat is
                     self.tin += p[1]
                     self.tout += p[2]
                     self.cached += p[3]
@@ -383,6 +451,7 @@ class Line:
             if self.gate:
                 self.gate.open(self)
         if not used:  # this API gives no numbers: four letters are about one token
+            w.size = (guess, (len(text) + sum(len(c["args"]) for c in calls.values())) // 4, 0)
             self.tin += guess
             self.tout += (len(text) + sum(len(c["args"]) for c in calls.values())) // 4
         self.say({"t": "use", "n": self.n, **self.use()})
@@ -433,7 +502,7 @@ class Line:
                 w.call(c["id"], name, args)
                 sent += 1
             if sent:
-                return w.end((self.tin, self.tout, self.cached))
+                return w.end(getattr(w, "size", None) or (0, 0, 0))
 
     def step(self, c):
         """Turns a call of the model into a small script the harness can run with its own terminal."""
@@ -553,7 +622,7 @@ class Line:
         elif self.mode == "own":
             system = (system + "\n\n" + self.system).strip()
             tools = [t for t in tools if t["name"] not in UNFIT.get(self.hand, ())]
-            if sum(len(m.get("text") or "") + sum(len(c["args"] or "") for c in m.get("calls") or []) for m in msgs) > 100_000:
+            if size(msgs) > 100_000:
                 msgs = lighter(msgs, self.tag)
         elif self.system and self.system not in system:  # the owner's own words go along with the harness's long prompt
             system = (system + "\n\n" + self.system).strip()
@@ -564,7 +633,7 @@ class Line:
             text, calls = self.call(w, system, msgs + extra, tools, {"max": opts.get("max")})
             if not calls:
                 self.maybe = (time.time(), text.strip())
-                return w.end((self.tin, self.tout, self.cached))
+                return w.end(getattr(w, "size", None) or (0, 0, 0))
             if any(re.search(r'"(run_)?in_?background"\s*:\s*true', c["args"] or "", re.I) for c in calls):
                 self.behind = True
             told, sent = [], 0
@@ -579,7 +648,7 @@ class Line:
                 w.call(c["id"], c["name"], c["args"] or "{}")
                 sent += 1
             if sent:
-                return w.end((self.tin, self.tout, self.cached))
+                return w.end(getattr(w, "size", None) or (0, 0, 0))
             extra += [{"role": "assistant", "text": text, "calls": calls}] + told
 
     def name_step(self, c):

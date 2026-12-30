@@ -213,7 +213,9 @@ def chat_body(model, system, messages, tools, opts):
         b["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""), "parameters": t["parameters"]}} for t in tools]
     if opts.get("max"):
         b["max_tokens"] = opts["max"]
-    if opts.get("effort"):
+    if opts.get("effort") == "none":  # an answer without long thinking
+        b.update({"thinking": {"type": "disabled"}} if "deepseek" in model.lower() else {"reasoning_effort": "low"})
+    elif opts.get("effort"):
         b["reasoning_effort"] = opts["effort"]
         if opts["effort"] == "low" and "deepseek" in model.lower():
             b["thinking"] = {"type": "disabled"}
@@ -621,13 +623,14 @@ def _whole_messages(j):
 
 _INVOKE = re.compile(r'<(?:｜DSML｜)?invoke name="([\w.-]+)"\s*>(.*?)</(?:｜DSML｜)?invoke>', re.S)
 _PARAM = re.compile(r'<(?:｜DSML｜)?parameter name="([\w.-]+)"([^>]*)>(.*?)</(?:｜DSML｜)?parameter>', re.S)
+_SEP = re.compile(r"<｜tool▁call▁begin｜>(?:function<｜tool▁sep｜>)?([\w.-]+)(?:<｜tool▁sep｜>|\n)\s*(?:```json\s*)?(\{.*?\})\s*(?:```)?\s*<｜tool▁call▁end｜>", re.S)
 _JSON = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 
 
 def spilled(text, tools):
     """Some servers pass a tool call on as plain words, often among the thoughts, instead of as a call. This finds it at the end of the text. Returns [(name, args)]."""
     end = text.rstrip()[-24:]
-    if not re.search(r"(invoke|calls?|calls_section)>$", end):
+    if not re.search(r"(invoke|calls?|calls_section|(call|calls)▁end｜)>$", end):
         return []
     have, out = {t["name"]: (t.get("parameters") or {}).get("properties") or {} for t in tools}, []
     for name, body in _INVOKE.findall(text[-60_000:]):
@@ -641,6 +644,11 @@ def spilled(text, tools):
                     pass
             a[k] = v
         out.append((name, a))
+    for name, raw in _SEP.findall(text[-60_000:]) if not out else []:
+        try:
+            out.append((name, json.loads(raw)))
+        except ValueError:
+            pass
     for raw in _JSON.findall(text[-60_000:]) if not out else []:
         try:
             j = json.loads(raw)

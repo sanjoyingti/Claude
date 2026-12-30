@@ -4,9 +4,9 @@
 allprojects { p ->
     p.plugins.withId('com.android.application') {
         p.extensions.getByName('androidComponents').finalizeDsl { ext ->
-            if ((ext.defaultConfig.versionCode ?: 0) < 427) {
-                ext.defaultConfig.versionCode = 427
-                ext.defaultConfig.versionName = '1.94.9-one-brain'
+            if ((ext.defaultConfig.versionCode ?: 0) < 428) {
+                ext.defaultConfig.versionCode = 428
+                ext.defaultConfig.versionName = '1.95.0-one-brain'
             }
         }
     }

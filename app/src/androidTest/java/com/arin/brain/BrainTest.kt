@@ -84,6 +84,8 @@ class BrainTest {
         val b = ask(chat, "Give me the updated apk"); check("asked for, it comes, with its age", until(20) { given(b) == listOf("app-debug.apk") && b.notes.any { "2 hours ago" in it } }, given(b).toString() + b.notes); shot("apk-asked")
         val d = ask(chat, "Change the colour of the app"); delay(4000); check("not pushed when it was not asked for", d.files.isEmpty(), given(d).toString())
         ui { Talk.new("") }; val o = ask(Talk.now, "Give me the apk"); delay(4000); check("never from another chat", o.files.isEmpty(), given(o).toString())
+        ui { Talk.new("") }; val q = Talk.now; val base = Engine.file(q.folder); withContext(Dispatchers.IO) { listOf("attached/mine.apk", "copy.apk").forEach { apk.copyTo(File(base, it).apply { parentFile!!.mkdirs() }, true) } }
+        val w = ask(q, "Give me the apk"); delay(4000); check("an app the owner attached is not given back as the result", w.files.isEmpty(), given(w).toString())
         val r = withContext(Dispatchers.IO) { runCatching { Out.download(apk) }.getOrElse { it.toString() } }; check("Download saves it on the phone", r.startsWith("Saved in Downloads"), r)
     }
 

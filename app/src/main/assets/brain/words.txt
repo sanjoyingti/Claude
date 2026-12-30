@@ -1909,3 +1909,5 @@ Your app under the answer
 Every app that is built in a chat now gets a card with Install and Download, and so does a file you ask for, also when the AI forgets it.
 No more empty “Done.”
 When a model only thinks and sends no answer, Arin asks it again by itself. Long chats also send much less old work along.
+Long chats cost far less
+A long chat was summed up again at every step, with all its old work. Now that happens once, when it is really full, and old work never takes more than a fixed size.
