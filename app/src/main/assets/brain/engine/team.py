@@ -489,7 +489,7 @@ class Run(threading.Thread):
             text, calls = self.think(system, msgs, [DELEGATE])
             jobs = [j for name, a in calls if name == "delegate" for j in a.get("jobs") or [] if isinstance(j, dict) and j.get("job")]
             if not jobs:
-                return text or "I have nothing to add."
+                return text or saver.SILENT
             rounds += 1
             if text:
                 self.c.emit({"t": "said", "text": text})
@@ -503,7 +503,7 @@ class Run(threading.Thread):
                      {"role": "user", "text": "RESULTS\n" + facts + ("\nGive more work if the goal is not reached yet, else answer the owner.\n" if way == "mission" or not all(r["ok"] for r in results) else "\nNow answer the owner.\n") + saver.SUMMARY}]
 
     def closing(self, r):
-        t = r["text"].strip() or "Done."
+        t = r["text"].strip() or saver.SILENT
         if r.get("tests"):
             t = saver.add_did(t, f"The project's own tests: {r['tests']['ok']} of {r['tests']['all']} pass.")
         if r.get("look"):
@@ -592,7 +592,7 @@ class Run(threading.Thread):
         if not r["ok"] and not r.get("stopped"):
             raise RuntimeError(r["text"])
         self.check()
-        return r["text"] or "Done."
+        return r["text"] or saver.SILENT
 
     # ---------------------------------------------------------------- all at once
 

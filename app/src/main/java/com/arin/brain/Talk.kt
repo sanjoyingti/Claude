@@ -300,7 +300,7 @@ object Talk {
         val team = Teams.find(c.team).takeIf { c.way == "team" }
         val skills = Skills.text(text)
         val use = if (team != null) team.members.map { it.hand }.distinct() else Hands.on.filter(Hands::installed).ifEmpty { listOf("arin") }
-        return json("chat" to c.id, "text" to (text + names).trim(), "way" to c.way, "project" to c.project.ifBlank { null }, "use" to jarr(use), "hand" to c.hand, "share" to c.share, "saver" to saver, "look" to Prefs.second, "rules" to if (saver == "own" || saver == "full") ownRules() else null, "first" to Prefs.firstWins, "apply" to Prefs.apply, "ask" to Prefs.ask,
+        return json("chat" to c.id, "text" to (text + names + Made.hint(c, text)).trim(), "way" to c.way, "project" to c.project.ifBlank { null }, "use" to jarr(use), "hand" to c.hand, "share" to c.share, "saver" to saver, "look" to Prefs.second, "rules" to if (saver == "own" || saver == "full") ownRules() else null, "first" to Prefs.firstWins, "apply" to Prefs.apply, "ask" to Prefs.ask,
             "effort" to Prefs.effort.ifBlank { null }, "timeout" to Prefs.timeout * 60, "context" to (standing().trim() + skills + more).ifBlank { null }, "phone" to (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL),
             "facts" to if (Prefs.useFacts && s.memoryOn) jarr(MemoryStore(Prefs.app).list().filter { it.visibleIn(c.id) }.takeLast(24).map { it.text }) else null,
             "brain" to json("api" to api?.id, "model" to if (Prefs.brainLogin.isNotEmpty()) Prefs.raw("login_model_" + Prefs.brainLogin) else model, "login" to Prefs.brainLogin.ifBlank { null }),
@@ -381,6 +381,7 @@ object Talk {
         c.busy = false; c.at = System.currentTimeMillis()
         if (now !== c || !com.arin.ArinApp.inForeground) { c.unread = true; if (Prefs.alerts) BrainService.finished(c, m) }
         if (Prefs.readAloud && now === c && m.state == "done") Reader.speak(m.id, m.full)
+        Made.hand(c, m) { write(c) }
         write(c); BrainService.release(c.id); sort(); ChatsWidget.refresh()
         if (m.state == "done" || m.state == "failed") c.queue.removeFirstOrNull()?.let { go(c, it.text, it.files) }
     }

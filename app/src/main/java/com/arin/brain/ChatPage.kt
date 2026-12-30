@@ -191,7 +191,7 @@ private fun Answer(c: Chat, m: Msg) = Column(Modifier.fillMaxWidth(), Arrangemen
     m.quests.forEach { q -> if (q.answer.isEmpty()) AskCard(c, m, q) else if (q.kind != "command") T("${q.title} — ${q.answer}", 13.5f, p.muted, modifier = Modifier.padding(horizontal = 4.dp)) }
     if (m.text.isNotBlank()) { if (m.state == "failed") Panel(color = mix(p.bg, p.warn, .12f), pad = 14.dp) { SelectionContainer { T(m.text, 14.5f) }; FixIt(m.text) } else Rich(m.text, project = c.folder) }
     if (m.end.isNotBlank()) Rich(m.end, project = c.folder)
-    m.files.forEach { FileCard(it) }
+    m.files.forEach { GivenCard(it) }
     if (m.changed.isNotEmpty()) Changed(c, m)
     if (!work) {
         val last = m === c.last

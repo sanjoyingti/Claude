@@ -1902,3 +1902,10 @@ Your themes
 Your words and facts for all of them
 Your words for every agent
 Yours
+Download
+Saving
+This file is no longer there. Ask for it again.
+Your app under the answer
+Every app that is built in a chat now gets a card with Install and Download, and so does a file you ask for, also when the AI forgets it.
+No more empty “Done.”
+When a model only thinks and sends no answer, Arin asks it again by itself. Long chats also send much less old work along.

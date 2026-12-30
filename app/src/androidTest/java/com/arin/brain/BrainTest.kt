@@ -45,7 +45,7 @@ class BrainTest {
                 ui { Vault.make("1234"); Vault.put(Vault.Item("a", "login", "Mail", "me@example.com", "secret", "", 1)); Vault.lock() }; check("locked", !Vault.open && Vault.items.isEmpty()); check("wrong PIN stays out", !Vault.unlock("9999")); check("right PIN opens", Vault.unlock("1234") && until(3) { Vault.items.size == 1 }); check("nothing readable on the disk", !String(File(c.filesDir, "brain/private/items").readBytes(), Charsets.ISO_8859_1).contains("example.com"))
                 ui { Nav.go("private") }; delay(500); ui { Vault.unlock("1234") }; shot("private-open"); ui { Nav.go("chat") }; check("locks itself when left", until(10) { !Vault.open }) }
             if (on("linux")) part("Linux") { Hands.linux { l -> if (l.length < 200) android.util.Log.i("BrainTest", l) }; check("installed", Linux.installed(c)); check("the progress card is gone", !com.arin.selffix.InstallProgress.active); val t = System.currentTimeMillis(); Engine.up(); check("engine starts", Engine.alive(), "${System.currentTimeMillis() - t} ms") }
-            if (Engine.linuxReady()) { if (on("work")) work(); if (on("tools")) tools(); if (on("harnesses")) harnesses(); if (on("together")) together() }
+            if (Engine.linuxReady()) { if (on("work")) { work(); handed() }; if (on("tools")) tools(); if (on("harnesses")) harnesses(); if (on("together")) together() }
             if (on("connect") && Engine.linuxReady()) part("computer, plugins, tools for the original chat") { connect() }
             if (on("outside")) outside()
             if (on("backup")) part("backup") { ui { Talk.saveAll() }; delay(1500); val f = Backup.make(true); check("backup made", f.length() > 2000, bytes(f.length())); val names = java.util.zip.ZipFile(f).use { z -> z.entries().asSequence().map { it.name }.toList() }; check("chats, notes and projects are in it", names.any { it.startsWith("brain/chats/") } && names.contains("brain/notes.json"), names.take(12).joinToString()); val s = java.util.zip.ZipFile(f).use { z -> z.getInputStream(z.getEntry("arin.json")).readBytes().decodeToString() }; check("no key in it", !s.contains("sk-test")) }
@@ -73,6 +73,18 @@ class BrainTest {
         val s = ui { Talk.new("").also { it.way = "brain" } }; ui { Talk.send(s, "Do the slow work") }; until(40) { s.last?.lanes?.any { l -> l.steps.isNotEmpty() } == true }; delay(1500); shot("working"); ui { Talk.send(s, "And then say hello", queue = true) }; check("queue", s.queue.size == 1); val t = System.currentTimeMillis(); ui { s.queue.clear(); Talk.stop(s) }; check("stop", until(30) { !s.busy }, "${System.currentTimeMillis() - t} ms"); check("a stopped task has its summary", "You stopped it" in s.last!!.end && "go on" in s.last!!.end, s.last!!.end); shot("summary-stopped")
         val r = ui { Talk.new("").also { it.way = "brain" } }; val x = ask(r, "Show me maths and a diagram", 60); check("words come once", x.text.split("The area of a circle").size == 2, x.text.take(120)); shot("maths", 5000)
         ui { Prefs.ask = "always" }; val k = ui { Talk.new("").also { it.way = "one"; it.hand = "arin" } }; ui { Talk.send(k, "Write the word ready into the file ready.txt") }; check("asks when switched on", until(60) { k.waiting?.kind == "command" }); shot("may-it-run"); ui { k.waiting?.let { Talk.answer(k, it, "yes") } }; check("runs after yes", until(60) { !k.busy } && k.last!!.state == "done"); ui { Prefs.ask = "never" }
+    }
+
+    /** An app that was built must reach the owner, whatever the AI says. */
+    private suspend fun handed() = part("the app under the answer") {
+        ui { Talk.new("") }; val chat = Talk.now; val apk = File(Engine.file(chat.folder), "app/build/outputs/apk/debug/app-debug.apk").apply { parentFile!!.mkdirs() }; val given = { m: Msg -> m.files.map { it.name } }
+        withContext(Dispatchers.IO) { File(c.applicationInfo.sourceDir).copyTo(apk, true) }; apk.setLastModified(System.currentTimeMillis() + 3000)
+        val a = ask(chat, "Hello"); check("a built app gets its card by itself", until(20) { given(a) == listOf("app-debug.apk") }, given(a).toString()); shot("apk-card")
+        apk.setLastModified(System.currentTimeMillis() - 7_200_000)
+        val b = ask(chat, "Give me the updated apk"); check("asked for, it comes, with its age", until(20) { given(b) == listOf("app-debug.apk") && b.notes.any { "2 hours ago" in it } }, given(b).toString() + b.notes); shot("apk-asked")
+        val d = ask(chat, "Change the colour of the app"); delay(4000); check("not pushed when it was not asked for", d.files.isEmpty(), given(d).toString())
+        ui { Talk.new("") }; val o = ask(Talk.now, "Give me the apk"); delay(4000); check("never from another chat", o.files.isEmpty(), given(o).toString())
+        val r = withContext(Dispatchers.IO) { runCatching { Out.download(apk) }.getOrElse { it.toString() } }; check("Download saves it on the phone", r.startsWith("Saved in Downloads"), r)
     }
 
     private suspend fun tools() = part("terminal, run, editor, git, search, browser, mini app") {

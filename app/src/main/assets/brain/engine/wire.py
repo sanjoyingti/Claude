@@ -614,10 +614,41 @@ def _whole_messages(j):
         elif b.get("type") == "tool_use":
             yield ("call", i, b.get("id"), b.get("name"), json.dumps(b.get("input") or {}))
     yield ("usage", u.get("input_tokens") or 0, u.get("output_tokens") or 0, u.get("cache_read_input_tokens") or 0)
-    yield ("stop", "tool_calls" if j.get("stop_reason") == "tool_use" else "stop")
+    yield ("stop", {"tool_use": "tool_calls", "max_tokens": "length"}.get(j.get("stop_reason"), "stop"))
 
 
 # ------------------------------------------------------------------ models that can't call tools
+
+_INVOKE = re.compile(r'<(?:｜DSML｜)?invoke name="([\w.-]+)"\s*>(.*?)</(?:｜DSML｜)?invoke>', re.S)
+_PARAM = re.compile(r'<(?:｜DSML｜)?parameter name="([\w.-]+)"([^>]*)>(.*?)</(?:｜DSML｜)?parameter>', re.S)
+_JSON = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+
+
+def spilled(text, tools):
+    """Some servers pass a tool call on as plain words, often among the thoughts, instead of as a call. This finds it at the end of the text. Returns [(name, args)]."""
+    end = text.rstrip()[-24:]
+    if not re.search(r"(invoke|calls?|calls_section)>$", end):
+        return []
+    have, out = {t["name"]: (t.get("parameters") or {}).get("properties") or {} for t in tools}, []
+    for name, body in _INVOKE.findall(text[-60_000:]):
+        a = {}
+        for k, how, v in _PARAM.findall(body):
+            kind = (have.get(name, {}).get(k) or {}).get("type", "string")
+            if 'string="false"' in how or kind != "string" and 'string="true"' not in how:
+                try:
+                    v = json.loads(v)
+                except ValueError:
+                    pass
+            a[k] = v
+        out.append((name, a))
+    for raw in _JSON.findall(text[-60_000:]) if not out else []:
+        try:
+            j = json.loads(raw)
+            out.append((j.get("name"), j.get("arguments") or j.get("parameters") or {}))
+        except ValueError:
+            pass
+    return [(n, json.dumps(a, ensure_ascii=False)) for n, a in out if n in have]
+
 
 BLOCK = re.compile(r"```arin\s*\n(.*?)\n?```", re.S)
 

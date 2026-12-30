@@ -50,7 +50,7 @@ FULL = "You run inside the Android app Arin, in its own Linux (Ubuntu, you are r
 WHOLE = ("own", "full")
 OWN = """You run inside the owner's Android app Arin, in its own Linux (Ubuntu, you are root). The owner reads your answer on a phone, in a chat.
 - Answer to the point: the answer or the result comes first, in plain words, as long as the question needs and no longer. A question gets an answer at once, without commands, unless you must look something up.
-- Deliver exactly what was asked, all of it, finished and tried out: the real thing, not a description, a plan or a sample of it. If the owner should get a file, hand it over with `arin deliver <file>`. If something cannot be done, say so first, say why, and do the rest.
+- Deliver exactly what was asked, all of it, finished and tried out: the real thing, not a description, a plan or a sample of it. If the owner should get a file, hand it over with `arin deliver <file>`: only then does the owner see a card with Download and Install; a path or a link into this Linux is of no use on the phone. When the owner asks for an app or a file, look for it, build it first if it is missing or older than the last change, then deliver it. If something cannot be done, say so first, say why, and do the rest.
 - Look things up instead of guessing, and never say that something works when you have not seen it work. Go on until it is done.
 - Before a longer step, say in one short sentence what you do.
 Commands for the phone, the web and the owner's app, in the terminal: `arin web "words"` searches the web, `arin read <address>` gives a page as text, `arin deliver <file>` gives a file to the owner, `arin ask "question" "A" "B"` asks the owner and waits, `arin kit android` installs or repairs the tools that build apps. `arin help` lists the others (pictures, notes, browser, phone)."""
@@ -100,6 +100,42 @@ SHELLS = ("bash", "exec_command", "shell_command", "run_command", "run_shell_com
 OUT_CAP = 6000
 
 RISKY = re.compile(r"""\brm\s+-\w*[rf]|\bmkfs|\bdd\s+if=|\bgit\s+(push|reset\s+--hard|clean)|\b(apt|apt-get|pip3?|npm)\s+(install|remove|uninstall|purge)|\bcurl[^|;]*\|\s*(ba)?sh|\badb\b|\barin\s+phone|\bchmod\s+-R|\bkill(all)?\b|\bssh\b|\bscp\b""", re.I)
+
+
+SILENT = "The model only thought and sent no answer, although Arin asked it three times. Nothing is lost: the files are as the last step left them. Send the message again, or choose another model or a lower Thinking level."
+
+
+def lighter(msgs, tag, room=60_000):
+    """What earlier turns of a long chat did goes along short: the newest of it with its start and end, the older as a line. The words of the chat stay whole."""
+    users = [i for i, m in enumerate(msgs) if m["role"] == "user"]
+    now = next((i for i in users if tag in (msgs[i].get("text") or "")), None)  # where the work of this message starts: all from there on stays whole
+    if now is None:
+        return msgs
+    out = list(msgs)
+
+    def short(t):
+        nonlocal room
+        if len(t) <= 300:
+            return t
+        t = cap(t, 3000 if room > 0 else 300)
+        room -= len(t)
+        return t
+
+    for i in range(now - 1, -1, -1):
+        m = msgs[i]
+        if m["role"] == "tool":
+            out[i] = {**m, "text": short(m.get("text") or "")}
+        elif m["role"] == "assistant" and m.get("calls"):
+            new = []
+            for c in m["calls"]:
+                try:
+                    a = json.loads(c["args"] or "{}")
+                    c = {**c, "args": json.dumps({k: short(v) if isinstance(v, str) else v for k, v in a.items()}, ensure_ascii=False)} if isinstance(a, dict) and len(c["args"] or "") > 300 else c
+                except ValueError:
+                    pass
+                new.append(c)
+            out[i] = {**m, "calls": new}
+    return out
 
 
 def cap(text, limit=OUT_CAP, where=None):
@@ -262,10 +298,44 @@ class Line:
     # ---- asking the API
 
     def call(self, w, system, msgs, tools, opts, live=True, aside=False):
-        """Asks the API once. Returns (text, calls); live text goes straight to the harness and the app."""
+        """
+        Asks the API and sees to it that something comes back. A model sometimes only thinks and then sends nothing, or its words are cut off at the
+        longest length: that is no answer, so it is asked again, and the last time without long thinking.
+        """
+        more, whole = [], ""
+        for n in range(6):
+            text, calls, stop, thought = self.once(w, system, msgs + more, tools, opts if n < 2 or whole else {**opts, "effort": "low"}, live, aside)
+            if calls or not text.strip():
+                found = [] if calls else wire.spilled(thought, tools)
+            else:
+                found = wire.spilled(text, tools)
+            if found:
+                calls = [{"id": wire.new_id("call_"), "name": a, "args": b} for a, b in found]
+            whole += text
+            if calls or self.stop:
+                return whole, calls
+            if text.strip() and stop != "length":
+                return whole, []
+            if not text.strip() and (whole.strip() or n >= 2):
+                break
+            if text.strip():  # cut off: it goes on where it stopped
+                more = [{"role": "assistant", "text": whole}, {"role": "user", "text": "Your message was cut off at its longest length. Go on exactly where it stopped, without repeating anything."}]
+            else:
+                self.say({"t": "lane", "n": self.n, "state": "working", "note": "The model sent no words. Asking it again"})
+                more = [{"role": "user", "text": "Your last message arrived empty: only thoughts, no words and no tool call. If work is left, call the next tool now. If not, write your answer to the owner now, in plain words."}]
+        if not whole.strip() and not aside:
+            whole = SILENT
+            self.say({"t": "say", "n": self.n, "d": whole})
+            if live:
+                w.text(whole)
+            self.last_text = whole
+        return whole, []
+
+    def once(self, w, system, msgs, tools, opts, live=True, aside=False):
+        """One request. Live text goes straight to the harness and the app."""
         if self.gate:
             self.gate.pass_(self, w.ping, self.stopped)
-        text, calls, order = "", {}, []
+        text, calls, order, stop, thought = "", {}, [], "stop", ""
         waited, guess, used = [0], 0, True
 
         def waiting(pause, why):
@@ -274,7 +344,7 @@ class Line:
             w.ping()
 
         try:
-            for p in wire.ask_any(self.api, self.model, system, msgs, tools, {**opts, "effort": self.effort, "timeout": self.timeout}, waiting, self.stopped):
+            for p in wire.ask_any(self.api, self.model, system, msgs, tools, {"effort": self.effort, **opts, "timeout": self.timeout}, waiting, self.stopped):
                 k = p[0]
                 if k == "sent":
                     if waited[0]:  # the line is back
@@ -293,7 +363,10 @@ class Line:
                     if live:
                         w.text(p[1])
                 elif k == "think":
+                    thought += p[1]
                     self.say({"t": "think", "n": self.n, "d": p[1]})
+                elif k == "stop":
+                    stop = p[1]
                 elif k == "call":
                     _, i, cid, name, piece = p
                     if i not in calls:
@@ -317,7 +390,7 @@ class Line:
             raise wire.ApiError(0, "Stopped")
         if not aside:
             self.last_text = text or self.last_text
-        return text, [calls[i] for i in order if calls[i]["name"]]
+        return text, [calls[i] for i in order if calls[i]["name"]], stop, thought
 
     def use(self):
         return {"requests": self.requests, "kb": round(self.bytes / 1024, 1), "in": self.tin, "out": self.tout, "cached": self.cached, "alone": round(self.would / 1024, 1)}
@@ -346,7 +419,7 @@ class Line:
             self.hist.append({"role": "assistant", "text": text, "calls": calls})
             if not calls:
                 self.finished = ("done", text.strip())
-                w.text(text.strip() or "Done.")
+                w.text(text.strip() or SILENT)
                 return w.end()
             sent = 0
             for c in calls:
@@ -480,9 +553,8 @@ class Line:
         elif self.mode == "own":
             system = (system + "\n\n" + self.system).strip()
             tools = [t for t in tools if t["name"] not in UNFIT.get(self.hand, ())]
-            if sum(len(m.get("text") or "") for m in msgs) > 160_000:  # a very long chat: long outputs of earlier turns keep their start and end
-                now = max((i for i, m in enumerate(msgs) if m["role"] == "user"), default=0)
-                msgs = [{**m, "text": cap(m["text"], 3000)} if i < now and m["role"] == "tool" and len(m.get("text") or "") > 3000 else m for i, m in enumerate(msgs)]
+            if sum(len(m.get("text") or "") + sum(len(c["args"] or "") for c in m.get("calls") or []) for m in msgs) > 100_000:
+                msgs = lighter(msgs, self.tag)
         elif self.system and self.system not in system:  # the owner's own words go along with the harness's long prompt
             system = (system + "\n\n" + self.system).strip()
         msgs = [{**m, "text": (m.get("text") or "").replace(self.tag, "").strip()} if m["role"] == "user" else m for m in msgs]
